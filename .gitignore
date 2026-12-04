@@ -21,6 +21,7 @@ Thumbs.db
 *.jks
 *.keystore
 *.p12
+/keystore.properties
 
 # Rust build output
 /rust/target/
