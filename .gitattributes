@@ -1,2 +1,7 @@
-# Keep every file byte-for-byte (bundled Node assets, native libs, Hexagon DSP skeletons)
+# Keep every file byte-for-byte (frontend assets, native libs, Hexagon DSP skeletons)
 * -text
+
+# Exclude vendored third-party code from GitHub language stats
+whisper-src/** linguist-vendored
+**/vendor/** linguist-vendored
+
