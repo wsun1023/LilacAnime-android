@@ -1,0 +1,311 @@
+package com.lilac.anime.android
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Build
+import android.os.IBinder
+import android.os.Process
+import android.util.Log
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.RandomAccessFile
+import java.util.UUID
+
+class LocalAiManager(private val appContext: Context) {
+    companion object {
+        private const val TAG = "LocalAiManager"
+    }
+
+    private val lock = Any()
+    private val workDir = File(appContext.cacheDir, "localai").apply { mkdirs() }
+    private var currentRunId: String = ""
+    private var currentLogFile: File? = null
+    private var currentStatusFile: File? = null
+    private var boundConnection: ServiceConnection? = null
+    @Volatile
+    private var remoteBinder: IBinder? = null
+    @Volatile
+    private var serviceConnected = false
+    @Volatile
+    private var serviceDied = false
+    @Volatile
+    private var lastKnownPid = 0
+
+    @Volatile
+    var hexagonDirPath: String = ""
+    @Volatile
+    var openclCacheDirPath: String = ""
+
+    fun probe(): JSONObject {
+        val arm64 = LlamaNative.isArm64()
+        val libDir = appContext.applicationInfo.nativeLibraryDir ?: ""
+        val serverLibExists = libDir.isNotEmpty() && File(libDir, "libllama-server-impl.so").exists()
+        val hasHexagonLib = arm64 && LlamaNative.hasHexagon()
+        val hasOpenClLib = arm64 && LlamaNative.hasOpenCL()
+        val socManufacturer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MANUFACTURER else Build.HARDWARE
+        val socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else Build.BOARD
+        val isSnapdragon = listOf(socManufacturer, socModel, Build.HARDWARE, Build.BOARD)
+            .any { it.contains("qcom", ignoreCase = true) || it.contains("qualcomm", ignoreCase = true) || it.contains("snapdragon", ignoreCase = true) || it.startsWith("SM", ignoreCase = true) }
+        val htpFiles = if (hexagonDirPath.isNotEmpty()) {
+            File(hexagonDirPath).listFiles()?.filter { it.name.startsWith("libggml-htp-") }?.size ?: 0
+        } else 0
+
+        return JSONObject()
+            .put("supported", arm64 && serverLibExists)
+            .put("arm64", arm64)
+            .put("serverLib", serverLibExists)
+            .put("snapdragon", isSnapdragon || hasHexagonLib)
+            .put("hexagon", hasHexagonLib && htpFiles > 0)
+            .put("opencl", hasOpenClLib)
+            .put("socManufacturer", socManufacturer)
+            .put("socModel", socModel)
+            .put("hardware", Build.HARDWARE)
+            .put("sdkInt", Build.VERSION.SDK_INT)
+            .put("nativeLibDir", libDir)
+            .put("hexagonDir", hexagonDirPath)
+            .put("openclCacheDir", openclCacheDirPath)
+    }
+
+    fun start(body: JSONObject): JSONObject {
+        stop()
+
+        val argsArr = body.optJSONArray("args") ?: JSONArray()
+        val argsList = ArrayList<String>(argsArr.length() + 1)
+        argsList.add("llama-server")
+        for (i in 0 until argsArr.length()) {
+            argsList.add(argsArr.optString(i, ""))
+        }
+
+        val envObj = body.optJSONObject("env") ?: JSONObject()
+        val envKeys = ArrayList<String>()
+        val envVals = ArrayList<String>()
+        val keys = envObj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            envKeys.add(k)
+            envVals.add(envObj.optString(k, ""))
+        }
+
+        val runId = UUID.randomUUID().toString().replace("-", "").take(12)
+        workDir.mkdirs()
+        // Clean old run logs
+        workDir.listFiles()?.forEach { f ->
+            if (f.name.startsWith("run_") && System.currentTimeMillis() - f.lastModified() > 60_000) {
+                f.delete()
+            }
+        }
+        val logFile = File(workDir, "run_$runId.log").apply { writeText("") }
+        val statusFile = File(workDir, "run_$runId.status.json")
+        if (statusFile.exists()) statusFile.delete()
+
+        synchronized(lock) {
+            currentRunId = runId
+            currentLogFile = logFile
+            currentStatusFile = statusFile
+            remoteBinder = null
+            serviceConnected = false
+            serviceDied = false
+            lastKnownPid = 0
+        }
+
+        val conn = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                if (currentRunId == runId) {
+                    remoteBinder = service
+                    serviceConnected = true
+                }
+            }
+
+            override fun onServiceDisconnected(name: ComponentName?) {
+                if (currentRunId == runId) {
+                    Log.w(TAG, "LocalAiService disconnected unexpectedly (runId=$runId)")
+                    remoteBinder = null
+                    serviceDied = true
+                }
+            }
+
+            override fun onBindingDied(name: ComponentName?) {
+                if (currentRunId == runId) {
+                    Log.w(TAG, "LocalAiService binding died (runId=$runId)")
+                    remoteBinder = null
+                    serviceDied = true
+                }
+            }
+        }
+
+        val startIntent = Intent(appContext, LocalAiService::class.java).apply {
+            action = LocalAiService.ACTION_START
+            putExtra(LocalAiService.EXTRA_RUN_ID, runId)
+            putStringArrayListExtra(LocalAiService.EXTRA_ARGS, argsList)
+            putStringArrayListExtra(LocalAiService.EXTRA_ENV_KEYS, envKeys)
+            putStringArrayListExtra(LocalAiService.EXTRA_ENV_VALS, envVals)
+            putExtra(LocalAiService.EXTRA_LOG_PATH, logFile.absolutePath)
+            putExtra(LocalAiService.EXTRA_STATUS_PATH, statusFile.absolutePath)
+        }
+
+        synchronized(lock) {
+            boundConnection = conn
+        }
+
+        try {
+            appContext.bindService(Intent(appContext, LocalAiService::class.java), conn, Context.BIND_AUTO_CREATE)
+            appContext.startService(startIntent)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to start LocalAiService", e)
+            stop()
+            return JSONObject().put("ok", false).put("error", e.message ?: "Failed to start LocalAiService")
+        }
+
+        return JSONObject().put("ok", true).put("runId", runId)
+    }
+
+    fun status(body: JSONObject): JSONObject {
+        val reqRunId = body.optString("runId", "")
+        val reqOffset = body.optLong("logOffset", 0L).coerceAtLeast(0L)
+
+        val logFile: File?
+        val statusFile: File?
+        val activeId: String
+        synchronized(lock) {
+            activeId = currentRunId
+            logFile = currentLogFile
+            statusFile = currentStatusFile
+        }
+
+        if (reqRunId.isNotEmpty() && reqRunId != activeId) {
+            return JSONObject()
+                .put("ok", true)
+                .put("running", false)
+                .put("exited", true)
+                .put("exitCode", -1)
+                .put("logChunk", "")
+                .put("logOffset", reqOffset)
+        }
+
+        var logChunk = ""
+        var nextOffset = reqOffset
+        if (logFile != null && logFile.exists()) {
+            try {
+                val len = logFile.length()
+                if (len > reqOffset) {
+                    val toRead = (len - reqOffset).coerceAtMost(65536L).toInt()
+                    val buf = ByteArray(toRead)
+                    RandomAccessFile(logFile, "r").use { raf ->
+                        raf.seek(reqOffset)
+                        val r = raf.read(buf)
+                        if (r > 0) {
+                            logChunk = String(buf, 0, r, Charsets.UTF_8)
+                            nextOffset = reqOffset + r
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+
+        var running = true
+        var exited = false
+        var exitCode = 0
+        var error = ""
+        var pid = lastKnownPid
+
+        if (statusFile != null && statusFile.exists()) {
+            try {
+                val st = JSONObject(statusFile.readText(Charsets.UTF_8))
+                pid = st.optInt("pid", pid)
+                if (pid > 0) lastKnownPid = pid
+                running = st.optBoolean("running", true)
+                exited = st.optBoolean("exited", false)
+                exitCode = st.optInt("exitCode", 0)
+                error = st.optString("error", "")
+            } catch (_: Exception) {}
+        }
+
+        val binderDead = serviceConnected && (remoteBinder?.isBinderAlive == false)
+        val killedBySystem = !exited && (serviceDied || binderDead)
+        if (killedBySystem) {
+            running = false
+            exited = true
+            exitCode = -9
+            if (error.isEmpty()) error = "Process terminated by Android system (possible OOM or crash)"
+        }
+
+        return JSONObject()
+            .put("ok", true)
+            .put("runId", activeId)
+            .put("pid", pid)
+            .put("running", running)
+            .put("exited", exited)
+            .put("exitCode", exitCode)
+            .put("killedBySystem", killedBySystem)
+            .put("error", error)
+            .put("logChunk", logChunk)
+            .put("logOffset", nextOffset)
+    }
+
+    fun stop(): JSONObject {
+        val conn: ServiceConnection?
+        val binder: IBinder?
+        val statusFile: File?
+        var pid: Int
+        val wasAlive: Boolean
+        synchronized(lock) {
+            conn = boundConnection
+            boundConnection = null
+            binder = remoteBinder
+            remoteBinder = null
+            statusFile = currentStatusFile
+            pid = lastKnownPid
+            wasAlive = (binder?.isBinderAlive == true) || (currentRunId.isNotEmpty() && !serviceDied)
+            currentRunId = ""
+            serviceConnected = false
+            serviceDied = false
+            lastKnownPid = 0
+        }
+
+        if (pid <= 0 && statusFile != null && statusFile.exists()) {
+            try {
+                pid = JSONObject(statusFile.readText(Charsets.UTF_8)).optInt("pid", 0)
+            } catch (_: Exception) {}
+        }
+
+        val stillRunning = wasAlive && (binder == null || binder.isBinderAlive)
+        if (stillRunning && pid > 0 && pid != Process.myPid()) {
+            try {
+                val stopIntent = Intent(appContext, LocalAiService::class.java).apply {
+                    action = LocalAiService.ACTION_STOP
+                }
+                appContext.startService(stopIntent)
+            } catch (_: Exception) {}
+
+            // Wait briefly for graceful shutdown, then force-kill same-UID :localai process
+            val deadline = System.currentTimeMillis() + 500
+            while (System.currentTimeMillis() < deadline && (binder?.isBinderAlive == true)) {
+                try { Thread.sleep(40) } catch (_: InterruptedException) { break }
+            }
+            if (binder == null || binder.isBinderAlive) {
+                try {
+                    Process.killProcess(pid)
+                } catch (_: Exception) {}
+                val killWait = System.currentTimeMillis() + 350
+                while (System.currentTimeMillis() < killWait && (binder?.isBinderAlive == true)) {
+                    try { Thread.sleep(30) } catch (_: InterruptedException) { break }
+                }
+            }
+        }
+
+        if (conn != null) {
+            try {
+                appContext.unbindService(conn)
+            } catch (_: Exception) {}
+        }
+
+        try {
+            appContext.stopService(Intent(appContext, LocalAiService::class.java))
+        } catch (_: Exception) {}
+
+        return JSONObject().put("ok", true)
+    }
+}

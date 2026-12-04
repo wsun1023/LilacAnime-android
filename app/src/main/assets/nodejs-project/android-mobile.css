@@ -1,0 +1,1469 @@
+/* Comprehensive Android mobile & tablet responsive layout for LilacAnime */
+
+html.android {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  overflow-x: hidden;
+}
+
+html.android body {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  overflow-x: hidden;
+}
+
+/* Remove Windows desktop title-bar drag strip and caption-button right offsets */
+html.android .window-drag {
+  display: none !important;
+}
+
+html.android .immersive-player.windowed .player-top {
+  padding-right: 16px !important;
+}
+
+html.android .immersive-player.windowed .player-settings {
+  right: 16px !important;
+}
+
+@media (min-width: 861px) {
+  html.android .topbar {
+    right: 16px !important;
+  }
+  html.android .sidebar {
+    padding-right: calc(16px + 270px + 16px) !important;
+  }
+}
+
+/* Hide PC-only settings & features on Android */
+html.android .setting-switch:has(#trayMode) {
+  display: none !important;
+}
+
+/* Always show touch-friendly scrubber thumb on Android */
+html.android .player-seek::-webkit-slider-thumb {
+  transform: scale(1) !important;
+  margin-top: -5px !important;
+}
+
+/* Hide desktop hover arrows on touch rails */
+html.android .rail-arrow {
+  display: none !important;
+}
+
+/* ============================================================================
+   Mobile & Portrait Layout (<= 860px, aligned with ott.css mobile breakpoint)
+   ============================================================================ */
+@media (max-width: 860px) {
+  html.android {
+    --ott-head: 0px;
+    --ott-gutter: 16px;
+    --nav-height: 62px;
+  }
+
+  /* App shell & scrolling */
+  html.android .app-shell {
+    display: flex !important;
+    flex-direction: column !important;
+    grid-template-columns: none !important;
+    height: 100dvh !important;
+    width: 100% !important;
+    overflow: hidden !important;
+  }
+
+  html.android .topbar {
+    display: none !important;
+  }
+
+  html.android main {
+    flex: 1 1 auto !important;
+    height: auto !important;
+    min-height: 0 !important;
+    width: 100% !important;
+    margin-left: 0 !important;
+    padding-bottom: 0 !important;
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  html.android main::-webkit-scrollbar {
+    width: 4px;
+  }
+  html.android main::-webkit-scrollbar-track {
+    margin-top: 0;
+  }
+
+  /* Views: remove desktop top-header spacer, add bottom-nav clearance */
+  html.android .view {
+    max-width: 100% !important;
+    padding: 12px 16px calc(var(--nav-height) + 28px + env(safe-area-inset-bottom, 0px)) !important;
+    overflow-x: hidden !important;
+  }
+
+  html.android #homeView {
+    padding: 0 0 calc(var(--nav-height) + 28px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+
+  html.android #settingsView {
+    padding-top: 12px !important;
+  }
+
+  /* Bottom navigation bar: all 6 destinations uniform with icon + label */
+  html.android .sidebar,
+  html.android body.ott-scrolled .sidebar,
+  html.android body:not(.ott-home) .sidebar {
+    position: fixed !important;
+    left: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    top: auto !important;
+    width: 100% !important;
+    height: calc(var(--nav-height) + env(safe-area-inset-bottom, 0px)) !important;
+    padding: 4px 4px calc(4px + env(safe-area-inset-bottom, 0px)) !important;
+    display: flex !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    justify-content: stretch !important;
+    gap: 0 !important;
+    z-index: 90 !important;
+    border: 0 !important;
+    border-top: 1px solid var(--line) !important;
+    background: var(--bg) !important;
+    background-color: var(--bg) !important;
+    backdrop-filter: none !important;
+    -webkit-app-region: no-drag !important;
+  }
+
+  html.android .sidebar .brand,
+  html.android .sidebar .sidebar-foot {
+    display: none !important;
+  }
+
+  html.android .sidebar nav {
+    display: grid !important;
+    grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
+    align-items: center !important;
+    width: 100% !important;
+    height: 100% !important;
+    gap: 0 !important;
+    padding: 0 !important;
+  }
+
+  html.android .sidebar .nav,
+  html.android .sidebar .nav[data-view="search"],
+  html.android .sidebar .nav[data-view="settings"] {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    justify-content: center !important;
+    gap: 3px !important;
+    width: auto !important;
+    height: 100% !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 4px 2px !important;
+    border-radius: 10px !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    color: var(--muted) !important;
+    text-align: center !important;
+  }
+
+  html.android .sidebar .nav i,
+  html.android .sidebar .nav[data-view="settings"] i {
+    display: grid !important;
+    place-items: center !important;
+    width: 44px !important;
+    height: 26px !important;
+    padding: 0 !important;
+    border-radius: 13px !important;
+    background: transparent !important;
+    line-height: 0 !important;
+  }
+
+  html.android .sidebar .nav i svg,
+  html.android .sidebar .nav[data-view="settings"] i svg {
+    width: 20px !important;
+    height: 20px !important;
+  }
+
+  html.android .sidebar .nav span,
+  html.android .sidebar .nav[data-view="settings"] span {
+    display: block !important;
+    font-size: 10.5px !important;
+    font-weight: 600 !important;
+    line-height: 1.15 !important;
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    max-width: 100% !important;
+  }
+
+  html.android .sidebar .nav.active,
+  html.android .sidebar .nav[data-view="settings"].active {
+    color: var(--lilac) !important;
+    background: transparent !important;
+  }
+
+  html.android .sidebar .nav.active i,
+  html.android .sidebar .nav[data-view="settings"].active i {
+    background: color-mix(in srgb, var(--lilac) 18%, transparent) !important;
+  }
+
+  /* Hide bottom bar when player is active */
+  html.android body.player-mode .sidebar,
+  html.android body:has(#playerView.active) .sidebar {
+    display: none !important;
+  }
+  html.android body.player-mode main,
+  html.android body:has(#playerView.active) main {
+    padding-bottom: 0 !important;
+  }
+
+  /* Toast & Update Banner above bottom nav */
+  html.android .toast {
+    bottom: calc(var(--nav-height) + 14px + env(safe-area-inset-bottom, 0px)) !important;
+    max-width: calc(100vw - 32px) !important;
+    z-index: 120 !important;
+  }
+
+  html.android .update-banner {
+    bottom: calc(var(--nav-height) + 12px + env(safe-area-inset-bottom, 0px)) !important;
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+  }
+
+  /* Common page headers & empty states */
+  html.android .page-head {
+    padding: 8px 0 14px !important;
+  }
+
+  html.android .page-head h1,
+  html.android #settingsView h1 {
+    font-size: 22px !important;
+    line-height: 1.25 !important;
+    margin: 0 0 4px !important;
+  }
+
+  html.android .page-head p {
+    font-size: 12.5px !important;
+    line-height: 1.45 !important;
+  }
+
+  html.android .empty-state {
+    padding: 44px 16px !important;
+  }
+
+  html.android .empty-state > div {
+    font-size: 40px !important;
+  }
+
+  /* ---- HOME VIEW ---- */
+  html.android #homeView .source-notice {
+    top: 12px !important;
+    left: 16px !important;
+    right: 16px !important;
+  }
+
+  html.android #homeView .hero {
+    height: clamp(340px, 52dvh, 460px) !important;
+    min-height: 320px !important;
+    --hero-bottom: 20px !important;
+  }
+
+  html.android #homeView .hero-shade {
+    background:
+      linear-gradient(
+        0deg,
+        var(--bg) 0%,
+        color-mix(in srgb, var(--bg) 88%, transparent) 24%,
+        color-mix(in srgb, var(--bg) 45%, transparent) 55%,
+        color-mix(in srgb, var(--bg) 25%, transparent) 100%
+      ) !important;
+  }
+
+  html.android #homeView .hero-copy {
+    left: 16px !important;
+    right: 16px !important;
+    bottom: 20px !important;
+    width: auto !important;
+    max-width: none !important;
+  }
+
+  html.android .hero-kicker {
+    margin: 0 0 8px !important;
+    font-size: 12px !important;
+  }
+
+  html.android #homeView .hero-logo {
+    max-width: 78% !important;
+    max-height: 74px !important;
+    margin: 0 0 6px !important;
+  }
+
+  html.android #homeView .hero h1 {
+    font-size: clamp(22px, 6.4vw, 30px) !important;
+    line-height: 1.15 !important;
+    letter-spacing: -0.02em !important;
+    margin: 0 0 8px !important;
+    -webkit-line-clamp: 2 !important;
+  }
+
+  html.android #homeView .hero h1.under-logo {
+    font-size: 14px !important;
+    margin: 0 0 6px !important;
+  }
+
+  html.android .hero-meta {
+    font-size: 12px !important;
+    gap: 4px 8px !important;
+    margin: 0 0 8px !important;
+  }
+
+  html.android #homeView .hero p {
+    font-size: 13px !important;
+    line-height: 1.5 !important;
+    margin: 0 0 14px !important;
+    -webkit-line-clamp: 2 !important;
+  }
+
+  html.android #homeView .hero-actions {
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+  }
+
+  html.android #homeView .hero-actions button {
+    padding: 10px 16px !important;
+    font-size: 13.5px !important;
+    min-height: 40px !important;
+    white-space: nowrap !important;
+  }
+
+  html.android #homeView .content-section {
+    margin-top: 22px !important;
+    padding: 0 16px !important;
+  }
+
+  html.android #homeView .section-title {
+    flex-wrap: wrap !important;
+    align-items: center !important;
+    gap: 8px 10px !important;
+    margin-bottom: 8px !important;
+  }
+
+  html.android #homeView .section-title h2 {
+    font-size: 17px !important;
+  }
+
+  html.android #homeView .section-title #homeOrder {
+    order: 3 !important;
+    flex-basis: 100% !important;
+    margin: 2px 0 0 0 !important;
+    width: fit-content !important;
+    max-width: 100% !important;
+  }
+
+  html.android .sort-chips {
+    max-width: 100% !important;
+    overflow-x: auto !important;
+    scrollbar-width: none !important;
+  }
+
+  html.android .sort-chips button {
+    height: 30px !important;
+    padding: 0 12px !important;
+    font-size: 12px !important;
+    white-space: nowrap !important;
+  }
+
+  html.android .rail-wrap {
+    margin: 0 -16px !important;
+  }
+
+  html.android .rail-wrap > .poster-rail,
+  html.android .rail-wrap > .continue-rail {
+    padding: 8px 16px 14px !important;
+    scroll-padding-inline: 16px !important;
+  }
+
+  html.android #homeView .poster-rail {
+    grid-auto-columns: 118px !important;
+    gap: 10px !important;
+  }
+
+  html.android #homeView .continue-card {
+    flex: 0 0 218px !important;
+  }
+
+  html.android #homeView .anime-card:hover .poster,
+  html.android #homeView .continue-card:hover .continue-thumb {
+    transform: none !important;
+    box-shadow: none !important;
+  }
+
+  html.android .anime-card h3 {
+    font-size: 12.5px !important;
+    margin: 7px 1px 2px !important;
+  }
+
+  html.android .anime-card p {
+    font-size: 11px !important;
+  }
+
+  /* Popularity chart */
+  html.android #topRail {
+    grid-template-columns: minmax(0, 1fr) !important;
+    grid-template-rows: none !important;
+    grid-auto-flow: row !important;
+    gap: 4px !important;
+  }
+
+  html.android #topRail .anime-card {
+    grid-template-columns: 28px 48px minmax(0, 1fr) !important;
+    column-gap: 10px !important;
+    padding: 6px 4px !important;
+  }
+
+  html.android #topRail .anime-card::before {
+    font-size: 17px !important;
+  }
+
+  html.android #topRail .anime-card .poster {
+    width: 48px !important;
+  }
+
+  html.android #topRail .anime-card h3 {
+    font-size: 13.5px !important;
+  }
+
+  /* Weekly schedule */
+  html.android .schedule-heading {
+    flex-wrap: wrap !important;
+    gap: 4px 8px !important;
+  }
+
+  html.android .schedule-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  html.android #scheduleTabs {
+    gap: 2px !important;
+  }
+
+  html.android .schedule-day {
+    flex-direction: column !important;
+    gap: 2px !important;
+    padding: 8px 2px !important;
+  }
+
+  html.android .schedule-day b {
+    font-size: 13px !important;
+  }
+
+  html.android .schedule-day > span {
+    font-size: 10.5px !important;
+    gap: 2px !important;
+  }
+
+  html.android .schedule-show {
+    padding: 8px 4px !important;
+    min-height: 54px !important;
+  }
+
+  /* ---- POSTER GRIDS (Search / All / Library) ---- */
+  html.android .poster-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    gap: 16px 10px !important;
+  }
+
+  /* ---- SEARCH VIEW ---- */
+  html.android #searchView .big-search {
+    display: flex !important;
+    align-items: center !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    gap: 8px !important;
+    padding: 6px 6px 6px 12px !important;
+    border-radius: 12px !important;
+  }
+
+  html.android #searchView .big-search input {
+    flex: 1 1 0 !important;
+    width: 0 !important;
+    min-width: 0 !important;
+    font-size: 14px !important;
+  }
+
+  html.android #searchView .big-search button {
+    flex: 0 0 auto !important;
+    height: 36px !important;
+    padding: 0 14px !important;
+    font-size: 13px !important;
+    white-space: nowrap !important;
+  }
+
+  html.android .filter-panel {
+    max-width: 100% !important;
+    padding: 12px !important;
+  }
+
+  html.android .filter-actions {
+    flex-wrap: wrap !important;
+  }
+
+  /* ---- ALL VIEW ---- */
+  html.android .all-head {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 10px !important;
+  }
+
+  html.android .catalog-filters {
+    padding: 12px !important;
+    margin-bottom: 18px !important;
+  }
+
+  html.android .catalog-filter-fields {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 10px !important;
+  }
+
+  html.android .catalog-filter-fields > label {
+    min-width: 0 !important;
+  }
+
+  html.android .catalog-filter-actions {
+    grid-column: 1 / -1 !important;
+    display: flex !important;
+    gap: 8px !important;
+  }
+
+  html.android .catalog-filter-actions button {
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+    white-space: nowrap !important;
+  }
+
+  /* ---- HISTORY VIEW ---- */
+  html.android .history-head {
+    flex-wrap: wrap !important;
+    align-items: center !important;
+    gap: 8px 12px !important;
+  }
+
+  html.android .history-actions {
+    gap: 10px !important;
+    flex-shrink: 0 !important;
+  }
+
+  html.android .selection-bar {
+    flex-wrap: wrap !important;
+    gap: 8px 12px !important;
+    padding: 10px 12px !important;
+  }
+
+  html.android .history-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 14px 10px !important;
+  }
+
+  html.android .history-card b {
+    font-size: 12.5px !important;
+  }
+
+  html.android .history-card > span {
+    font-size: 11px !important;
+  }
+
+  html.android .history-card-play {
+    width: 36px !important;
+    height: 36px !important;
+  }
+
+  /* ---- LIBRARY & DOWNLOADS VIEW ---- */
+  html.android .library-head {
+    flex-direction: column !important;
+    align-items: flex-start !important;
+    gap: 10px !important;
+  }
+
+  html.android .library-tabs {
+    margin: 0 0 14px !important;
+    gap: 4px !important;
+    overflow-x: auto !important;
+    scrollbar-width: none !important;
+  }
+
+  html.android .library-tabs button {
+    padding: 10px 12px !important;
+    font-size: 13.5px !important;
+    white-space: nowrap !important;
+  }
+
+  html.android .download-toolbar {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 6px !important;
+    margin: 0 0 12px !important;
+  }
+
+  html.android .download-toolbar-actions {
+    justify-content: flex-end !important;
+  }
+
+  html.android .download-group-episodes {
+    margin-left: 12px !important;
+  }
+
+  html.android .download-card {
+    grid-template-columns: 76px minmax(0, 1fr) !important;
+    gap: 10px !important;
+    padding: 10px !important;
+    min-height: 0 !important;
+  }
+
+  html.android .download-card.download-group-card {
+    grid-template-columns: 76px minmax(0, 1fr) auto !important;
+  }
+
+  html.android .download-card.nested {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  html.android .download-cover {
+    width: 76px !important;
+    height: 48px !important;
+  }
+
+  html.android .download-actions {
+    grid-column: 1 / -1 !important;
+    justify-content: flex-end !important;
+    flex-wrap: wrap !important;
+  }
+
+  /* ---- ANIME DETAIL DIALOG (#detailDialog) ---- */
+  html.android dialog#detailDialog {
+    width: calc(100vw - 16px) !important;
+    max-width: calc(100vw - 16px) !important;
+    max-height: calc(100dvh - 24px) !important;
+    border-radius: 16px !important;
+    margin: auto !important;
+  }
+
+  html.android #detailContent {
+    max-height: calc(100dvh - 26px) !important;
+    overflow-x: hidden !important;
+  }
+
+  html.android #detailDialog .dialog-close {
+    top: 10px !important;
+    right: 10px !important;
+    width: 36px !important;
+    height: 36px !important;
+    background: color-mix(in srgb, var(--ott-surface) 88%, transparent) !important;
+    border: 1px solid var(--line) !important;
+  }
+
+  html.android #detailDialog .detail-hero {
+    height: 190px !important;
+  }
+
+  html.android #detailDialog .detail-body {
+    display: flex !important;
+    flex-direction: column !important;
+    grid-template-columns: minmax(0, 1fr) !important;
+    margin-top: -78px !important;
+    padding: 0 16px 28px !important;
+    gap: 12px !important;
+  }
+
+  html.android #detailDialog .detail-body > img:not(.detail-logo) {
+    width: 112px !important;
+    max-width: 112px !important;
+    height: auto !important;
+    aspect-ratio: 2 / 3;
+    object-fit: cover;
+    border-radius: 10px !important;
+    box-shadow: 0 10px 26px #000a !important;
+  }
+
+  html.android #detailDialog .detail-info {
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+
+  html.android #detailDialog .detail-body img.detail-logo {
+    max-width: 100% !important;
+    max-height: 76px !important;
+    margin: 4px 0 6px !important;
+  }
+
+  html.android #detailDialog .detail-info h1 {
+    font-size: 21px !important;
+    line-height: 1.25 !important;
+    margin: 4px 0 6px !important;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+  }
+
+  html.android #detailDialog .detail-info h1.under-logo {
+    font-size: 14px !important;
+    margin: 0 0 6px !important;
+  }
+
+  html.android #detailDialog .detail-info p {
+    font-size: 13px !important;
+    line-height: 1.6 !important;
+    overflow-wrap: anywhere;
+  }
+
+  html.android #detailDialog .detail-actions {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+    margin-top: 14px !important;
+  }
+
+  html.android #detailDialog .detail-actions button {
+    padding: 10px 15px !important;
+    font-size: 13.5px !important;
+    min-height: 40px !important;
+    white-space: nowrap !important;
+    justify-content: center !important;
+  }
+
+  html.android #detailDialog .detail-actions .detail-play {
+    flex: 1 1 100% !important;
+  }
+
+  html.android #detailDialog .detail-actions > button:not(.detail-play) {
+    flex: 1 1 auto !important;
+  }
+
+  html.android #detailDialog .detail-tabs {
+    display: flex !important;
+    overflow-x: auto !important;
+    scrollbar-width: none !important;
+    margin-top: 16px !important;
+    gap: 2px !important;
+  }
+
+  html.android #detailDialog .detail-tabs button {
+    flex: 0 0 auto !important;
+    white-space: nowrap !important;
+    padding: 10px 12px !important;
+    font-size: 13px !important;
+  }
+
+  html.android #detailDialog .episode-block-head {
+    flex-wrap: wrap !important;
+    align-items: center !important;
+    gap: 8px !important;
+    margin: 14px 0 10px !important;
+  }
+
+  html.android #detailDialog .episode-block-head h3 {
+    margin: 0 !important;
+    white-space: nowrap !important;
+  }
+
+  html.android #detailDialog .episode-tools {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 6px !important;
+  }
+
+  html.android #detailDialog :is(.episode-sort, .batch-download) {
+    white-space: nowrap !important;
+    height: 32px !important;
+    padding: 0 11px !important;
+    font-size: 12px !important;
+  }
+
+  html.android #detailDialog .episode-row.rich {
+    padding-right: 4px !important;
+  }
+
+  html.android #detailDialog .episode-row.rich .episode-btn {
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+    gap: 10px !important;
+    padding: 10px 10px !important;
+  }
+
+  html.android #detailDialog .episode-number {
+    flex: 0 0 30px !important;
+    font-size: 14px !important;
+  }
+
+  html.android #detailDialog .episode-copy {
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+  }
+
+  html.android #detailDialog .episode-download {
+    flex: 0 0 36px !important;
+    width: 36px !important;
+    height: 36px !important;
+  }
+
+  html.android #detailDialog .related-group .poster-rail {
+    grid-auto-columns: 106px !important;
+    gap: 8px !important;
+  }
+
+  html.android #detailDialog .cast-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 10px !important;
+  }
+
+  /* ---- SETTINGS VIEW (#settingsView) ---- */
+  html.android .settings-layout {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 14px !important;
+  }
+
+  html.android .settings-nav {
+    position: static !important;
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 6px !important;
+  }
+
+  html.android #settingsView .settings-nav h1 {
+    flex-basis: 100% !important;
+    margin: 0 0 6px !important;
+    padding: 0 !important;
+  }
+
+  html.android #settingsView .settings-nav button {
+    height: 34px !important;
+    padding: 0 12px !important;
+    font-size: 12.5px !important;
+    border: 1px solid var(--line) !important;
+    background: var(--panel) !important;
+    white-space: nowrap !important;
+  }
+
+  html.android #settingsView .settings-nav button.selected {
+    background: var(--lilac) !important;
+    border-color: var(--lilac) !important;
+    color: #1c1b1f !important;
+    font-weight: 700 !important;
+  }
+
+  html.android .settings-nav button.selected::before {
+    display: none !important;
+  }
+
+  html.android .android-settings {
+    width: 100% !important;
+    min-width: 0 !important;
+    padding-bottom: 16px !important;
+  }
+
+  html.android .android-settings .settings-group > h2 {
+    font-size: 18px !important;
+    margin: 0 0 6px !important;
+  }
+
+  html.android .android-settings :is(.setting-block, .setting-switch, .settings-about) {
+    padding: 14px !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+  }
+
+  html.android .android-settings .setting-block {
+    grid-template-columns: minmax(0, 1fr) !important;
+    column-gap: 0 !important;
+    row-gap: 8px !important;
+    overflow: hidden !important;
+  }
+
+  /* Fix ott.css max-width:860px justify-self:start!important that caused .tmdb-row overflow */
+  html.android .android-settings .setting-block > * {
+    grid-column: 1 !important;
+    grid-row: auto !important;
+    justify-self: stretch !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+  }
+
+  html.android .android-settings .setting-block > :is(.choice-row, .button-row) {
+    justify-content: flex-start !important;
+    margin: 2px 0 0 !important;
+  }
+
+  html.android .android-settings .setting-block > input[type="range"],
+  html.android .android-settings .setting-block > .range-labels {
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+
+  html.android .android-settings .input-setting label {
+    justify-self: start !important;
+    width: fit-content !important;
+    max-width: 100% !important;
+  }
+
+  html.android .android-settings .input-setting input {
+    width: 90px !important;
+  }
+
+  html.android .android-settings .tmdb-row {
+    display: flex !important;
+    align-items: center !important;
+    gap: 8px !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    margin: 4px 0 0 !important;
+  }
+
+  html.android .android-settings .tmdb-row.sync-actions {
+    flex-wrap: wrap !important;
+  }
+
+  html.android .android-settings .tmdb-row :is(input, select) {
+    flex: 1 1 0 !important;
+    width: 0 !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    height: 38px !important;
+    padding: 0 10px !important;
+    font-size: 13px !important;
+  }
+
+  html.android .android-settings .tmdb-row button {
+    flex: 0 0 auto !important;
+    height: 38px !important;
+    padding: 0 14px !important;
+    font-size: 13px !important;
+    white-space: nowrap !important;
+  }
+
+  html.android .android-settings .setting-switch {
+    column-gap: 14px !important;
+  }
+
+  html.android .android-settings .local-models {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 8px !important;
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+
+  html.android .android-settings .local-model {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 8px !important;
+    padding: 12px !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+  }
+
+  html.android .android-settings .local-model-pick {
+    flex: 1 1 100% !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    text-align: left !important;
+    padding: 0 !important;
+    white-space: normal !important;
+  }
+
+  html.android .android-settings .local-model-pick b {
+    display: block !important;
+    font-size: 14px !important;
+    line-height: 1.3 !important;
+    overflow-wrap: anywhere !important;
+  }
+
+  html.android .android-settings .local-model-pick small {
+    display: block !important;
+    font-size: 12px !important;
+    line-height: 1.45 !important;
+    white-space: normal !important;
+    overflow-wrap: anywhere !important;
+  }
+
+  html.android .android-settings .local-model-state {
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    font-size: 12px !important;
+    white-space: nowrap !important;
+  }
+
+  html.android .android-settings .local-model-action {
+    flex: 0 0 auto !important;
+    min-width: 0 !important;
+    height: 34px !important;
+    padding: 0 12px !important;
+    font-size: 12.5px !important;
+    white-space: nowrap !important;
+  }
+
+  html.android .android-settings .local-model-options {
+    flex: 1 1 100% !important;
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+
+  html.android .android-settings .local-model-fields {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  html.android #localRuntimeState {
+    overflow-wrap: anywhere !important;
+    line-height: 1.5 !important;
+  }
+
+  html.android #subtitleTranslateRow {
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+  }
+
+  html.android #subtitleTranslateRow > button {
+    flex: 1 1 130px !important;
+    min-width: 0 !important;
+    white-space: nowrap !important;
+  }
+
+  /* ---- PLAYER VIEW (#playerView) ---- */
+  html.android .player-top {
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 10px 10px !important;
+    gap: 6px !important;
+    grid-template-columns: 40px minmax(0, 1fr) 40px !important;
+  }
+
+  html.android .player-top:has(#episodeListButton:not(.hidden)) {
+    grid-template-columns: 40px minmax(0, 1fr) 40px 40px !important;
+  }
+
+  html.android .player-top h1 {
+    font-size: 15px !important;
+  }
+
+  html.android .player-top p {
+    font-size: 11.5px !important;
+  }
+
+  html.android .player-status {
+    display: none !important;
+  }
+
+  html.android .player-center {
+    gap: 14px !important;
+    max-width: calc(100vw - 24px) !important;
+  }
+
+  html.android :is(.player-episode, .player-skip) {
+    width: 44px !important;
+    height: 44px !important;
+  }
+
+  html.android :is(.player-episode, .player-skip) svg {
+    width: 21px !important;
+    height: 21px !important;
+  }
+
+  html.android .player-play {
+    width: 60px !important;
+    height: 60px !important;
+  }
+
+  html.android .player-play svg {
+    width: 26px !important;
+    height: 26px !important;
+  }
+
+  html.android .player-bottom {
+    left: 12px !important;
+    right: 12px !important;
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+
+  html.android .player-bottom-row {
+    gap: 8px !important;
+    margin-top: 6px !important;
+  }
+
+  html.android #playerTime {
+    font-size: 12px !important;
+    white-space: nowrap !important;
+  }
+
+  html.android .volume-control {
+    padding-right: 0 !important;
+  }
+
+  html.android .volume-control input,
+  html.android #miniPlayer {
+    display: none !important;
+  }
+
+  html.android .player-actions {
+    gap: 2px !important;
+  }
+
+  html.android .player-actions .player-icon,
+  html.android .player-actions .player-lock {
+    width: 38px !important;
+    height: 38px !important;
+  }
+
+  html.android .player-actions .player-icon svg,
+  html.android .player-actions .player-lock svg {
+    width: 20px !important;
+    height: 20px !important;
+  }
+
+  html.android .controls-visible .skip-chip {
+    bottom: calc(102px + env(safe-area-inset-bottom, 0px)) !important;
+    right: 12px !important;
+  }
+
+  html.android .subtitle-offer {
+    top: 62px !important;
+    flex-wrap: wrap !important;
+    justify-content: center !important;
+    gap: 6px !important;
+    padding: 8px 12px !important;
+    font-size: 12px !important;
+  }
+
+  html.android .player-settings {
+    top: calc(54px + env(safe-area-inset-top, 0px)) !important;
+    left: 8px !important;
+    right: 8px !important;
+    width: auto !important;
+    max-width: calc(100vw - 16px) !important;
+    max-height: calc(100dvh - 68px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) !important;
+    border-radius: 16px !important;
+  }
+
+  html.android .sheet-button-row {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  html.android .episode-pick-thumb {
+    width: 96px !important;
+    height: 54px !important;
+  }
+
+  /* ---- OTHER DIALOGS (Episode Sheet / Confirm / Changelog) ---- */
+  html.android .episode-sheet {
+    width: calc(100vw - 16px) !important;
+    max-height: calc(100dvh - 32px) !important;
+  }
+
+  html.android .episode-sheet-head {
+    padding: 14px 12px 12px 16px !important;
+    gap: 8px !important;
+  }
+
+  html.android .episode-sheet-head h2 {
+    font-size: 16px !important;
+  }
+
+  html.android .changelog-dialog,
+  html.android .confirm-dialog {
+    width: calc(100vw - 24px) !important;
+    max-width: 460px !important;
+  }
+
+  html.android .changelog {
+    padding: 18px !important;
+    max-height: calc(100dvh - 48px) !important;
+  }
+
+  html.android .changelog h2 {
+    font-size: 18px !important;
+  }
+
+  html.android .changelog-actions {
+    flex-wrap: wrap !important;
+  }
+}
+
+/* Very narrow phones (< 360px CSS width) */
+@media (max-width: 359px) {
+  html.android .poster-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+  html.android .catalog-filter-fields {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  html.android .player-center {
+    gap: 8px !important;
+  }
+  html.android :is(.player-episode, .player-skip) {
+    width: 38px !important;
+    height: 38px !important;
+  }
+  html.android .player-play {
+    width: 52px !important;
+    height: 52px !important;
+  }
+}
+
+/* Short landscape phones (e.g. fullscreen video player in landscape) */
+@media (max-height: 500px) {
+  html.android .player-top {
+    padding: 8px 14px !important;
+  }
+  html.android .player-center {
+    gap: 18px !important;
+  }
+  html.android :is(.player-episode, .player-skip) {
+    width: 44px !important;
+    height: 44px !important;
+  }
+  html.android .player-play {
+    width: 60px !important;
+    height: 60px !important;
+  }
+  html.android .player-bottom {
+    left: 16px !important;
+    right: 16px !important;
+    bottom: 10px !important;
+  }
+  html.android .player-settings {
+    top: 52px !important;
+    left: auto !important;
+    right: 12px !important;
+    width: min(380px, calc(100vw - 24px)) !important;
+    max-height: calc(100dvh - 64px) !important;
+  }
+}
+
+/* ============================================================================
+   Mobile Player Touch Gesture HUDs (Double-tap seek, scrub, brightness, volume)
+   ============================================================================ */
+html.android .touch-seek-ripple {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 44%;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+html.android .touch-seek-ripple.left {
+  left: 0;
+  background: radial-gradient(ellipse at 0% 50%, rgba(255, 255, 255, 0.22) 0%, rgba(200, 162, 200, 0.12) 45%, transparent 74%);
+  border-top-right-radius: 50% 60%;
+  border-bottom-right-radius: 50% 60%;
+}
+
+html.android .touch-seek-ripple.right {
+  right: 0;
+  background: radial-gradient(ellipse at 100% 50%, rgba(255, 255, 255, 0.22) 0%, rgba(200, 162, 200, 0.12) 45%, transparent 74%);
+  border-top-left-radius: 50% 60%;
+  border-bottom-left-radius: 50% 60%;
+}
+
+html.android .touch-seek-ripple.show {
+  opacity: 1;
+}
+
+html.android .touch-seek-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  color: #fff;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.75);
+}
+
+html.android .touch-seek-chevrons {
+  display: flex;
+  gap: 2px;
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+html.android .touch-seek-chevrons .chev {
+  opacity: 0.35;
+}
+
+html.android .touch-seek-ripple.pulse .chev.c1 {
+  animation: touch-chev-flash 0.45s ease 0s 1;
+}
+html.android .touch-seek-ripple.pulse .chev.c2 {
+  animation: touch-chev-flash 0.45s ease 0.08s 1;
+}
+html.android .touch-seek-ripple.pulse .chev.c3 {
+  animation: touch-chev-flash 0.45s ease 0.16s 1;
+}
+
+@keyframes touch-chev-flash {
+  0% { opacity: 0.25; transform: scale(0.92); }
+  50% { opacity: 1; transform: scale(1.12); color: var(--lilac, #c8a2c8); }
+  100% { opacity: 0.35; transform: scale(1); }
+}
+
+html.android .touch-seek-delta {
+  font-size: 16px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+html.android .touch-seek-time {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.82);
+  font-variant-numeric: tabular-nums;
+}
+
+html.android .touch-center-pulse {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 4;
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.72);
+  transition: opacity 0.16s ease, transform 0.22s ease;
+}
+
+html.android .touch-center-pulse svg {
+  width: 32px;
+  height: 32px;
+}
+
+html.android .touch-center-pulse.show {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
+}
+
+html.android .touch-gesture-hud {
+  position: absolute;
+  left: 50%;
+  top: 22%;
+  transform: translate(-50%, -50%);
+  z-index: 5;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+  background: rgba(16, 16, 20, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 16px;
+  padding: 10px 16px;
+  color: #fff;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(10px);
+}
+
+html.android .touch-gesture-hud.show {
+  opacity: 1;
+}
+
+html.android .touch-gesture-hud.meter {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 200px;
+}
+
+html.android .touch-gesture-hud .hud-icon {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  color: var(--lilac, #c8a2c8);
+}
+
+html.android .touch-gesture-hud .hud-icon svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+html.android .touch-gesture-hud .hud-label {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.78);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+html.android .touch-gesture-hud .hud-bar {
+  flex: 1 1 auto;
+  height: 5px;
+  min-width: 90px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  overflow: hidden;
+}
+
+html.android .touch-gesture-hud .hud-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--lilac, #c8a2c8);
+}
+
+html.android .touch-gesture-hud .hud-val {
+  font-size: 12.5px;
+  font-weight: 700;
+  min-width: 36px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+html.android .touch-gesture-hud.scrub {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 210px;
+  text-align: center;
+}
+
+html.android .touch-gesture-hud .hud-scrub-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+html.android .touch-gesture-hud .hud-scrub-top b {
+  font-size: 16px;
+  font-weight: 800;
+}
+
+html.android .touch-gesture-hud .hud-scrub-top span {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.7);
+}
+
+html.android .touch-gesture-hud .hud-scrub-top em {
+  font-style: normal;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--lilac, #c8a2c8);
+  margin-left: 4px;
+}
+

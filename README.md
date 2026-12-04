@@ -1,0 +1,52 @@
+# LilacAnime for Android
+
+> 이 프로젝트는 [LilacAnime-desktop](https://github.com/whispelyn-byte/LilacAnime-desktop)을 기반으로 안드로이드 환경에 맞게 포크·개발한 앱입니다.
+
+안드로이드용 애니메이션 스트리밍 · 오프라인 다운로드 · AI 자막 번역 앱입니다.  
+Kotlin(WebView · Android 브리지)과 Rust 네이티브 백엔드(`liblilac_rust.so`)로 구성되어 있습니다.
+
+## 주요 기능
+
+- **통합 탐색 및 재생**
+  - 다양한 애니메이션 소스 탐색, 검색, 방영 시간표 및 작품 상세 정보(TMDB · AniList · Jikan) 제공
+  - HLS / MP4 스트림 프록시, OP/ED 스킵(AniSkip), 화질·배속·제스처·전체화면 제어
+  - Rust `rustls` 기반 **DoH + TLS 1.3 ECH(Encrypted Client Hello)** 내장
+- **오프라인 다운로드**
+  - HLS(분리 오디오 포함) 및 MP4 회차 다운로드, 이어받기, 자막·포스터·트랙 자동 첨부
+- **자막 검색 · 렌더링 · 자동 싱크**
+  - Kairan · Csora · Anissia · Jimaku 자막 검색, 교차/한국 사이트 자막 트랙 조회, 로컬 자막/폰트 불러오기
+  - ASS/SSA(JASSUB) 렌더링 및 트랙/음성 기반 자막 싱크 자동 보정
+- **AI 자막 번역 및 음성 인식**
+  - 클라우드 번역 API(Gemini · OpenAI · Claude · Qwen · DeepL · Raon · K-EXAONE) 지원
+  - 온디바이스 로컬 AI 번역(`llama.cpp`, Snapdragon Hexagon NPU · Adreno OpenCL · ARM64 CPU)
+  - 온디바이스 Whisper AI 일본어 음성 인식 자막 생성(`whisper.cpp`)
+- **기기 동기화 및 인앱 업데이트**
+  - 시청 기록 · 내 목록 기기 간 동기화 및 GitHub 릴리스 기반 APK 업데이트
+
+## 기술 스택
+
+- **Android (Kotlin):** WebView UI 호스트, 네이티브 브리지, MediaCodec 음성 처리, Local AI / Whisper JNI 서비스
+- **Backend (Rust):** 로컬 HTTP/IPC 서버, 스트림·ECH 프록시, 사이트 스크래퍼, 다운로드 매니저, 자막 검색/변환/싱크, 번역 파이프라인
+- **Native (C++ / CMake):** `llama.cpp` JNI, `whisper.cpp` JNI, OpenCL 프록시
+- **Frontend:** HTML / CSS / JavaScript (`hls.js`, `JASSUB`, `Anime4K`)
+
+## 빌드 방법
+
+### 요구 사항
+- JDK 17 (`JAVA_HOME`)
+- Android SDK / NDK 27 (`ANDROID_HOME`, `ANDROID_NDK_HOME`)
+- Rust (`aarch64-linux-android`, `armv7-linux-androideabi` 타깃) 및 `cargo-ndk`
+
+### Debug APK 빌드
+```bash
+./.cache/gradle-8.11.1/bin/gradle assembleDebug --no-daemon
+```
+
+### Release APK 빌드 (Windows)
+```bat
+build-apk.bat
+```
+
+## 출처 및 라이선스
+
+- 원본 프로젝트: [whispelyn-byte/LilacAnime-desktop](https://github.com/whispelyn-byte/LilacAnime-desktop)

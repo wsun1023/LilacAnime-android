@@ -1,0 +1,705 @@
+//! local-ai.cjs' translation on Android: llama.cpp started by the Kotlin side (/localai/start|status|stop: Hexagon NPU,
+//! then Adreno OpenCL, then the CPU), one line at a time through its OpenAI-style server, two lines at once. The server
+//! stops half a minute after its last answer.
+
+use super::glossary::{character_terms, speaker_terms, terms_for, Term};
+use super::local;
+use crate::ipc::{js_string, text, truthy};
+use crate::server::App;
+use regex::Regex;
+use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+const PARALLEL: usize = 2;
+const IDLE_STOP: Duration = Duration::from_secs(30);
+
+#[derive(Clone)]
+struct Server {
+    port: u16,
+    model: PathBuf,
+    template: String,
+    run_id: String,
+}
+
+#[derive(Default)]
+pub struct State {
+    server: Mutex<Option<Server>>,
+    /// Bumped by every start and stop: a load that sees another number was taken over.
+    generation: AtomicU64,
+    loading: AtomicBool,
+    start: tokio::sync::Mutex<()>,
+    busy: AtomicUsize,
+    idle: AtomicU64,
+    hexagon_failed: AtomicBool,
+    opencl_failed: AtomicBool,
+}
+
+fn state(app: &App) -> &State {
+    &app.ipc.translate.llama
+}
+
+/// stop(): llama.cpp told to stop when one runs or loads.
+pub fn stop(app: &App) {
+    let s = state(app);
+    s.generation.fetch_add(1, Ordering::SeqCst);
+    s.idle.fetch_add(1, Ordering::SeqCst);
+    let had = s.server.lock().unwrap().take().is_some();
+    if had || s.loading.load(Ordering::SeqCst) {
+        app.bridge.send("/localai/stop", json!({}));
+    }
+}
+
+/// A model about to be removed: its server stops.
+pub fn release(app: &App, file: &Path) {
+    let running = state(app).server.lock().unwrap().as_ref().is_some_and(|s| s.model == file);
+    if running {
+        stop(app);
+    }
+}
+
+/// touch(): stopped half a minute after the last answer, never while one is being written.
+fn touch(app: &Arc<App>) {
+    let s = state(app);
+    let mine = s.idle.fetch_add(1, Ordering::SeqCst) + 1;
+    let app = app.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(IDLE_STOP).await;
+        let s = state(&app);
+        if s.idle.load(Ordering::SeqCst) != mine {
+            return;
+        }
+        if s.busy.load(Ordering::SeqCst) > 0 {
+            touch(&app);
+        } else {
+            stop(&app);
+        }
+    });
+}
+
+async fn bridge(app: &App, endpoint: &str, payload: Value) -> Result<Value, String> {
+    app.bridge.post(endpoint, payload, Duration::from_secs(15)).await
+}
+
+async fn healthy(app: &App, port: u16, timeout: u64) -> bool {
+    app.web.get(format!("http://127.0.0.1:{port}/health")).timeout(Duration::from_millis(timeout)).send().await.is_ok_and(|r| r.status().is_success())
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0").ok().and_then(|l| l.local_addr().ok()).map_or(0, |a| a.port())
+}
+
+fn file_size(path: &Path) -> f64 {
+    std::fs::metadata(path).map_or(0.0, |m| m.len() as f64)
+}
+
+/// smallerAdvice: the listed models smaller than this one, or "close other apps" on the smallest.
+fn smaller_advice(app: &App, model: &Value, others: &str) -> String {
+    let size = model.get("size").and_then(Value::as_f64).filter(|s| *s != 0.0).unwrap_or_else(|| file_size(&local::path_of(app, model)));
+    let mut smaller: Vec<(f64, String)> = local::preset_list()
+        .into_iter()
+        .filter(|m| !m.get("legacy").is_some_and(truthy) && m["size"].as_f64().unwrap_or(0.0) < size * 0.9)
+        .map(|m| (m["size"].as_f64().unwrap_or(0.0), format!("{} {:.1}GB", js_string(m.get("label")), m["size"].as_f64().unwrap_or(0.0) / 1e9)))
+        .collect();
+    smaller.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    if smaller.is_empty() {
+        let others = others.strip_suffix("는 것").map(|s| format!("{s}고")).unwrap_or_else(|| others.to_string());
+        format!("가장 작은 모델이에요. {others} 다시 해 보세요.")
+    } else {
+        format!("설정 > 자막 자동 번역 > 로컬 AI 모델에서 더 작은 모델({})로 바꿔 보세요. {others}도 도움이 됩니다.", smaller.into_iter().map(|s| s.1).collect::<Vec<_>>().join(", "))
+    }
+}
+
+struct Step {
+    backend: &'static str,
+    label: &'static str,
+    status: &'static str,
+    args: Vec<String>,
+    env: Map<String, Value>,
+    timeout: u64,
+    only_if_iova: bool,
+    only_if_ocl_retry: bool,
+}
+
+#[derive(Default)]
+struct Failure {
+    message: String,
+    iova: bool,
+    hex_perm: bool,
+    oom: bool,
+    ocl_compile: bool,
+    no_offload: bool,
+    aborted: bool,
+}
+
+impl Failure {
+    fn plain(message: impl Into<String>) -> Self {
+        Self { message: message.into(), ..Default::default() }
+    }
+}
+
+struct Started {
+    port: u16,
+    run_id: String,
+    device: String,
+    layers: f64,
+    total: f64,
+}
+
+async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: u64, status: &(dyn Fn(String) + Sync)) -> Result<Started, Failure> {
+    static DEVICE_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)using device \S+ \(([^\r\n]+?)\)(?:\s+\(\d|\s*$)").unwrap());
+    static DEVICE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"using device \S+ \(([^)]+)\)").unwrap());
+    static ARCH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)Hexagon Arch version (v\d+)").unwrap());
+    static OFFLOADED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"offloaded (\d+)/(\d+) layers to GPU").unwrap());
+    static IOVA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)out of IOVA|fastrpc_mmap failed|rpcmem_alloc failed").unwrap());
+    static PERM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)failed to load libcdsprpc|failed to open session|failed to enable unsigned PD|remote_handle_control is not supported").unwrap());
+    static OOM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)OutOfDeviceMemory|unable to allocate|failed to allocate|out of memory|CL_MEM_OBJECT_ALLOCATION_FAILURE|CL_OUT_OF_RESOURCES").unwrap());
+    static COMPILE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)clBuildProgram|CL_BUILD_PROGRAM_FAILURE|Flash Attention").unwrap());
+    static ERROR_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i) E |error|failed|abort|assert|invalid|exception").unwrap());
+    let port = free_port();
+    let mut args: Vec<String> = ["-m", &file.to_string_lossy(), "--host", "127.0.0.1", "--port", &port.to_string(), "-c", "2048", "-np", &PARALLEL.to_string(), "-t", threads, "-b", "512", "-ub", "256", "-ctk", "q8_0", "-ctv", "q8_0", "--jinja", "--no-webui", "-lv", "4"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    args.extend(step.args.iter().cloned());
+    let started = bridge(app, "/localai/start", json!({ "args": args, "env": step.env })).await.map_err(Failure::plain)?;
+    let run_id = started.get("runId").filter(|v| truthy(v)).map(|v| js_string(Some(v)));
+    let (true, Some(run_id)) = (started.get("ok").is_some_and(truthy), run_id) else {
+        return Err(Failure::plain(started.get("error").filter(|v| truthy(v)).map(|v| js_string(Some(v))).unwrap_or_else(|| "로컬 AI 서비스를 시작하지 못했습니다.".into())));
+    };
+    let (mut log, mut offset, mut device, mut arch, mut layers, mut total) = (String::new(), json!(0), String::new(), String::new(), 0.0, 0.0);
+    let mut ingest = |chunk: &str, log: &mut String| {
+        if chunk.is_empty() {
+            return;
+        }
+        let text = format!("{log}{chunk}");
+        if device.is_empty() {
+            device = DEVICE_LINE.captures(&text).or_else(|| DEVICE.captures(&text)).map(|c| c[1].to_string()).unwrap_or_default();
+        }
+        if arch.is_empty() {
+            arch = ARCH.captures(&text).map(|c| c[1].to_string()).unwrap_or_default();
+        }
+        if let Some(c) = OFFLOADED.captures(&text) {
+            layers = c[1].parse().unwrap_or(0.0);
+            total = c[2].parse().unwrap_or(0.0);
+        }
+        let chars: Vec<char> = text.chars().collect();
+        *log = chars[chars.len().saturating_sub(12000)..].iter().collect();
+    };
+    let begun = Instant::now();
+    let mut told = false;
+    loop {
+        if state(app).generation.load(Ordering::SeqCst) != generation {
+            let _ = bridge(app, "/localai/stop", json!({})).await;
+            return Err(Failure { message: "다른 번역을 시작해 이 모델 불러오기를 멈췄습니다.".into(), aborted: true, ..Default::default() });
+        }
+        let st = bridge(app, "/localai/status", json!({ "runId": run_id, "logOffset": offset }))
+            .await
+            .unwrap_or_else(|_| json!({ "running": false, "exited": true, "exitCode": -1, "error": "bridge status failed" }));
+        if let Some(chunk) = st.get("logChunk").filter(|v| truthy(v)) {
+            ingest(&js_string(Some(chunk)), &mut log);
+        }
+        if st.get("logOffset").is_some_and(Value::is_number) {
+            offset = st["logOffset"].clone();
+        }
+        if st.get("exited").is_some_and(truthy) {
+            let lines: Vec<&str> = log.trim().split('\n').map(str::trim).filter(|l| !l.is_empty()).collect();
+            let last = lines
+                .iter()
+                .rev()
+                .find(|l| ERROR_LINE.is_match(l))
+                .or(lines.last())
+                .map(|l| l.to_string())
+                .or_else(|| st.get("error").filter(|v| truthy(v)).map(|v| js_string(Some(v))))
+                .unwrap_or_else(|| format!("code {}", js_string(st.get("exitCode"))));
+            return Err(Failure {
+                message: last.chars().take(260).collect(),
+                iova: IOVA.is_match(&log),
+                hex_perm: PERM.is_match(&log),
+                oom: st.get("killedBySystem").is_some_and(truthy) || OOM.is_match(&log),
+                ocl_compile: COMPILE.is_match(&log),
+                ..Default::default()
+            });
+        }
+        if healthy(app, port, 1500).await {
+            if let Ok(tail) = bridge(app, "/localai/status", json!({ "runId": run_id, "logOffset": offset })).await {
+                if let Some(chunk) = tail.get("logChunk").filter(|v| truthy(v)) {
+                    ingest(&js_string(Some(chunk)), &mut log);
+                }
+            }
+            let hex = step.backend.starts_with("hexagon");
+            let ocl = step.backend.starts_with("opencl");
+            if (hex || ocl) && layers == 0.0 {
+                let _ = bridge(app, "/localai/stop", json!({})).await;
+                return Err(Failure { message: format!("{}에 레이어를 올리지 못했습니다.", step.label), no_offload: true, ..Default::default() });
+            }
+            let device = if hex {
+                format!("Snapdragon Hexagon NPU{}", if arch.is_empty() { String::new() } else { format!(" ({arch})") })
+            } else if ocl {
+                format!("{} · OpenCL", if device.is_empty() { "QUALCOMM Adreno" } else { &device })
+            } else {
+                String::new()
+            };
+            return Ok(Started { port, run_id, device, layers: if hex || ocl { layers } else { 0.0 }, total });
+        }
+        if begun.elapsed() > Duration::from_millis(step.timeout) {
+            let _ = bridge(app, "/localai/stop", json!({})).await;
+            return Err(Failure::plain("모델을 불러오는 데 너무 오래 걸립니다."));
+        }
+        if step.backend == "opencl" && !told && begun.elapsed() > Duration::from_secs(10) {
+            told = true;
+            status("Adreno GPU(OpenCL) 커널 준비 중 (최초 1회, 잠시 걸려요)".into());
+        }
+        tokio::time::sleep(Duration::from_millis(450)).await;
+    }
+}
+
+/// start(): the server for this model (the running one when it still answers), loaded the Snapdragon way.
+async fn start(app: &Arc<App>, model: &Value, status: &(dyn Fn(String) + Sync)) -> Result<Server, String> {
+    let s = state(app);
+    let file = local::path_of(app, model);
+    let _one = s.start.lock().await;
+    let running = s.server.lock().unwrap().clone();
+    if let Some(server) = running.filter(|r| r.model == file) {
+        if healthy(app, server.port, 1200).await {
+            touch(app);
+            return Ok(server);
+        }
+        *s.server.lock().unwrap() = None;
+    }
+    stop(app);
+    if !file.exists() {
+        return Err(format!("{} 모델을 먼저 받아 주세요 (설정 > 자막 자동 번역).", js_string(model.get("label"))));
+    }
+    let generation = s.generation.load(Ordering::SeqCst);
+    s.loading.store(true, Ordering::SeqCst);
+    let result = start_android(app, model, &file, generation, status).await;
+    s.loading.store(false, Ordering::SeqCst);
+    let server = result?;
+    *s.server.lock().unwrap() = Some(server.clone());
+    touch(app);
+    Ok(server)
+}
+
+async fn start_android(app: &Arc<App>, model: &Value, file: &Path, generation: u64, status: &(dyn Fn(String) + Sync)) -> Result<Server, String> {
+    let s = state(app);
+    status("Snapdragon 로컬 AI 엔진 확인 중".into());
+    let hw = local::probe(app).await;
+    if !hw.get("supported").is_some_and(truthy) {
+        return Err("로컬 AI는 64비트(arm64-v8a) 안드로이드 기기에서만 사용할 수 있습니다.".into());
+    }
+    let _ = bridge(app, "/localai/stop", json!({})).await;
+    let bytes = std::fs::metadata(file).map(|m| m.len() as f64).unwrap_or_else(|_| model.get("size").and_then(Value::as_f64).unwrap_or(0.0));
+    let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
+    let threads = ((cpus as f64 * 0.75).floor() as usize).clamp(4, 6).to_string();
+    let env_or = |key: &str, name: &str| hw.get(key).filter(|v| truthy(v)).map(|v| js_string(Some(v))).or_else(|| std::env::var(name).ok().filter(|v| !v.is_empty())).unwrap_or_default();
+    let hex_dir = env_or("hexagonDir", "LILAC_HEXAGON_DIR");
+    let ocl_dir = env_or("openclCacheDir", "LILAC_OPENCL_CACHE_DIR");
+    let dsp = if hex_dir.is_empty() { String::new() } else { format!("{hex_dir};/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp;/system/lib/rfsa/adsp;/dsp") };
+    let mut hex_env = Map::new();
+    if !hex_dir.is_empty() {
+        for (k, v) in [("GGML_HEXAGON_LIBHTP_DIR", hex_dir.as_str()), ("ADSP_LIBRARY_PATH", dsp.as_str()), ("CDSP_LIBRARY_PATH", dsp.as_str()), ("GGML_HEXAGON_POWER_MODE", "sustained_high_performance"), ("GGML_HEXAGON_OPPOLL", "20")] {
+            hex_env.insert(k.into(), json!(v));
+        }
+    }
+    let mut ocl_env = Map::new();
+    if !ocl_dir.is_empty() {
+        ocl_env.insert("GGML_OPENCL_KERNEL_CACHE_DIR".into(), json!(ocl_dir));
+    }
+    let htp = if bytes > 2.6e9 { "HTP0:0,HTP0:1" } else { "HTP0" };
+    let strings = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let merged = |parts: &[&Map<String, Value>], extra: &[(&str, &str)]| {
+        let mut env = Map::new();
+        for part in parts {
+            env.extend((*part).clone());
+        }
+        for (k, v) in extra {
+            env.insert((*k).into(), json!(v));
+        }
+        env
+    };
+    let mut steps = Vec::new();
+    if hw.get("hexagon").is_some_and(truthy) && !s.hexagon_failed.load(Ordering::SeqCst) {
+        steps.push(Step { backend: "hexagon", label: "Snapdragon Hexagon NPU", status: "Snapdragon Hexagon NPU로 모델 불러오는 중", args: strings(&["--device", htp, "-ngl", "99", "-fa", "on", "--load-mode", "none"]), env: merged(&[&hex_env, &ocl_env], &[("GGML_HEXAGON_DEVICES", htp)]), timeout: 180_000, only_if_iova: false, only_if_ocl_retry: false });
+        if bytes > 2.6e9 {
+            steps.push(Step { backend: "hexagon-nohost", label: "Snapdragon Hexagon NPU", status: "Hexagon NPU 메모리 최적화(--no-host)로 다시 불러오는 중", args: strings(&["--device", htp, "-ngl", "99", "-fa", "on", "--load-mode", "none", "--no-host"]), env: merged(&[&hex_env, &ocl_env], &[("GGML_HEXAGON_DEVICES", htp), ("GGML_HEXAGON_HOSTBUF", "0")]), timeout: 180_000, only_if_iova: true, only_if_ocl_retry: false });
+        }
+    }
+    if hw.get("opencl").is_some_and(truthy) && !s.opencl_failed.load(Ordering::SeqCst) {
+        let first = if steps.is_empty() { "Snapdragon Adreno GPU(OpenCL)로 모델 불러오는 중" } else { "Adreno GPU(OpenCL)로 모델 불러오는 중" };
+        steps.push(Step { backend: "opencl", label: "Snapdragon Adreno GPU(OpenCL)", status: first, args: strings(&["--device", "GPUOpenCL", "-ngl", "99", "-fa", "on", "--fit-target", "1024"]), env: merged(&[&ocl_env], &[("LLAMA_ARG_LOAD_MODE", "none"), ("LLAMA_ARG_NO_MMAP", "1")]), timeout: 240_000, only_if_iova: false, only_if_ocl_retry: false });
+        steps.push(Step { backend: "opencl-safe", label: "Snapdragon Adreno GPU(OpenCL)", status: "Adreno GPU 여유 메모리 모드로 다시 불러오는 중", args: strings(&["--device", "GPUOpenCL", "-ngl", "99", "-fa", "auto", "--fit-target", "2048"]), env: merged(&[&ocl_env], &[("LLAMA_ARG_LOAD_MODE", "none"), ("LLAMA_ARG_NO_MMAP", "1")]), timeout: 240_000, only_if_iova: false, only_if_ocl_retry: true });
+    }
+    let cpu = if steps.is_empty() { "Snapdragon ARM64 CPU로 모델 불러오는 중" } else { "NPU/GPU를 쓸 수 없어 Snapdragon ARM64 CPU로 불러오는 중" };
+    steps.push(Step { backend: "cpu", label: "Snapdragon ARM64 CPU", status: cpu, args: strings(&["--device", "none", "-ngl", "0", "-fa", "on"]), env: Map::new(), timeout: 240_000, only_if_iova: false, only_if_ocl_retry: false });
+
+    let (mut started, mut last, mut reason, mut iova, mut ocl_retry) = (None, None::<Failure>, String::new(), false, false);
+    for step in &steps {
+        if step.only_if_iova && !iova || step.only_if_ocl_retry && !ocl_retry {
+            continue;
+        }
+        status(step.status.into());
+        match launch(app, file, step, &threads, generation, status).await {
+            Ok(done) => {
+                started = Some(done);
+                break;
+            }
+            Err(error) if error.aborted => return Err(error.message),
+            Err(error) => {
+                match step.backend {
+                    "hexagon" => {
+                        iova |= error.iova;
+                        if error.hex_perm {
+                            s.hexagon_failed.store(true, Ordering::SeqCst);
+                        }
+                        reason = (if error.iova { "Hexagon NPU 메모리 한도" } else if error.hex_perm { "Hexagon NPU 권한 제한" } else { "Hexagon NPU 미지원" }).into();
+                    }
+                    "hexagon-nohost" => reason = "Hexagon NPU 메모리 부족".into(),
+                    "opencl" => {
+                        if error.oom || error.ocl_compile {
+                            ocl_retry = true;
+                        } else if error.no_offload {
+                            s.opencl_failed.store(true, Ordering::SeqCst);
+                        }
+                        reason = (if error.oom { "GPU 메모리 부족" } else { "Adreno OpenCL 미지원" }).into();
+                    }
+                    "opencl-safe" => reason = "GPU 메모리 부족".into(),
+                    _ => {}
+                }
+                let _ = bridge(app, "/localai/stop", json!({})).await;
+                last = Some(error);
+            }
+        }
+    }
+    let Some(started) = started else {
+        if last.as_ref().is_some_and(|l| l.oom) {
+            return Err(format!("기기 메모리(RAM)가 부족해 모델을 불러오지 못했습니다 (모델 {:.1}GB, 기기 {}GB). {}", bytes / 1e9, (local::total_memory() / 1e9).round(), smaller_advice(app, model, "다른 앱을 닫는 것")));
+        }
+        return Err(format!("로컬 AI(llama.cpp)를 시작하지 못했습니다: {}", last.map(|l| l.message).filter(|m| !m.is_empty()).unwrap_or_else(|| "알 수 없는 오류".into())));
+    };
+    let device = if started.layers != 0.0 { started.device.clone() } else { String::new() };
+    let reason = if started.layers != 0.0 { String::new() } else if reason.is_empty() { "CPU 모드".into() } else { reason };
+    save_run(app, file, json!({ "device": device, "layers": started.layers, "total": started.total, "reason": reason, "time": crate::ipc::json_number(now()) }));
+    let template = async {
+        let response = app.web.get(format!("http://127.0.0.1:{}/props", started.port)).timeout(Duration::from_secs(3)).send().await.ok()?;
+        let root: Value = response.json().await.ok()?;
+        root.get("chat_template").filter(|v| truthy(v)).map(|v| js_string(Some(v)))
+    }
+    .await
+    .unwrap_or_default();
+    if s.generation.load(Ordering::SeqCst) != generation {
+        let _ = bridge(app, "/localai/stop", json!({})).await;
+        return Err("다른 번역을 시작해 이 모델 불러오기를 멈췄습니다.".into());
+    }
+    Ok(Server { port: started.port, model: file.to_path_buf(), template, run_id: started.run_id })
+}
+
+fn now() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64)
+}
+
+/// saveRun: where a model last ran (runs.json, shown under the model in the settings).
+fn save_run(app: &App, file: &Path, run: Value) {
+    let path = app.config.user_data.join("local-ai").join("runs.json");
+    let mut runs = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+    runs.insert(file.to_string_lossy().to_string(), run);
+    let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
+    let _ = std::fs::write(&path, Value::Object(runs).to_string());
+}
+
+fn run_of(app: &App, file: &Path) -> Value {
+    let path = app.config.user_data.join("local-ai").join("runs.json");
+    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.get(file.to_string_lossy().as_ref()).cloned()).unwrap_or(Value::Null)
+}
+
+// --- the requests ----------------------------------------------------------------------------------------------------
+
+const INSTRUCTION: &str = "Translate the following segment into Korean, without additional explanation.";
+const HY_MT2_INSTRUCTION: &str = "Translate the following text into Korean. Note that you should only output the translated result without any additional explanation:";
+
+fn language_template(template: &str) -> bool {
+    static SOURCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bsource_lang_code\b").unwrap());
+    static TARGET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\btarget_lang_code\b").unwrap());
+    SOURCE.is_match(template) && TARGET.is_match(template)
+}
+
+fn translation_input(model: &Value, template: &str) -> bool {
+    let mode = model.get("inputMode").filter(|v| truthy(v)).map(|v| js_string(Some(v))).unwrap_or_else(|| "auto".into());
+    mode == "translation" || mode == "auto" && language_template(template)
+}
+
+fn source_language(source: &str, configured: &str) -> String {
+    static JA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{Hiragana}\p{Katakana}\p{Han}]").unwrap());
+    static KO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Hangul}").unwrap());
+    if configured != "auto" {
+        return configured.into();
+    }
+    (if JA.is_match(source) { "ja" } else if KO.is_match(source) { "ko" } else { "en" }).into()
+}
+
+pub(crate) fn model_kind(model: &Value, template: &str) -> &'static str {
+    static JAKO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)ja-ko-vn|jako").unwrap());
+    static JAKO_TEMPLATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"일한 번역가|고유명사 및 용어 규칙").unwrap());
+    static GEMMA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)gemma-?4").unwrap());
+    static GENERAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)exaone|qwen3\.[5-9]|aya[-_ ]?(?:expanse|\d)").unwrap());
+    static HY_MT2: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)hy-mt2").unwrap());
+    static MOE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)a3b|30b").unwrap());
+    static HY_MT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)hy-mt").unwrap());
+    let name = format!("{} {} {}", js_string(model.get("id")), model.get("file").filter(|v| truthy(v)).map(|v| js_string(Some(v))).unwrap_or_default(), js_string(model.get("label")));
+    if JAKO.is_match(&name) || JAKO_TEMPLATE.is_match(template) {
+        "jako"
+    } else if GEMMA.is_match(&name) || template.contains("<|turn>") {
+        "gemma"
+    } else if GENERAL.is_match(&name) {
+        "general"
+    } else if HY_MT2.is_match(&name) {
+        if MOE.is_match(&name) { "hy-mt2-moe" } else { "hy-mt2" }
+    } else if HY_MT.is_match(&name) {
+        "hy-mt"
+    } else {
+        "chat"
+    }
+}
+
+fn joined(terms: &[Term], f: impl Fn(&Term) -> String, sep: &str) -> String {
+    terms.iter().map(f).collect::<Vec<_>>().join(sep)
+}
+
+fn request(source: &str, terms: &[Term], kind: &str, before: &[String], cast: &[String], rules: &super::run::Rules) -> Value {
+    let user = |content: String| json!([{ "role": "user", "content": content }]);
+    let extra = if rules.extra.is_empty() { None } else { Some(format!("Additional rules from the user (follow these first where they differ):\n{}", rules.extra)) };
+    let with = |mut body: Value, sampling: Value| {
+        if let (Some(b), Some(s)) = (body.as_object_mut(), sampling.as_object()) {
+            b.extend(s.clone());
+        }
+        body
+    };
+    match kind {
+        "jako" => {
+            let mut messages = Vec::new();
+            if !terms.is_empty() {
+                messages.push(json!({ "role": "system", "content": joined(terms, |t| format!("{}={}", t.ja, t.ko), ",") }));
+            }
+            messages.push(json!({ "role": "user", "content": source }));
+            json!({ "messages": messages, "temperature": 0.1, "top_p": 0.9, "repeat_penalty": 1.05 })
+        }
+        "hy-mt2" | "hy-mt2-moe" => {
+            let sampling = if kind == "hy-mt2-moe" { json!({ "temperature": 0.7, "top_p": 1, "top_k": 0, "repeat_penalty": 1 }) } else { json!({ "temperature": 0.7, "top_p": 0.6, "top_k": 20, "repeat_penalty": 1.05 }) };
+            let reference = if terms.is_empty() { String::new() } else { format!("Reference the following translations:\n{}\n\n", joined(terms, |t| format!("{} translates to {}", t.ja, t.ko), "\n")) };
+            if kind == "hy-mt2" && !before.is_empty() {
+                return with(json!({ "messages": user(format!("[Background Information]\n{}\n\n{reference}Please translate the following text into Korean, taking the provided background information into consideration.\n\n[Source Text]\n{source}", before.join("\n"))) }), sampling);
+            }
+            with(json!({ "messages": user(format!("{reference}{HY_MT2_INSTRUCTION}\n\n{source}")) }), sampling)
+        }
+        "gemma" | "general" => {
+            let mut parts = Vec::new();
+            if !terms.is_empty() {
+                parts.push(format!("Names and terms (use these Korean spellings):\n{}", joined(terms, |t| format!("{} = {}", t.ja, t.ko), "\n")));
+            }
+            if !before.is_empty() {
+                parts.push(format!("Previous lines (context only, do not translate them):\n{}", before.join("\n")));
+            }
+            parts.push(format!("Translate this line:\n{source}"));
+            let mut system: Vec<String> = if rules.custom.is_empty() {
+                vec![
+                    "You translate Japanese anime subtitles into natural spoken Korean, keeping each speaker's tone (반말 or 존댓말 as the scene calls for).".into(),
+                    "Words for family follow the speaker: お兄ちゃん / 兄さん → 형 from a boy, 오빠 from a girl; お姉ちゃん / 姉さん → 누나 from a boy, 언니 from a girl.".into(),
+                    "A speaker's name or a sound in brackets at the start stays in brackets, translated: （創太） → (소타), （ため息） → (한숨). Keep the line breaks.".into(),
+                ]
+            } else {
+                vec![rules.custom.clone()]
+            };
+            if !cast.is_empty() {
+                system.push(format!("Main characters (Japanese name = Korean spelling, gender):\n{}", cast.join("\n")));
+            }
+            system.extend(extra);
+            system.push("Answer with the Korean line only: no notes, quotes or romanization.".into());
+            json!({ "messages": [{ "role": "system", "content": system.join("\n") }, { "role": "user", "content": parts.join("\n\n") }], "temperature": 0.3, "top_p": 0.95, "top_k": 64, "chat_template_kwargs": { "enable_thinking": false } })
+        }
+        "hy-mt" => {
+            let content = if terms.is_empty() { format!("{INSTRUCTION}\n\n{source}") } else { format!("参考下面的翻译：\n{}\n\n{INSTRUCTION}\n\n{source}", joined(terms, |t| format!("{} 翻译成 {}", t.ja, t.ko), "\n")) };
+            json!({ "messages": user(content), "temperature": 0.7, "top_p": 0.6, "top_k": 20, "repeat_penalty": 1.05 })
+        }
+        _ => {
+            let mut instruction = vec![if rules.custom.is_empty() { INSTRUCTION.to_string() } else { rules.custom.clone() }];
+            instruction.extend(extra);
+            let instruction = instruction.join("\n");
+            let content = if terms.is_empty() { format!("{instruction}\n\n{source}") } else { format!("This is a line from a Japanese anime. Use these Korean translations:\n{}\n\n{instruction}\n\n{source}", joined(terms, |t| format!("{} = {}", t.ja, t.ko), "\n")) };
+            json!({ "messages": user(content), "temperature": 0.7, "top_p": 0.8, "top_k": 20, "repeat_penalty": 1.05 })
+        }
+    }
+}
+
+/// clean(): the model's answer without wrappers, as many last lines as the source has.
+pub fn clean(output: &str, original: &str) -> String {
+    static END_MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<\|[a-z_]+\|>").unwrap());
+    static TARGET_EDGES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^<target>|</target>$").unwrap());
+    static FENCE_START: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^```(?:text|plaintext|korean|ko)?\s*").unwrap());
+    static FENCE_END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*```$").unwrap());
+    static LABELLED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<target>(.*?)</target>").unwrap());
+    let value = END_MARK.replace_all(output, "").replace("\r\n", "\n").replace('\r', "\n");
+    let value = super::js_trim(&TARGET_EDGES.replace_all(&super::js_trim(&value), ""));
+    let value = FENCE_START.replace(&value, "").to_string();
+    let mut value = super::js_trim(&FENCE_END.replace(&value, ""));
+    if let Some(labelled) = LABELLED.captures(&value).map(|c| super::js_trim(&c[1])).filter(|l| !l.is_empty()) {
+        value = labelled;
+    }
+    let lines: Vec<&str> = value.split('\n').map(str::trim_end).filter(|l| !l.is_empty()).collect();
+    let wanted = original.split('\n').filter(|l| !l.is_empty()).count().max(1);
+    lines[lines.len().saturating_sub(wanted)..].join("\n")
+}
+
+fn kana_left(text: &str) -> bool {
+    text.chars().any(|c| ('\u{3040}'..='\u{309f}').contains(&c) || ('\u{30a0}'..='\u{30fa}').contains(&c) || ('\u{30fd}'..='\u{30ff}').contains(&c))
+}
+
+pub struct Lines<'a> {
+    pub texts: Vec<String>,
+    pub model_id: String,
+    pub context: &'a Value,
+    pub rules: &'a super::run::Rules,
+    pub abort: &'a crate::ipc::subsync::Abort,
+    pub progress: &'a (dyn Fn(usize, usize) + Sync),
+    pub status: &'a (dyn Fn(String) + Sync),
+    pub on_line: &'a (dyn Fn(usize, String) + Sync),
+    /// The index of the line to translate next (None: none left).
+    pub pick: &'a (dyn Fn() -> Option<usize> + Sync),
+}
+
+/// translateLines(): every line once, two at a time; failed lines are left out.
+pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, String> {
+    static LETTER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{L}").unwrap());
+    static HANGUL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Hangul}").unwrap());
+    let list = local::models(app);
+    let model = list.iter().find(|m| m["id"] == json!(job.model_id)).or_else(|| list.iter().find(|m| m["installed"] == json!(true))).cloned();
+    let Some(model) = model else { return Err("로컬 AI 모델이 없습니다. 설정 > 자막 자동 번역에서 모델을 받아 주세요.".into()) };
+    let server = start(app, &model, job.status).await?;
+    let file = local::path_of(app, &model);
+    let language_input = translation_input(&model, &server.template);
+    if !server.template.is_empty() && model.get("translationOnly").is_some_and(truthy) != language_template(&server.template) {
+        let mut run = run_of(app, &file).as_object().cloned().unwrap_or_default();
+        run.insert("languageTemplate".into(), json!(language_template(&server.template)));
+        save_run(app, &file, Value::Object(run));
+    }
+    let characters: Vec<Value> = job.context.get("characters").and_then(Value::as_array).cloned().unwrap_or_default();
+    let names = character_terms(&characters);
+    let kind = if model.get("inputMode") == Some(&json!("chat")) { "chat" } else { model_kind(&model, &server.template) };
+    let cast: Vec<String> = characters
+        .iter()
+        .take(15)
+        .filter_map(|c| {
+            let native = text(c.get("native").unwrap_or(&Value::Null));
+            let full = names.iter().find(|t| t.ja == native.trim())?;
+            let gender = text(c.get("gender").unwrap_or(&Value::Null)).to_lowercase();
+            Some(format!("{} = {}{}", full.ja, full.ko, if gender == "male" || gender == "female" { format!(" ({gender})") } else { String::new() }))
+        })
+        .collect();
+    let custom = model.get("customPrompt").filter(|v| truthy(v)).map(|v| js_string(Some(v)));
+    let configured = model.get("sourceLanguage").filter(|v| truthy(v)).map(|v| js_string(Some(v))).unwrap_or_else(|| "auto".into());
+    let s = state(app);
+    let ask = |body: Value, source: &str| {
+        let body = {
+            let mut body = body;
+            body["max_tokens"] = json!(512.min(48 + source.encode_utf16().count() * 3));
+            body["stream"] = json!(false);
+            body
+        };
+        async move {
+            s.busy.fetch_add(1, Ordering::SeqCst);
+            let result = async {
+                let response = super::cloud::client().post(format!("http://127.0.0.1:{}/v1/chat/completions", server.port)).timeout(Duration::from_secs(120)).json(&body).send().await.map_err(|e| if e.is_timeout() { "The operation was aborted due to timeout".to_string() } else { "fetch failed".to_string() })?;
+                if !response.status().is_success() {
+                    return Err(format!("llama.cpp HTTP {}", response.status().as_u16()));
+                }
+                let root: Value = response.json().await.map_err(|e| e.to_string())?;
+                Ok(root.pointer("/choices/0/message/content").filter(|v| truthy(v)).map(|v| js_string(Some(v))).unwrap_or_default())
+            }
+            .await;
+            s.busy.fetch_sub(1, Ordering::SeqCst);
+            result
+        }
+    };
+    let (done, fatal, translated) = (AtomicUsize::new(0), Mutex::new(None::<String>), AtomicUsize::new(0));
+    let total = job.texts.len();
+    (job.progress)(0, total);
+    let worker = || async {
+        while fatal.lock().unwrap().is_none() && !job.abort.is() {
+            let Some(index) = (job.pick)() else { break };
+            let source = &job.texts[index];
+            let body = if language_input {
+                json!({ "messages": [{ "role": "user", "content": source }], "temperature": 0, "chat_template_kwargs": { "type": "text", "source_lang_code": source_language(source, &configured), "target_lang_code": "ko" } })
+            } else if let Some(prompt) = &custom {
+                static SLOT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{(text|source_lang|target_lang)\}").unwrap());
+                let content = SLOT.replace_all(prompt, |c: &regex::Captures| match &c[1] {
+                    "text" => source.clone(),
+                    "source_lang" => source_language(source, &configured),
+                    _ => "ko".into(),
+                });
+                json!({ "messages": [{ "role": "user", "content": content }], "temperature": 0.3 })
+            } else {
+                let mut terms = terms_for(source, &names);
+                terms.extend(speaker_terms(source, &characters));
+                let before: Vec<String> = job.texts[index.saturating_sub(2)..index].to_vec();
+                request(source, &terms, kind, &before, &cast, job.rules)
+            };
+            let mut result = Ok(String::new());
+            for attempt in 0..3 {
+                let mut asked = body.clone();
+                if attempt > 0 && kind == "jako" {
+                    asked["temperature"] = json!(0.5);
+                }
+                result = ask(asked, source).await.map(|out| clean(&out, source));
+                let Ok(text) = &mut result else { break };
+                if language_input && LETTER.is_match(text) && !HANGUL.is_match(text) {
+                    text.clear();
+                }
+                if !text.is_empty() && !kana_left(text) {
+                    break;
+                }
+            }
+            match result {
+                Ok(text) if !text.is_empty() => {
+                    translated.fetch_add(1, Ordering::SeqCst);
+                    (job.on_line)(index, text);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    let st = bridge(app, "/localai/status", json!({ "runId": server.run_id, "logOffset": 0 })).await.ok();
+                    if st.as_ref().is_some_and(|st| st.get("exited").is_some_and(truthy)) {
+                        let st = st.unwrap_or_default();
+                        *s.server.lock().unwrap() = None;
+                        *fatal.lock().unwrap() = Some(if st.get("killedBySystem").is_some_and(truthy) {
+                            format!("기기 메모리 부족으로 로컬 AI가 종료되었습니다. {}", smaller_advice(app, &model, "다른 앱을 닫는 것"))
+                        } else {
+                            let why = st.get("error").filter(|v| truthy(v)).map(|v| js_string(Some(v))).unwrap_or_else(|| format!("code {}", js_string(st.get("exitCode"))));
+                            format!("로컬 AI(llama.cpp)가 예기치 않게 종료되었습니다 ({why}).")
+                        });
+                    }
+                    if s.server.lock().unwrap().is_none() {
+                        fatal.lock().unwrap().get_or_insert(error);
+                    }
+                }
+            }
+            touch(app);
+            (job.progress)(done.fetch_add(1, Ordering::SeqCst) + 1, total);
+        }
+    };
+    futures_util::future::join_all((0..PARALLEL).map(|_| worker())).await;
+    let fatal = fatal.into_inner().unwrap();
+    match fatal {
+        Some(error) if translated.load(Ordering::SeqCst) == 0 => Err(error),
+        _ => Ok(translated.load(Ordering::SeqCst)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn cleans() {
+        assert_eq!(super::clean("```text\n안녕<|im_end|>\n```", "こんにちは"), "안녕");
+        assert_eq!(super::clean("앞 <target>안녕</target> 뒤", "x"), "안녕");
+        assert_eq!(super::clean("하나\n둘\n셋", "a\nb"), "둘\n셋");
+    }
+}

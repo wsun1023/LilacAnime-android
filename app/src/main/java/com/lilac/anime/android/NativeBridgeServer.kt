@@ -1,0 +1,381 @@
+package com.lilac.anime.android
+
+import android.util.Log
+import android.webkit.CookieManager
+import android.webkit.WebResourceResponse
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URL
+import java.net.URLEncoder
+import java.util.concurrent.Executors
+
+class NativeBridgeServer private constructor() {
+    interface Delegate {
+        val hiddenWebViews: HiddenWebViewManager
+        fun onServerReady(port: Int, url: String)
+        fun onStatus(msg: String)
+        fun onError(err: String)
+        fun onOpenDialog(opts: JSONObject): List<String>?
+        fun onOpenExternal(url: String)
+        fun onOpenPath(path: String)
+        fun onFullscreen(enabled: Boolean)
+        fun onTheme(light: Boolean)
+        fun onBrightness(value: Float?): Float
+        fun onVolume(value: Float?): Float
+        fun onKeepScreenOn(enabled: Boolean)
+    }
+
+    companion object {
+        private const val TAG = "NativeBridgeServer"
+
+        @Volatile
+        private var instance: NativeBridgeServer? = null
+
+        fun getOrStart(): NativeBridgeServer {
+            return instance ?: synchronized(this) {
+                instance ?: NativeBridgeServer().also {
+                    it.start()
+                    instance = it
+                }
+            }
+        }
+    }
+
+    private val serverSocket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+    private val executor = Executors.newCachedThreadPool()
+    private val stateLock = Any()
+
+    @Volatile
+    private var running = true
+
+    @Volatile
+    private var activeDelegate: Delegate? = null
+
+    @Volatile
+    var localAiManager: LocalAiManager? = null
+    var appUpdater: AppUpdater? = null
+
+    private val speechDetector = SpeechDetector()
+    private val whisperService = WhisperService()
+
+    private var readyPort: Int = 0
+    private var readyUrl: String = ""
+    private var lastStatus: String = ""
+    private var lastError: String = ""
+
+    val port: Int get() = serverSocket.localPort
+
+    fun attach(delegate: Delegate) {
+        val snapPort: Int
+        val snapUrl: String
+        val snapStatus: String
+        val snapError: String
+        synchronized(stateLock) {
+            activeDelegate = delegate
+            snapPort = readyPort
+            snapUrl = readyUrl
+            snapStatus = lastStatus
+            snapError = lastError
+        }
+        if (snapPort > 0 && snapUrl.isNotEmpty()) {
+            delegate.hiddenWebViews.appPort = snapPort
+            delegate.onServerReady(snapPort, snapUrl)
+        } else if (snapError.isNotEmpty()) {
+            delegate.onError(snapError)
+        } else if (snapStatus.isNotEmpty()) {
+            delegate.onStatus(snapStatus)
+        }
+    }
+
+    fun detach(delegate: Delegate) {
+        synchronized(stateLock) {
+            if (activeDelegate === delegate) {
+                activeDelegate = null
+            }
+        }
+    }
+
+    fun start() {
+        executor.execute {
+            while (running) {
+                try {
+                    val client = serverSocket.accept()
+                    executor.execute { handleClient(client) }
+                } catch (e: Exception) {
+                    if (running) Log.w(TAG, "Accept error: ${e.message}")
+                }
+            }
+        }
+    }
+
+    fun stop() {
+        running = false
+        try { serverSocket.close() } catch (_: Exception) {}
+        executor.shutdownNow()
+    }
+
+    private fun handleClient(socket: Socket) {
+        socket.use { sock ->
+            sock.soTimeout = 65000
+            val input = BufferedInputStream(sock.getInputStream())
+            val headerBytes = ByteArrayOutputStream()
+            var state = 0
+            while (true) {
+                val b = input.read()
+                if (b == -1) return
+                headerBytes.write(b)
+                if (b == '\r'.code && (state == 0 || state == 2)) state++
+                else if (b == '\n'.code && (state == 1 || state == 3)) state++
+                else state = 0
+                if (state == 4) break
+            }
+            val headerStr = headerBytes.toString("UTF-8")
+            val lines = headerStr.split("\r\n")
+            if (lines.isEmpty()) return
+            val parts = lines[0].split(" ")
+            if (parts.size < 2) return
+            val path = parts[1].substringBefore("?")
+            var contentLength = 0
+            for (i in 1 until lines.size) {
+                val idx = lines[i].indexOf(':')
+                if (idx > 0 && lines[i].substring(0, idx).trim().equals("Content-Length", ignoreCase = true)) {
+                    contentLength = lines[i].substring(idx + 1).trim().toIntOrNull() ?: 0
+                }
+            }
+            val bodyBuf = ByteArray(contentLength)
+            var readTotal = 0
+            while (readTotal < contentLength) {
+                val r = input.read(bodyBuf, readTotal, contentLength - readTotal)
+                if (r <= 0) break
+                readTotal += r
+            }
+            val bodyJson = try {
+                if (readTotal > 0) JSONObject(String(bodyBuf, 0, readTotal, Charsets.UTF_8)) else JSONObject()
+            } catch (_: Exception) {
+                JSONObject()
+            }
+
+            val responseJson = dispatch(path, bodyJson)
+            val respBytes = responseJson.toString().toByteArray(Charsets.UTF_8)
+            val out = sock.getOutputStream()
+            val respHead = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${respBytes.size}\r\nConnection: close\r\n\r\n"
+            out.write(respHead.toByteArray(Charsets.UTF_8))
+            out.write(respBytes)
+            out.flush()
+        }
+    }
+
+    private fun dispatch(path: String, body: JSONObject): JSONObject {
+        val delegate = activeDelegate
+        return try {
+            when (path) {
+                "/ready" -> {
+                    val appPort = body.optInt("port", 0)
+                    val url = body.optString("url", "")
+                    val current: Delegate?
+                    synchronized(stateLock) {
+                        if (appPort > 0 && url.isNotEmpty()) {
+                            readyPort = appPort
+                            readyUrl = url
+                            lastError = ""
+                        }
+                        current = activeDelegate
+                    }
+                    if (appPort > 0 && current != null) {
+                        current.hiddenWebViews.appPort = appPort
+                        current.onServerReady(appPort, url)
+                    }
+                    JSONObject().put("ok", true)
+                }
+                "/status" -> {
+                    val msg = body.optString("text", "")
+                    val current: Delegate?
+                    synchronized(stateLock) {
+                        if (msg.isNotBlank()) lastStatus = msg
+                        current = activeDelegate
+                    }
+                    current?.onStatus(msg)
+                    JSONObject().put("ok", true)
+                }
+                "/error" -> {
+                    val err = body.optString("message", "Unknown error")
+                    val current: Delegate?
+                    synchronized(stateLock) {
+                        lastError = err
+                        current = activeDelegate
+                    }
+                    current?.onError(err)
+                    JSONObject().put("ok", true)
+                }
+                "/webview/create" -> {
+                    delegate?.hiddenWebViews?.create(
+                        body.optInt("id"),
+                        body.optInt("width", 960),
+                        body.optInt("height", 640)
+                    )
+                    JSONObject().put("ok", true)
+                }
+                "/webview/ua" -> {
+                    delegate?.hiddenWebViews?.setUserAgent(body.optInt("id"), body.optString("userAgent"))
+                    JSONObject().put("ok", true)
+                }
+                "/webview/load" -> {
+                    delegate?.hiddenWebViews?.load(
+                        body.optInt("id"),
+                        body.optString("url"),
+                        body.optString("referer"),
+                        body.optString("userAgent"),
+                        body.optString("baseURLForDataURL")
+                    )
+                    JSONObject().put("ok", true)
+                }
+                "/webview/eval" -> {
+                    delegate?.hiddenWebViews?.eval(
+                        body.optInt("id"),
+                        body.optString("code"),
+                        body.optString("frameId", "")
+                    ) ?: JSONObject().put("error", "No active WebView host")
+                }
+                "/webview/destroy" -> {
+                    delegate?.hiddenWebViews?.destroy(body.optInt("id"))
+                    JSONObject().put("ok", true)
+                }
+                "/cookies" -> {
+                    val u = body.optString("url")
+                    val ck = try { CookieManager.getInstance().getCookie(u) ?: "" } catch (_: Exception) { "" }
+                    JSONObject().put("cookie", ck)
+                }
+                "/dialog/open" -> {
+                    val paths = delegate?.onOpenDialog(body)
+                    if (paths == null || paths.isEmpty()) {
+                        JSONObject().put("canceled", true).put("filePaths", JSONArray())
+                    } else {
+                        val arr = JSONArray()
+                        paths.forEach { arr.put(it) }
+                        JSONObject().put("canceled", false).put("filePaths", arr)
+                    }
+                }
+                "/shell/open" -> {
+                    delegate?.onOpenExternal(body.optString("url"))
+                    JSONObject().put("ok", true)
+                }
+                "/shell/open-path" -> {
+                    delegate?.onOpenPath(body.optString("path"))
+                    JSONObject().put("ok", true)
+                }
+                "/window/fullscreen" -> {
+                    delegate?.onFullscreen(body.optBoolean("enabled", false))
+                    JSONObject().put("ok", true)
+                }
+                "/window/theme" -> {
+                    delegate?.onTheme(body.optBoolean("light", false))
+                    JSONObject().put("ok", true)
+                }
+                "/window/brightness" -> {
+                    val value = if (body.has("value") && !body.isNull("value")) body.optDouble("value", -1.0).toFloat() else null
+                    val current = delegate?.onBrightness(value) ?: 0.5f
+                    JSONObject().put("ok", true).put("brightness", current.toDouble())
+                }
+                "/window/volume" -> {
+                    val value = if (body.has("value") && !body.isNull("value")) body.optDouble("value", -1.0).toFloat() else null
+                    val current = delegate?.onVolume(value) ?: 0.5f
+                    JSONObject().put("ok", true).put("volume", current.toDouble())
+                }
+                "/window/keep-screen-on" -> {
+                    delegate?.onKeepScreenOn(body.optBoolean("enabled", false))
+                    JSONObject().put("ok", true)
+                }
+                "/media/speech/start" -> speechDetector.start(body)
+                "/media/speech/status" -> speechDetector.status(body)
+                "/media/speech/cancel" -> speechDetector.cancel(body)
+                "/whisper/start" -> whisperService.start(body)
+                "/whisper/status" -> whisperService.status(body)
+                "/whisper/cancel" -> whisperService.cancel(body)
+                "/update/install" -> appUpdater?.install(body) ?: JSONObject().put("error", "AppUpdater not initialized")
+                "/device/soc" -> {
+                    val out = JSONObject()
+                        .put("manufacturer", android.os.Build.MANUFACTURER ?: "")
+                        .put("model", android.os.Build.MODEL ?: "")
+                        .put("hardware", android.os.Build.HARDWARE ?: "")
+                        .put("board", android.os.Build.BOARD ?: "")
+                    if (android.os.Build.VERSION.SDK_INT >= 31) {
+                        out.put("socManufacturer", android.os.Build.SOC_MANUFACTURER ?: "").put("socModel", android.os.Build.SOC_MODEL ?: "")
+                    }
+                    out
+                }
+                "/localai/probe" -> {
+                    localAiManager?.probe() ?: JSONObject().put("supported", false).put("error", "LocalAiManager not initialized")
+                }
+                "/localai/start" -> {
+                    localAiManager?.start(body) ?: JSONObject().put("ok", false).put("error", "LocalAiManager not initialized")
+                }
+                "/localai/status" -> {
+                    localAiManager?.status(body) ?: JSONObject().put("ok", false).put("exited", true).put("exitCode", -1).put("error", "LocalAiManager not initialized")
+                }
+                "/localai/stop" -> {
+                    localAiManager?.stop() ?: JSONObject().put("ok", true)
+                }
+                else -> JSONObject().put("error", "Unknown path: $path")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error handling $path", e)
+            JSONObject().put("error", e.message ?: "Internal error")
+        }
+    }
+
+    // Routes blocked-site WebView requests (posters/images on ohli24, linkani, reanime) through Rust's local
+    // rustls ECH proxy (/__lilac_ech) instead of OkHttp.
+    fun fetchForWebView(targetUrl: String, requestHeaders: Map<String, String>): WebResourceResponse? {
+        if (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://")) return null
+        val appPort = synchronized(stateLock) { readyPort }
+        if (appPort <= 0) return null
+        return try {
+            val encoded = URLEncoder.encode(targetUrl, "UTF-8")
+            val conn = (URL("http://127.0.0.1:$appPort/__lilac_ech?url=$encoded").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10000
+                readTimeout = 20000
+                for ((k, v) in requestHeaders) {
+                    if (v.isNotEmpty() &&
+                        !k.equals("accept-encoding", ignoreCase = true) &&
+                        !k.equals("host", ignoreCase = true) &&
+                        !k.equals("content-length", ignoreCase = true)
+                    ) {
+                        setRequestProperty(k, v)
+                    }
+                }
+            }
+            val code = conn.responseCode
+            val rawCt = conn.contentType ?: "application/octet-stream"
+            val mime = rawCt.substringBefore(';').trim().ifEmpty { "application/octet-stream" }
+            val charset = rawCt.split(';')
+                .drop(1)
+                .map { it.trim() }
+                .firstOrNull { it.startsWith("charset=", ignoreCase = true) }
+                ?.substringAfter('=')
+                ?.trim()
+                ?: "utf-8"
+            val stream = if (code in 200..399) conn.inputStream else conn.errorStream
+            val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
+            conn.disconnect()
+            WebResourceResponse(
+                mime,
+                charset,
+                code,
+                if (code in 200..299) "OK" else "Error",
+                mapOf("Access-Control-Allow-Origin" to "*"),
+                ByteArrayInputStream(bytes)
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchForWebView failed for $targetUrl: ${e.message}")
+            null
+        }
+    }
+}

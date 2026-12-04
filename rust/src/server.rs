@@ -1,0 +1,577 @@
+//! The app server the page is loaded from (android-boot.cjs' server, in Rust): http://127.0.0.1:38917, or one of the
+//! next ports when it is taken (the page's localStorage belongs to its port, so the port stays the same).
+
+use crate::bridge::Bridge;
+use crate::files::{self, serve_file};
+use crate::stream::StreamProxy;
+use axum::body::{Body, Bytes};
+use axum::extract::{Request, State};
+use axum::http::{Method, Response, StatusCode};
+use serde::Deserialize;
+use serde_json::{Map, Value};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+use tokio::sync::broadcast;
+
+const APP_PORTS: [u16; 6] = [38917, 38918, 38919, 38920, 38921, 0];
+/// The largest request body read (a screenshot's PNG as a data URL is the largest the page sends).
+const BODY_LIMIT: usize = 64 * 1024 * 1024;
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Config {
+    /// The extracted frontend folder: src/ (the page & vendor libs), preload-android.js, android-*.css/js.
+    pub root: PathBuf,
+    pub user_data: PathBuf,
+    pub downloads: PathBuf,
+    #[serde(default)]
+    pub temp: Option<PathBuf>,
+    /// The Kotlin NativeBridgeServer, http://127.0.0.1:<port> ('' when there is none, as on a PC).
+    #[serde(default)]
+    pub bridge: String,
+    #[serde(default)]
+    pub version: String,
+    /// The ports tried, in order (APP_PORTS when not given).
+    #[serde(default)]
+    pub ports: Option<Vec<u16>>,
+    /// Tell the Kotlin side to load the page once the server listens (false on a PC).
+    #[serde(default = "yes")]
+    pub announce: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+pub struct App {
+    pub config: Config,
+    pub port: u16,
+    pub bridge: Bridge,
+    pub events: broadcast::Sender<String>,
+    pub streams: StreamProxy,
+    /// For the sites and services the ported channels ask (no proxy; reqwest keeps its connections for reuse).
+    pub web: reqwest::Client,
+    soc: tokio::sync::OnceCell<Value>,
+    storage_lock: Mutex<()>,
+    pub ipc: crate::ipc::State,
+}
+
+impl App {
+    /// An event to the page (main.cjs' webContents.send).
+    pub fn send(&self, channel: &str, value: &Value) {
+        let _ = self.events.send(event_frame(channel, value));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_app(port: u16, dir: PathBuf) -> Arc<Self> {
+        let local = local_client();
+        let web = web_client();
+        let bridge = Bridge::new(String::new(), local.clone());
+        Arc::new(Self {
+            config: Config { root: dir.clone(), user_data: dir.clone(), downloads: dir, temp: None, bridge: String::new(), version: "0.0.1".into(), ports: None, announce: false },
+            port,
+            bridge: bridge.clone(),
+            events: broadcast::channel(16).0,
+            streams: StreamProxy::new(web.clone()),
+            web,
+            soc: tokio::sync::OnceCell::new(),
+            storage_lock: Mutex::new(()),
+            ipc: crate::ipc::State::default(),
+        })
+    }
+}
+
+pub struct Started {
+    pub port: u16,
+}
+
+static STARTED: OnceLock<Result<u16, String>> = OnceLock::new();
+
+fn bind(ports: &[u16]) -> Result<std::net::TcpListener, String> {
+    let mut last = String::from("no port");
+    for port in ports {
+        match std::net::TcpListener::bind(("127.0.0.1", *port)) {
+            Ok(listener) => return Ok(listener),
+            Err(error) => last = error.to_string(),
+        }
+    }
+    Err(format!("서버 시작 실패: {last}"))
+}
+
+pub fn local_client() -> reqwest::Client {
+    reqwest::Client::builder().no_proxy().build().expect("http client")
+}
+
+pub fn web_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .build()
+        .expect("http client")
+}
+
+/// Starts the server on a thread of its own (once per process).
+pub fn start(config: Config) -> Result<Started, String> {
+    let result = STARTED.get_or_init(|| {
+        let ports = config.ports.clone().unwrap_or_else(|| APP_PORTS.to_vec());
+        let listener = bind(&ports)?;
+        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        std::thread::Builder::new()
+            .name("LilacRustServer".into())
+            .spawn(move || {
+                let runtime = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(4)
+                    .thread_name("lilac-rust")
+                    .enable_all()
+                    .build()
+                    .expect("tokio runtime");
+                runtime.block_on(serve(config, listener, port));
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(port)
+    });
+    result.clone().map(|port| Started { port })
+}
+
+async fn serve(config: Config, listener: std::net::TcpListener, port: u16) {
+    let local = local_client();
+    let web = web_client();
+    let bridge = Bridge::new(config.bridge.clone(), local.clone());
+    let app = Arc::new(App {
+        port,
+        bridge: bridge.clone(),
+        events: broadcast::channel(1024).0,
+        streams: StreamProxy::new(web.clone()),
+        web,
+        soc: tokio::sync::OnceCell::new(),
+        storage_lock: Mutex::new(()),
+        ipc: crate::ipc::State::default(),
+        config,
+    });
+    for dir in [&app.config.user_data, &app.config.downloads] {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let listener = match tokio::net::TcpListener::from_std(listener) {
+        Ok(listener) => listener,
+        Err(error) => {
+            log::error!("App server failed: {error}");
+            bridge.call("/error", serde_json::json!({ "message": format!("서버 시작 실패: {error}") })).await;
+            return;
+        }
+    };
+    log::info!("App HTTP server listening on http://127.0.0.1:{port}");
+    if app.config.announce {
+        bridge.send("/ready", serde_json::json!({ "port": port, "url": format!("http://127.0.0.1:{port}/index.html") }));
+    }
+    crate::ipc::subtitles::clean_later(app.clone());
+    crate::ipc::downloads::start(&app);
+    crate::ipc::update::start(&app);
+    let router = axum::Router::new().fallback(handle).with_state(app);
+    if let Err(error) = axum::serve(listener, router).await {
+        log::error!("App server stopped: {error}");
+    }
+}
+
+fn cors_json(status: StatusCode, body: String) -> Response<Body> {
+    Response::builder()
+        .status(status)
+        .header("Content-Type", "application/json; charset=utf-8")
+        .header("Access-Control-Allow-Origin", "*")
+        .body(Body::from(body))
+        .unwrap()
+}
+
+fn status_only(status: StatusCode) -> Response<Body> {
+    Response::builder().status(status).body(Body::empty()).unwrap()
+}
+
+/// `rel` under `base`, or None when it would leave it.
+fn inside(base: &Path, rel: &str) -> Option<PathBuf> {
+    let rel = Path::new(rel);
+    if rel.components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir)) {
+        return None;
+    }
+    Some(base.join(rel))
+}
+
+async fn handle(State(app): State<Arc<App>>, request: Request) -> Response<Body> {
+    let method = request.method().clone();
+    let uri = request.uri().clone();
+    let headers = request.headers().clone();
+    let path = percent_encoding::percent_decode_str(uri.path()).decode_utf8_lossy().into_owned();
+    let raw_path = uri.path().to_string();
+    let query = uri.query().unwrap_or("").to_string();
+    let root = app.config.root.clone();
+
+    if method == Method::OPTIONS {
+        return Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .header("Access-Control-Allow-Origin", "*")
+            .header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            .header("Access-Control-Allow-Headers", "Content-Type, Range")
+            .body(Body::empty())
+            .unwrap();
+    }
+
+    let body = || async { axum::body::to_bytes(request.into_body(), BODY_LIMIT).await.unwrap_or_default() };
+
+    match path.as_str() {
+        "/__lilac_preload.js" => return serve_file(&headers, &root.join("preload-android.js").to_string_lossy()).await,
+        "/__lilac_android.css" => return serve_file(&headers, &root.join("android-mobile.css").to_string_lossy()).await,
+        "/__lilac_snapdragon.js" => return serve_file(&headers, &root.join("android-snapdragon-video.js").to_string_lossy()).await,
+        "/__lilac_gestures.js" => return serve_file(&headers, &root.join("android-player-gestures.js").to_string_lossy()).await,
+        "/__lilac_storage.js" => {
+            return Response::builder()
+                .header("Content-Type", "text/javascript; charset=utf-8")
+                .header("Cache-Control", "no-store")
+                .body(Body::from(storage_script(&app)))
+                .unwrap();
+        }
+        "/__lilac_storage" if method == Method::POST => {
+            let raw = body().await;
+            return match write_storage_copy(&app, &raw) {
+                Ok(()) => status_only(StatusCode::NO_CONTENT),
+                Err(error) => {
+                    log::warn!("storage copy: {error}");
+                    status_only(StatusCode::BAD_REQUEST)
+                }
+            };
+        }
+        "/__lilac_device" if method == Method::POST => return device(&app, &body().await).await,
+        "/__lilac_events" => return events(&app),
+        "/__lilac_wv_event" if method == Method::POST => {
+            // Hidden WebView events (Kotlin → the page resolver and Miruro), in the order they come.
+            let raw = body().await;
+            if !crate::ipc::play::page::webview_event(&app, &raw) {
+                crate::ipc::sites::miruro::webview_event(&app, &raw);
+            }
+            return cors_json(StatusCode::OK, "{\"ok\":true}".into());
+        }
+        "/__lilac_file" => {
+            let file = url::form_urlencoded::parse(query.as_bytes()).find(|(k, _)| k == "path").map(|(_, v)| v.into_owned()).unwrap_or_default();
+            return serve_file(&headers, &file).await;
+        }
+        "/__lilac_stream" => return app.streams.handle(&method, &headers, &query, app.port).await,
+        "/__lilac_ech" => return ech_proxy(&app, &headers, &query).await,
+        "/" | "/index.html" => return index_html(&app).await,
+        _ => {}
+    }
+
+    if raw_path.starts_with("/__flix/") {
+        return crate::ipc::play::flix::handle(&app, &method, &headers, &raw_path, &query).await;
+    }
+    if let Some(rest) = raw_path.strip_prefix("/__lilac_fs/") {
+        return serve_file(&headers, &files::local_fs_path(rest)).await;
+    }
+    if let Some(channel) = path.strip_prefix("/__lilac_ipc/") {
+        if method == Method::POST {
+            let channel = channel.to_string();
+            return ipc(&app, &channel, body().await).await;
+        }
+    }
+    match inside(&root.join("src"), path.trim_start_matches('/')) {
+        Some(file) => serve_file(&headers, &file.to_string_lossy()).await,
+        None => Response::builder().status(StatusCode::NOT_FOUND).body(Body::from("Not found")).unwrap(),
+    }
+}
+
+// --- IPC ---------------------------------------------------------------------------------------------------------
+
+/// The channels whose answers carry a stream the player plays: its address is made one through the stream proxy.
+const STREAM_CHANNELS: [&str; 3] = ["provider:resolve", "linkkf:resolve", "provider:prepare"];
+
+async fn ipc(app: &Arc<App>, channel: &str, raw: Bytes) -> Response<Body> {
+    let args: Vec<Value> = if raw.is_empty() {
+        Vec::new()
+    } else {
+        match serde_json::from_slice::<Value>(&raw) {
+            Ok(Value::Array(items)) => items,
+            Ok(_) => Vec::new(),
+            Err(error) => return cors_json(StatusCode::OK, serde_json::json!({ "ok": false, "error": error.to_string() }).to_string()),
+        }
+    };
+
+    // The player's headers are those of the episode it plays: set again as it resolves.
+    if channel == "provider:resolve" || channel == "linkkf:resolve" {
+        app.streams.headers.lock().unwrap().set_player(None);
+    }
+    if let Some(answer) = crate::ipc::call(app, channel, &args).await {
+        return match answer {
+            Ok(mut result) => {
+                if STREAM_CHANNELS.contains(&channel) {
+                    stream_answer(app, channel, &args, &mut result);
+                }
+                files::rewrite_file_urls(&mut result, app.port);
+                cors_json(StatusCode::OK, serde_json::json!({ "ok": true, "result": result }).to_string())
+            }
+            Err(error) => cors_json(StatusCode::OK, serde_json::json!({ "ok": false, "error": error }).to_string()),
+        };
+    }
+
+    // Every channel the page uses is answered above (the Node backend is gone).
+    cors_json(StatusCode::OK, serde_json::json!({ "ok": false, "error": format!("지원하지 않는 기능입니다 ({channel}).") }).to_string())
+}
+
+fn player_provider(episode: Option<&Value>) -> bool {
+    matches!(episode.and_then(|e| e.get("provider")).and_then(Value::as_str), Some("miruro") | Some("ohli24"))
+}
+
+/// A resolved stream: the player's headers noted (provider:resolve), and its address wrapped with its headers and
+/// Referer (android-boot.cjs, step 7).
+fn stream_answer(app: &App, channel: &str, args: &[Value], result: &mut Value) {
+    if channel == "provider:resolve" && player_provider(args.first()) {
+        let headers = result.get("headers").and_then(Value::as_object).cloned();
+        app.streams.headers.lock().unwrap().set_player(headers);
+    }
+    let Some(object) = result.as_object_mut() else { return };
+    let Some(url) = object.get("url").and_then(Value::as_str).filter(|u| !u.is_empty()).map(str::to_string) else { return };
+    let mut headers: Map<String, Value> = object.get("headers").and_then(Value::as_object).cloned().unwrap_or_default();
+    if let Some(referer) = object.get("referer").and_then(Value::as_str).filter(|r| !r.is_empty()) {
+        if !headers.contains_key("Referer") && !headers.contains_key("referer") {
+            headers.insert("Referer".into(), Value::String(referer.to_string()));
+        }
+    }
+    let wrapped = app.streams.wrap_url(&url, headers, app.port);
+    object.insert("originalUrl".into(), Value::String(url));
+    object.insert("url".into(), Value::String(wrapped));
+}
+
+// --- The page ----------------------------------------------------------------------------------------------------
+
+async fn device_soc(app: &App) -> Value {
+    app.soc
+        .get_or_init(|| async {
+            match app.bridge.call("/device/soc", serde_json::json!({})).await {
+                Some(value) if value.get("error").is_none() => value,
+                _ => Value::Null,
+            }
+        })
+        .await
+        .clone()
+}
+
+fn script_json(value: &Value) -> String {
+    value.to_string().replace('<', "\\u003c")
+}
+
+/// src/index.html with the Android parts put in (android-boot.cjs, step 8).
+async fn index_html(app: &App) -> Response<Body> {
+    let mut html = match tokio::fs::read_to_string(app.config.root.join("src").join("index.html")).await {
+        Ok(html) => html,
+        Err(error) => return Response::builder().status(StatusCode::INTERNAL_SERVER_ERROR).body(Body::from(error.to_string())).unwrap(),
+    };
+    // The Content-Security-Policy, to allow the local server, blobs, media and the inline preload.
+    if let Some(start) = html.to_ascii_lowercase().find("<meta http-equiv=\"content-security-policy\"") {
+        if let Some(len) = html[start..].find('>') {
+            html.replace_range(start..start + len + 1, "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self' http://127.0.0.1:*; img-src 'self' https: http: data: blob:; media-src 'self' https: http: file: blob:; connect-src 'self' https: http: file: blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; font-src 'self' http://127.0.0.1:* file: data: blob:\">");
+        }
+    }
+    let replace_once = |html: &mut String, from: &str, to: &str| {
+        if let Some(at) = html.find(from) {
+            html.replace_range(at..at + from.len(), to);
+        }
+    };
+    replace_once(
+        &mut html,
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />",
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover\" />\n  <script src=\"/__lilac_storage.js\"></script>\n  <script src=\"/__lilac_preload.js\"></script>",
+    );
+    replace_once(&mut html, "</head>", "  <link rel=\"stylesheet\" href=\"/__lilac_android.css\" />\n</head>");
+    // The phone's chip, for the Snapdragon picture path (after anime4k.js, before player.js).
+    let soc = script_json(&device_soc(app).await);
+    replace_once(
+        &mut html,
+        "<script src=\"anime4k.js\"></script>",
+        &format!("<script src=\"anime4k.js\"></script>\n  <script>window.__lilacSoc={soc};</script>\n  <script src=\"/__lilac_snapdragon.js\"></script>"),
+    );
+    replace_once(&mut html, "</body>", "  <script src=\"/__lilac_gestures.js\"></script>\n</body>");
+    Response::builder()
+        .header("Content-Type", "text/html; charset=utf-8")
+        .header("Cache-Control", "no-cache")
+        .body(Body::from(html))
+        .unwrap()
+}
+
+/// Local ECH proxy for MainActivity's WebView shouldInterceptRequest (blocked site images/assets).
+async fn ech_proxy(app: &App, req_headers: &axum::http::HeaderMap, query: &str) -> Response<Body> {
+    let target = url::form_urlencoded::parse(query.as_bytes()).find(|(k, _)| k == "url").map(|(_, v)| v.into_owned()).unwrap_or_default();
+    if !(target.starts_with("http://") || target.starts_with("https://")) {
+        return status_only(StatusCode::BAD_REQUEST);
+    }
+    let mut hdrs: Vec<(String, String)> = Vec::new();
+    for (k, v) in req_headers {
+        let name = k.as_str();
+        if name.eq_ignore_ascii_case("host") || name.eq_ignore_ascii_case("accept-encoding") || name.eq_ignore_ascii_case("content-length") || name.eq_ignore_ascii_case("connection") {
+            continue;
+        }
+        if let Ok(val) = v.to_str() {
+            if !val.is_empty() {
+                hdrs.push((name.to_string(), val.to_string()));
+            }
+        }
+    }
+    let hdr_refs: Vec<(&str, String)> = hdrs.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    if let Some(resp) = crate::ech::fetch(&app.web, "GET", &target, &hdr_refs, None).await {
+        let ct = resp.headers.get("content-type").cloned().unwrap_or_else(|| "application/octet-stream".into());
+        return Response::builder()
+            .status(StatusCode::from_u16(resp.status).unwrap_or(StatusCode::OK))
+            .header("Content-Type", ct)
+            .header("Access-Control-Allow-Origin", "*")
+            .body(Body::from(resp.body))
+            .unwrap();
+    }
+    let mut req = app.web.get(&target);
+    for (k, v) in &hdrs {
+        req = req.header(k.as_str(), v.as_str());
+    }
+    match tokio::time::timeout(Duration::from_secs(20), req.send()).await {
+        Ok(Ok(resp)) => {
+            let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
+            let ct = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream").to_string();
+            let body = resp.bytes().await.unwrap_or_default();
+            Response::builder()
+                .status(status)
+                .header("Content-Type", ct)
+                .header("Access-Control-Allow-Origin", "*")
+                .body(Body::from(body))
+                .unwrap()
+        }
+        _ => status_only(StatusCode::BAD_GATEWAY),
+    }
+}
+
+async fn device(app: &App, raw: &[u8]) -> Response<Body> {
+    let body: Value = if raw.is_empty() { Value::Object(Map::new()) } else { serde_json::from_slice(raw).unwrap_or(Value::Null) };
+    let endpoint = match body.get("action").and_then(Value::as_str).unwrap_or("") {
+        "brightness" => "/window/brightness",
+        "volume" => "/window/volume",
+        "keep-screen-on" => "/window/keep-screen-on",
+        _ => {
+            return Response::builder()
+                .status(StatusCode::BAD_REQUEST)
+                .header("Content-Type", "application/json")
+                .body(Body::from("{\"ok\":false,\"error\":\"Invalid action\"}"))
+                .unwrap();
+        }
+    };
+    let payload = body.get("payload").cloned().filter(|p| !p.is_null()).unwrap_or_else(|| Value::Object(Map::new()));
+    let answer = app.bridge.call(endpoint, payload).await.filter(|v| !v.is_null()).unwrap_or_else(|| serde_json::json!({ "ok": true }));
+    Response::builder()
+        .header("Content-Type", "application/json; charset=utf-8")
+        .body(Body::from(answer.to_string()))
+        .unwrap()
+}
+
+/// The page's event stream.
+fn events(app: &App) -> Response<Body> {
+    let rx = app.events.subscribe();
+    let first = futures_util::stream::once(async { Ok::<Bytes, std::io::Error>(Bytes::from_static(b": connected\n\n")) });
+    let rest = futures_util::stream::unfold(rx, |mut rx| async move {
+        loop {
+            match tokio::time::timeout(Duration::from_secs(25), rx.recv()).await {
+                Ok(Ok(frame)) => return Some((Ok::<Bytes, std::io::Error>(Bytes::from(frame)), rx)),
+                Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
+                Ok(Err(broadcast::error::RecvError::Closed)) => return None,
+                // A comment now and then keeps the connection open.
+                Err(_) => return Some((Ok(Bytes::from_static(b": ping\n\n")), rx)),
+            }
+        }
+    });
+    use futures_util::StreamExt;
+    Response::builder()
+        .header("Content-Type", "text/event-stream; charset=utf-8")
+        .header("Cache-Control", "no-cache")
+        .header("Connection", "keep-alive")
+        .header("Access-Control-Allow-Origin", "*")
+        .body(Body::from_stream(first.chain(rest)))
+        .unwrap()
+}
+
+// --- The page's localStorage, kept on disk too (android-boot.cjs) ------------------------------------------------
+// localStorage belongs to the page's origin, http://127.0.0.1:<port>: a different port is a different, empty storage.
+// The page copies its storage here after each change; a page that opens with an older storage than this copy (another
+// port, cleared WebView data) takes the copy back first.
+
+fn storage_file(app: &App) -> PathBuf {
+    app.config.user_data.join("webview-storage.json")
+}
+
+fn valid_storage(value: &Value) -> bool {
+    value.get("rev").and_then(Value::as_f64).is_some_and(f64::is_finite) && value.get("items").is_some_and(Value::is_object)
+}
+
+fn read_storage_copy(app: &App) -> Value {
+    std::fs::read(storage_file(app))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .filter(valid_storage)
+        .unwrap_or(Value::Null)
+}
+
+fn write_storage_copy(app: &App, raw: &[u8]) -> Result<(), String> {
+    let saved: Value = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
+    if !valid_storage(&saved) {
+        return Err("bad storage copy".into());
+    }
+    let _guard = app.storage_lock.lock().unwrap();
+    let current = read_storage_copy(app);
+    let rev = |v: &Value| v.get("rev").and_then(Value::as_f64).unwrap_or(f64::MIN);
+    if !current.is_null() && rev(&current) > rev(&saved) {
+        return Ok(()); // a late write from before
+    }
+    let file = storage_file(app);
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let tmp = file.with_extension("json.tmp");
+    let out = serde_json::json!({ "rev": saved["rev"], "items": saved["items"] });
+    std::fs::write(&tmp, out.to_string()).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &file).map_err(|e| e.to_string())
+}
+
+/// Runs first in the page, before anything reads localStorage.
+fn storage_script(app: &App) -> String {
+    let saved = script_json(&read_storage_copy(app));
+    STORAGE_SCRIPT.replace("__SAVED__", &saved)
+}
+
+const STORAGE_SCRIPT: &str = r#"(() => {
+  const MARK = '__lilacStorageRev', saved = __SAVED__, store = window.localStorage;
+  const own = { setItem: Storage.prototype.setItem, removeItem: Storage.prototype.removeItem, clear: Storage.prototype.clear };
+  try {
+    const here = Number(store.getItem(MARK)) || 0;
+    if (saved && saved.rev > here) {
+      own.clear.call(store);
+      for (const [key, value] of Object.entries(saved.items)) own.setItem.call(store, key, String(value));
+      own.setItem.call(store, MARK, String(saved.rev));
+    }
+  } catch (error) { console.warn('storage restore', error); }
+  let timer = null;
+  const save = () => {
+    clearTimeout(timer); timer = null;
+    try {
+      const rev = Math.max(Date.now(), (Number(store.getItem(MARK)) || 0) + 1), items = {};
+      own.setItem.call(store, MARK, String(rev));
+      for (let i = 0; i < store.length; i++) { const key = store.key(i); if (key !== MARK) items[key] = store.getItem(key); }
+      const body = JSON.stringify({ rev, items });
+      if (!(body.length < 60000 && navigator.sendBeacon && navigator.sendBeacon('/__lilac_storage', new Blob([body], { type: 'text/plain' }))))
+        fetch('/__lilac_storage', { method: 'POST', body }).catch(() => {});
+    } catch (error) { console.warn('storage save', error); }
+  };
+  const changed = function () { if (this === store && !timer) timer = setTimeout(save, 2000); };
+  for (const name of Object.keys(own)) Storage.prototype[name] = function (...args) { const out = own[name].apply(this, args); changed.call(this); return out; };
+  const flush = () => { if (timer) save(); };
+  document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
+  window.addEventListener('pagehide', flush);
+})();"#;
+
+/// An event for the page, as main.cjs' webContents.send(channel, value).
+pub fn event_frame(channel: &str, value: &Value) -> String {
+    format!("data: {}
+
+", serde_json::json!({ "channel": channel, "value": value }))
+}

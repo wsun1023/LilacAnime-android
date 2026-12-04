@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: data:; media-src 'self' https: http://127.0.0.1:* file: blob:; connect-src 'self' https: http://127.0.0.1:* file: blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; font-src 'self' file: data: blob:">
+  <title>LilacAnime</title>
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="window.css" />
+  <link rel="stylesheet" href="settings.css" />
+  <link rel="stylesheet" href="mobile-parity.css" />
+  <link rel="stylesheet" href="icons.css" />
+  <link rel="stylesheet" href="impeccable-fixes.css" />
+  <link rel="stylesheet" href="player-port.css" />
+  <link rel="stylesheet" href="skip-port.css" />
+  <link rel="stylesheet" href="settings-port.css" />
+  <link rel="stylesheet" href="download-port.css" />
+  <link rel="stylesheet" href="volume-port.css" />
+  <link rel="stylesheet" href="parity-port.css" />
+  <link rel="stylesheet" href="player-android.css" />
+  <link rel="stylesheet" href="motion.css" />
+  <link rel="stylesheet" href="ott.css" />
+  <link rel="stylesheet" href="mac.css" />
+  <link rel="stylesheet" href="weekly-schedule.css" />
+  <link rel="stylesheet" href="unify.css" />
+  <link rel="stylesheet" href="extras.css" />
+</head>
+<body>
+  <div class="window-drag" aria-hidden="true"></div>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand"><img src="logo.png" alt="LilacAnime" draggable="false"></div>
+      <nav>
+        <button class="nav active" data-view="home"><i aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 11.5 12 4l9 7.5M5.5 10v10h13V10M9.5 20v-6h5v6"/></svg></i><span>홈</span></button>
+        <button class="nav" data-view="all"><i aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg></i><span>전체</span></button>
+        <button class="nav" data-view="search"><i aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg></i><span>검색</span></button>
+        <button class="nav" data-view="history"><i aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4.5 8A8 8 0 1 1 4 14M4.5 8V3.5M4.5 8H9"/><path d="M12 7.5V12l3 2"/></svg></i><span>시청기록</span></button>
+        <button class="nav" data-view="library"><i aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20.5 9c0 5-8.5 10-8.5 10S3.5 14 3.5 9A4.5 4.5 0 0 1 12 7a4.5 4.5 0 0 1 8.5 2Z"/></svg></i><span>내 목록</span></button>
+        <button class="nav" data-view="settings" aria-label="설정" title="설정"><i aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg></i><span>설정</span></button>
+      </nav>
+      <div class="sidebar-foot">
+        <div class="mini-orb"></div>
+        <div><b>Your anime.</b><span>Your way.</span></div>
+      </div>
+    </aside>
+
+    <main>
+      <header class="topbar">
+        <div class="search-box"><svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg><input id="globalSearch" placeholder="보고 싶은 애니메이션을 검색해 보세요" /><kbd>Enter</kbd></div>
+      </header>
+
+      <section id="homeView" class="view active">
+        <div id="sourceNotice" class="source-notice hidden" role="status"><p></p><div class="source-notice-actions"><button type="button" data-notice="retry">다시 시도</button><button type="button" data-notice="source">소스 바꾸기</button></div></div>
+        <div id="hero" class="hero skeleton"><div class="hero-backdrop"></div><div class="hero-shade"></div><div class="hero-copy"><div class="hero-kicker"><span class="hero-label">이번 시즌 신작</span><span class="hero-count"></span></div><h1>오늘의 애니메이션</h1><div class="hero-meta"></div><p>새로운 이야기를 불러오는 중입니다.</p><div class="hero-actions"><button class="primary"><svg class="info-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.5"/></svg><span>자세히 보기</span></button><button class="ghost library-toggle"><svg class="library-heart-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 9c0 5-8.5 10-8.5 10S3.5 14 3.5 9A4.5 4.5 0 0 1 12 7a4.5 4.5 0 0 1 8.5 2Z"/></svg><span>내 목록</span></button></div></div><div class="hero-picks" aria-label="추천 작품"></div></div>
+        <div id="continueSection" class="content-section hidden"><div class="section-title"><div><h2>이어서 보기</h2></div></div><div id="continueRail" class="continue-rail"></div></div>
+        <div id="pvSection" class="content-section hidden"><div class="section-title"><div><h2>PV · 트레일러</h2></div></div><div id="pvRail" class="poster-rail"></div></div>
+        <div id="movieSection" class="content-section hidden"><div class="section-title"><div><h2>극장판</h2></div></div><div id="movieRail" class="poster-rail"></div></div>
+        <div id="adultSection" class="content-section hidden"><div class="section-title"><div><h2>16+ 애니</h2></div></div><div id="adultRail" class="poster-rail"></div></div>
+        <div class="content-section"><div class="section-title"><div><h2 id="seasonTitle">이번 시즌 신작</h2></div><div id="homeOrder" class="sort-chips" role="radiogroup" aria-label="홈 작품 정렬"><button type="button" data-order="season" role="radio" aria-checked="true" class="selected">이번 시즌</button><button type="button" data-order="updated" role="radio" aria-checked="false">최근 업데이트순</button></div><button id="seeAllSeason" class="text-btn">전체 보기 →</button></div><p id="homeOrderNote" class="catalog-filter-note hidden" role="status"></p><div id="seasonRail" class="poster-rail loading-cards"></div></div>
+        <div id="airingSection" class="content-section hidden"><div class="section-title"><div><h2>방영 중</h2></div><button id="seeAllAiring" class="text-btn">전체 보기 →</button></div><div id="airingRail" class="poster-rail"></div></div>
+        <div class="content-section"><div class="section-title"><div><h2>인기 순위</h2></div><button id="seeAllTop" class="text-btn">전체 보기 →</button></div><div id="topRail" class="poster-rail loading-cards"></div></div>
+        <div id="scheduleSection" class="content-section weekly-schedule hidden"><div class="section-title"><div class="schedule-heading"><h2>이번 주 방영표</h2><span id="scheduleWeek"></span></div><div class="schedule-actions"><button id="scheduleToday" type="button">오늘</button><button id="scheduleRetry" type="button" aria-label="방영 일정 다시 불러오기" title="다시 불러오기">↻</button></div></div><div id="scheduleTabs" role="tablist" aria-label="방영 요일"></div><p id="scheduleStatus" role="status" aria-live="polite"></p><div id="scheduleRail" class="schedule-grid" role="region" aria-label="선택한 요일 방영 작품"></div><button id="scheduleMore" class="text-btn hidden" type="button"></button><p class="schedule-credit"></p></div>
+      </section>
+
+      <section id="searchView" class="view">
+        <div class="page-head"><h1>어떤 이야기를 찾고 있나요?</h1><p>제목을 검색해 작품 정보와 평점을 확인하세요.</p></div>
+        <div class="big-search"><svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg><input id="pageSearch" placeholder="애니메이션 제목 입력" /><button id="searchButton">검색</button></div>
+        <div id="filterBar" class="filter-bar hidden"><button id="filterToggle" class="ghost filter-toggle" aria-expanded="false" aria-controls="filterPanel">태그 필터</button></div>
+        <div id="filterPanel" class="filter-panel hidden"><div class="filter-group"><b>시즌 타입</b><div class="chip-row" data-filter-group="format"></div></div><div class="filter-group"><b>장르</b><div class="chip-row" data-filter-group="genre"></div></div><div class="filter-group"><b>연도</b><div class="chip-row" data-filter-group="year"></div></div><div class="filter-actions"><button id="filterReset" class="ghost">초기화</button><button id="filterApply" class="primary">적용</button></div></div>
+        <div id="searchStatus" class="result-status">인기 작품을 둘러보거나 검색을 시작하세요.</div>
+        <div id="searchGrid" class="poster-grid"></div>
+        <button id="filterMore" class="ghost load-more hidden">더 불러오기</button>
+      </section>
+
+      <section id="allView" class="view">
+        <div class="page-head all-head"><div><h1>전체 애니메이션</h1><p id="allStatus">선택한 콘텐츠 소스의 작품입니다.</p></div><div id="allSort" class="sort-chips hidden" role="radiogroup" aria-label="정렬"></div></div>
+        <form id="catalogFilters" class="catalog-filters" aria-label="작품 상세 필터">
+          <div class="catalog-filter-head"><b>상세 필터</b></div>
+          <div class="catalog-filter-fields">
+            <label id="catalogGenreField">장르<select id="catalogGenre"><option value="">전체 장르</option></select></label>
+            <label id="catalogFormatField">작품 형태<select id="catalogFormat"><option value="">전체 형태</option></select></label>
+            <label id="catalogYearField">연도<input id="catalogYear" type="number" step="1" placeholder="전체 연도" aria-label="방영 연도"></label>
+            <label id="catalogSeasonField">분기<select id="catalogSeason"><option value="">전체 분기</option><option value="WINTER">1분기 · 겨울</option><option value="SPRING">2분기 · 봄</option><option value="SUMMER">3분기 · 여름</option><option value="FALL">4분기 · 가을</option></select></label>
+            <div class="catalog-filter-actions"><button type="submit" class="primary">필터 적용</button><button id="catalogFilterReset" type="button" class="ghost">초기화</button></div>
+          </div>
+          <div id="catalogExtraFilters" class="catalog-filter-fields hidden"></div>
+          <p id="catalogFilterNote" class="catalog-filter-note" role="status">분류를 불러오는 중…</p>
+        </form>
+        <div id="allGrid" class="poster-grid"></div>
+        <p id="catalogEmpty" class="rail-empty hidden">선택한 조건에 맞는 작품이 없습니다.</p>
+        <button id="catalogMore" type="button" class="ghost load-more hidden">더 불러오기</button>
+      </section>
+
+      <section id="historyView" class="view">
+        <div class="page-head history-head"><div><h1>시청기록</h1><p id="historyCount">최근에 재생한 작품</p></div><div class="history-actions"><button id="selectHistory" class="text-btn">선택</button><button id="clearHistory" class="text-btn">전체 삭제</button></div></div>
+        <div id="historySelectionBar" class="selection-bar hidden"><span id="historySelectedCount">0개 선택</span><button id="historySelectAll" class="text-btn">전체 선택</button><button id="historyDeleteSelected" class="text-btn danger-text">삭제</button><button id="historyCancelSelect" class="text-btn">취소</button></div>
+        <div id="historyList" class="history-list"></div>
+        <div id="emptyHistory" class="empty-state"><div>◷</div><h2>시청 기록이 없습니다</h2><p>작품의 회차나 직접 영상을 재생하면 여기에 표시됩니다.</p></div>
+      </section>
+
+      <section id="libraryView" class="view">
+        <div class="page-head library-head"><div><h1>내 목록</h1><p>저장한 작품과 오프라인 회차를 관리하세요.</p></div><button id="openDownloadFolder" class="ghost download-folder">다운로드 폴더 열기</button></div>
+        <div class="library-tabs" role="tablist"><button class="selected" data-library-tab="saved">내 목록 <span id="libraryCount">0</span></button><button data-library-tab="downloads">다운로드 완료 <span id="downloadCount">0</span></button></div>
+        <div id="savedLibraryPanel"><div id="libraryOrder" class="sort-chips" role="radiogroup" aria-label="내 목록 정렬"><button type="button" data-order="saved" role="radio" aria-checked="true" class="selected">저장순</button><button type="button" data-order="updated" role="radio" aria-checked="false">최근 업데이트순</button></div><p id="libraryOrderNote" class="catalog-filter-note hidden" role="status"></p><div id="libraryGrid" class="poster-grid"></div><div id="emptyLibrary" class="empty-state"><div><svg class="empty-heart-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 9c0 5-8.5 10-8.5 10S3.5 14 3.5 9A4.5 4.5 0 0 1 12 7a4.5 4.5 0 0 1 8.5 2Z"/></svg></div><h2>아직 담은 작품이 없어요</h2><p>작품의 하트 버튼을 눌러 내 목록에 추가해 보세요.</p><button class="primary" data-goto="home">작품 둘러보기</button></div></div>
+        <div id="downloadsPanel" class="hidden"><div class="download-toolbar"><span id="downloadRootText" class="download-root"></span><div class="download-toolbar-actions"><button id="changeDownloadRoot" type="button" class="text-btn">저장 폴더 바꾸기</button><button id="clearDownloads" type="button" class="text-btn danger-text">목록 비우기</button></div></div><div id="downloadList" class="download-list"></div><div id="emptyDownloads" class="empty-state"><div><svg class="empty-download-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m0 0 4-4m-4 4-4-4M5 15v4h14v-4"/></svg></div><h2>다운로드한 회차가 없어요</h2><p>작품 상세 화면의 저장 버튼으로 오프라인 회차를 추가하세요.</p></div></div>
+      </section>
+
+      <section id="playerView" class="view">
+        <div id="immersivePlayer" class="immersive-player controls-visible">
+          <div id="videoStage" class="video-stage"><video id="video" crossorigin="anonymous" playsinline preload="auto"></video></div>
+          <div id="playerSpeedBoost" class="player-speed-boost hidden" role="status">2배속</div>
+          <div id="playerSeekHint" class="player-seek-hint" aria-hidden="true"></div>
+          <div id="playerEmpty" class="player-loading"><span class="player-spinner"></span><p>영상을 준비하고 있어요</p></div>
+          <div class="player-shade player-shade-top"></div><div class="player-shade player-shade-bottom"></div>
+          <header class="player-top">
+            <button id="playerBack" class="player-icon" aria-label="뒤로"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button>
+            <div class="player-heading"><h1 id="playerTitle">재생 준비 중</h1><p id="playerMeta">LilacAnime</p></div>
+            <span id="downloadStatus" class="player-status">연결 중</span>
+            <button id="episodeListButton" class="player-icon hidden" aria-label="회차 목록" title="회차 목록" aria-expanded="false" aria-controls="episodePanel"><svg viewBox="0 0 24 24"><path d="M4 6h2m4 0h10M4 12h2m4 0h10M4 18h2m4 0h10"/></svg></button>
+            <button id="playerSettingsButton" class="player-icon" aria-label="플레이어 설정" aria-expanded="false" aria-controls="playerSettings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg></button>
+          </header>
+          <div class="player-center">
+            <button id="previousEpisode" class="player-episode" aria-label="이전 화"><svg viewBox="0 0 24 24"><path d="M19 5 9 12l10 7ZM6 5v14"/></svg></button>
+            <button id="rewindPlayer" class="player-skip" aria-label="10초 뒤로" title="10초 뒤로"><svg viewBox="0 0 24 24"><path d="M11.5 6v12L3 12ZM21 6v12l-8.5-6Z"/></svg></button>
+            <button id="togglePlayer" class="player-play" aria-label="재생"><svg class="play-shape" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7Z"/></svg><svg class="pause-shape" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg></button>
+            <button id="forwardPlayer" class="player-skip" aria-label="10초 앞으로" title="10초 앞으로"><svg viewBox="0 0 24 24"><path d="M3 6v12l8.5-6ZM12.5 6v12l8.5-6Z"/></svg></button>
+            <button id="nextEpisode" class="player-episode" aria-label="다음 화"><svg viewBox="0 0 24 24"><path d="m5 5 10 7-10 7ZM18 5v14"/></svg></button>
+          </div>
+          <button id="skipNow" class="skip-chip hidden"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 5 9 7-9 7Zm10 0h3v14h-3Z"/></svg><span>OP 스킵</span></button>
+          <div class="player-bottom">
+            <input id="playerSeek" class="player-seek" type="range" min="0" max="1000" value="0" aria-label="재생 위치">
+            <div class="player-bottom-row">
+              <span id="playerTime">00:00 / 00:00</span>
+              <div class="player-actions">
+                <div class="volume-control"><button id="mutePlayer" class="player-icon" aria-label="음소거"><svg class="volume-on" viewBox="0 0 24 24"><path d="M5 9v6h4l5 4V5L9 9H5Zm12 1a3 3 0 0 1 0 4m2-7a7 7 0 0 1 0 10"/></svg><svg class="volume-off" viewBox="0 0 24 24"><path d="M5 9v6h4l5 4V5L9 9H5Zm12 1 4 4m0-4-4 4"/></svg></button><input id="playerVolume" type="range" min="0" max="100" step="1" value="100" aria-label="볼륨"></div>
+                <button id="screenshotPlayer" class="player-icon" aria-label="스크린샷" title="스크린샷 (P)"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4Z"/><circle cx="12" cy="13" r="3.5"/></svg></button>
+                <button id="miniPlayer" class="player-icon" aria-label="PIP" title="PIP"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="11" width="7" height="5" rx="1"/></svg></button>
+                <button id="fullscreenPlayer" class="player-icon" aria-label="전체 화면"><svg viewBox="0 0 24 24"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></svg></button>
+                <button id="lockPlayer" class="player-lock" aria-label="화면 잠금"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></button>
+              </div>
+            </div>
+          </div>
+          <div id="subtitleOffer" class="subtitle-offer hidden" role="status"><span id="subtitleOfferText">한국어 자막을 찾았어요. 바꿀까요?</span><button id="subtitleOfferApply" type="button">바꾸기</button><button id="subtitleOfferDismiss" type="button">그대로</button></div>
+          <button id="unlockPlayer" class="player-unlock hidden" aria-label="잠금 해제"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/></svg></button>
+          <aside id="episodePanel" class="player-settings episode-panel" aria-hidden="true" aria-label="회차 목록">
+            <div class="ps-head">
+              <span class="ps-badge"><svg viewBox="0 0 24 24"><path d="M4 6h2m4 0h10M4 12h2m4 0h10M4 18h2m4 0h10"/></svg></span>
+              <div><b>회차</b><small id="episodePanelCount"></small></div>
+              <button type="button" class="episode-order">첫회부터</button>
+              <button id="closeEpisodePanel" class="player-icon" aria-label="닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+            </div>
+            <div id="episodePanelList" class="ps-body episode-picks"></div>
+          </aside>
+          <aside id="playerSettings" class="player-settings" aria-hidden="true" aria-label="플레이어 설정">
+            <div class="ps-head">
+              <span class="ps-badge"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg></span>
+              <div><b>플레이어 설정</b><small>재생 · 화질 · 자막</small></div>
+              <button id="closePlayerSettings" class="player-icon" aria-label="닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+            </div>
+            <div class="ps-tabs" role="tablist" aria-label="플레이어 설정 분류"><button type="button" role="tab" data-ps-tab="play">재생</button><button type="button" role="tab" data-ps-tab="subtitle">자막</button><button type="button" role="tab" data-ps-tab="style">자막 모양</button></div>
+            <div class="ps-body">
+              <div class="ps-pane" data-ps-pane="play" role="tabpanel">
+                <section id="psServers" class="ps-section hidden"><p class="ps-group">영상 서버</p><small class="ps-note">영상이 안 나오거나 자꾸 끊기면 다른 서버를 골라 보세요. 보통은 자동이 알맞게 고릅니다.</small><small id="psServerNote" class="ps-note ps-playing"></small><div id="psServerList" class="ps-server-list"></div></section><section id="psQuality" class="ps-section hidden"><p class="ps-group">화질</p><small class="ps-note">숫자가 클수록 선명하지만, 인터넷이 느리면 끊길 수 있어요.</small><div id="psQualityList" class="ps-chips"></div></section>
+                <div class="ps-row ps-speed"><span><b>재생 속도</b><small id="psSpeedLabel">1.00x</small></span><div id="psSpeeds" class="ps-chips"><button type="button" data-speed="0.75">0.75x</button><button type="button" data-speed="1">1.00x</button><button type="button" data-speed="1.25">1.25x</button><button type="button" data-speed="1.5">1.50x</button><button type="button" data-speed="2">2.00x</button><button type="button" data-speed="3">3.00x</button><button type="button" data-speed="4">4.00x</button></div></div>
+                <div class="ps-row ps-speed"><span><b>뒤로/앞으로 이동</b><small id="psSeekLabel">10초</small></span><div id="psSeekSteps" class="ps-chips"><button type="button" data-seek="5">5초</button><button type="button" data-seek="10">10초</button><button type="button" data-seek="15">15초</button><button type="button" data-seek="30">30초</button><button type="button" data-seek="60">60초</button></div></div>
+                <label class="ps-sync-input"><input id="psSeekSeconds" type="number" min="1" max="120" step="1" value="10" aria-label="뒤로/앞으로 이동 시간(초)"><span>초</span></label>
+                <small id="psSeekNote" class="ps-note">화면 가운데 뒤로/앞으로 버튼과 ←/→ 방향키로 이동할 시간이에요. 1~120초로 직접 입력할 수도 있어요.</small>
+                <section class="ps-section"><p class="ps-group">화면 비율</p><div id="psAspects" class="ps-chips"><button type="button" data-aspect="original">원본</button><button type="button" data-aspect="16:9">16:9</button><button type="button" data-aspect="21:9">21:9</button><button type="button" data-aspect="4:3">4:3</button><button type="button" data-aspect="fill">화면 채우기</button></div><small class="ps-note">선택한 비율로 영상을 늘립니다. 화면 채우기는 창이나 모니터에 맞춰 여백 없이 늘립니다.</small></section>
+                <section class="ps-section"><p class="ps-group">Anime4K</p><div id="psAnime4kModes" class="ps-chips"><button type="button" data-anime4k="off">끄기</button><button type="button" data-anime4k="light">가볍게</button><button type="button" data-anime4k="a">A · 선명하게</button><button type="button" data-anime4k="b">B · 부드럽게</button><button type="button" data-anime4k="c">C · 노이즈 제거</button><button type="button" data-anime4k="aa">A+A · 더 선명하게</button><button type="button" data-anime4k="bb">B+B · 더 부드럽게</button><button type="button" data-anime4k="ca">C+A · 노이즈 제거 후 선명하게</button><button type="button" data-anime4k="hq">고화질 (고사양)</button></div><small class="ps-note">영상을 2배로 확대해 보정합니다. A+A·B+B·C+A와 고화질은 그래픽카드를 더 씁니다. 끊기면 가볍게 또는 끄기를 선택하세요.</small><small id="psAnime4kStatus" class="ps-note" role="status" aria-live="polite"></small></section><section class="ps-section"><p class="ps-group">워터마크 지우기</p><label class="ps-switch"><span><b>워터마크 지우기</b><small id="psWatermarkState">켜면 영상을 분석해 워터마크 마스크를 만듭니다</small></span><input id="psWatermark" type="checkbox"></label><div class="ps-chips"><button type="button" id="psWatermarkLearn">마스크 자동 학습</button><button type="button" id="psWatermarkPick">영역 직접 지정</button><button type="button" id="psWatermarkImport">마스크 파일 (.glsl)</button><button type="button" id="psWatermarkPreview" class="hidden">지우는 곳 미리보기</button><button type="button" id="psWatermarkClear" class="hidden danger-text">마스크 삭제</button></div><input id="psWatermarkFile" type="file" accept=".glsl,.hook,.txt" hidden><small class="ps-note">고정된 반투명 흰색 로고는 자동 학습이 가장 깨끗하게 지웁니다. 학습은 영상의 여러 장면을 옮겨 다니며 1~2분쯤 걸려요. 다른 로고는 영역을 지정하면 주변 화면으로 메웁니다.</small></section><section class="ps-section"><p class="ps-group">영상에 박힌 자막 지우기</p><label class="ps-switch"><span><b>박힌 자막 지우기</b><small id="psSubtitleEraseState">켜면 박힌 자막이 나오는 영역을 먼저 지정합니다</small></span><input id="psSubtitleErase" type="checkbox"></label><div class="ps-chips"><button type="button" id="psSubtitleErasePick">자막 영역 지정</button></div><small class="ps-note">지정한 영역에서 밝은 글자와 어두운 테두리를 찾아 주변 색으로 메웁니다(실험적). 영어가 박힌 영상에 일본어·한국어 자막을 띄울 때 쓰세요.</small></section>
+                <p class="ps-group">자동 재생 · 건너뛰기</p>
+                <label class="ps-switch"><span><b>다음 화 자동재생</b><small>영상이 끝나면 다음 화를 재생합니다</small></span><input id="psAutoPlay" type="checkbox"></label>
+                <label class="ps-switch"><span><b>오프닝·엔딩 건너뛰기 버튼</b><small>오프닝(OP)·엔딩(ED) 노래가 나오면 건너뛰기 버튼을 띄웁니다</small></span><input id="psSkipButton" type="checkbox"></label>
+                <label class="ps-switch"><span><b>오프닝·엔딩 자동으로 건너뛰기</b><small>버튼을 누르지 않아도 알아서 넘어갑니다</small></span><input id="psAutoSkip" type="checkbox"></label>
+                <p class="ps-shortcuts"><b>조작</b> Space 짧게 재생/정지 · Space 또는 영상에서 마우스 왼쪽 버튼을 길게 누르는 동안 2배속 · ←/→ 탐색 · 0~9 위치 · [ ] 속도 · C 자막 켜기/끄기 · Z/X 자막 싱크 · S 오프닝·엔딩 건너뛰기 · F 전체 화면 · M 음소거 · PageUp/PageDown 이전/다음 화</p>
+              </div>
+              <div class="ps-pane" data-ps-pane="subtitle" role="tabpanel">
+                <label class="ps-switch"><span><b>자막 표시</b><small>끄면 자막을 숨깁니다</small></span><input id="subtitleEnabled" type="checkbox" checked></label>
+                <p id="subtitleState" class="ps-state">자막을 찾는 중...</p>
+                <div id="subtitleTranslateRow" class="sheet-button-row hidden"><button id="translateNow" type="button" class="sheet-button" data-provider="cloud">Gemini로 한국어 번역</button><button id="translateNowLocal" type="button" class="sheet-button" data-provider="local">내 기기(로컬 AI)로 번역</button></div>
+                <p class="ps-group">자막 가져올 곳</p>
+                <small class="ps-note">누르면 그곳의 자막으로 바꾸고, 다음 화부터도 그곳을 먼저 찾습니다.</small>
+                <div id="psSubtitleSources" class="ps-chips ps-sources"><button type="button" data-source="linkkf"><b>Linkkf</b><small>사이트 자막</small></button><button type="button" data-source="reanime"><b>Re:Anime</b><small>사이트 트랙</small></button><button type="button" data-source="kairan"><b>Kairan</b><small>한국어</small></button><button type="button" data-source="csora"><b>Csora</b><small>한국어</small></button><button type="button" data-source="anissia"><b>Anissia</b><small>한국어</small></button><button type="button" data-source="jimaku"><b>Jimaku</b><small>일본어 → 번역</small></button><button type="button" data-source="ai"><b>AI 번역</b><small>자동 번역</small></button><button type="button" data-source="whisper"><b>Whisper</b><small>음성 인식</small></button></div>
+                <div id="anissiaMakers" class="sheet-tracks hidden"><div class="sheet-tracks-head"><b>Anissia 자막 제작자</b><span id="anissiaMakerState"></span></div><small class="ps-note ps-box-note">자막을 만든 분 · 누르면 그분 자막으로</small><div id="anissiaMakerList" class="ps-chips"></div></div>
+                <div id="subtitleTracks" class="sheet-tracks hidden"><div class="sheet-tracks-head"><b>Re:Anime 자막 트랙</b><span id="subtitleTrackState"></span></div><small class="ps-note ps-box-note">사이트의 언어별 자막 · 한국어가 없으면 골라서 번역</small><button id="reloadSubtitleTracks" type="button" class="sheet-button hidden">자막 트랙 다시 불러오기</button><div id="subtitleTrackList" class="track-list"></div></div>
+                <div id="jimakuBox" class="sheet-tracks hidden"><div class="sheet-tracks-head"><b>Jimaku 일본어 자막</b><span id="jimakuState"></span></div><small class="ps-note ps-box-note">일본어 자막 파일 · 고르면 한국어로 번역</small><div id="jimakuList" class="track-list"></div></div>
+                <p class="ps-group">자막이 없거나 안 맞을 때</p>
+                <div class="sheet-button-row"><button id="findSubtitle" class="sheet-button" type="button">한국어 자막 다시 찾기</button><button id="openSubtitle" class="sheet-button" type="button">내 기기의 자막 파일 열기</button></div>
+                <small class="ps-note">자막 파일은 ASS · SSA · SRT · VTT · SMI를 열 수 있어요.</small>
+                <div class="sheet-button-row"><button id="autoSyncSubtitle" type="button" class="sheet-button">음성에 맞춰 싱크 맞추기</button></div>
+                <small class="ps-note">자막이 대사보다 일찍·늦게 나오면 ffsubsync가 영상 음성에 맞춰 시간을 고쳐요. 처음 한 번은 필요한 도구를 자동으로 받아요.</small>
+                <label class="ps-switch ps-small"><span><b>싱크가 어긋나면 자동으로 맞추기</b><small>자막을 켜면 뒤에서 영상 전체 음성과 비교해, 0.3초 넘게 어긋나 있으면 맞춰요. 확실하지 않으면 그대로 둬요. 잘못 맞으면 알림에서 되돌릴 수 있어요</small></span><input id="subtitleSyncCheck" type="checkbox" checked></label>
+                <label class="ps-switch ps-small"><span><b>다른 사이트 자막 트랙도 찾기</b><small>보는 사이트와 상관없이 RE:Anime · Miruro에서 같은 회차의 자막 트랙을 찾아 목록에 넣어요. 한국어 트랙이 있으면 블로그 자막보다 먼저 쓰고, 이 영상 음성에 맞춰 싱크를 맞춰요. 다운로드와 다음 화 미리 준비에도 써요</small></span><input id="otherSiteTracks" type="checkbox" checked></label>
+              </div>
+              <div class="ps-pane" data-ps-pane="style" role="tabpanel">
+                <p class="ps-label">자막 크기 <span id="psSizeLabel">100%</span></p>
+                <input id="psSubtitleSize" type="range" min="50" max="180" step="5" value="100" aria-label="자막 크기">
+                <p class="ps-label">자막 줄 간격 <span id="psLineHeightLabel">기본</span></p>
+                <input id="psSubtitleLineHeight" type="range" min="80" max="200" step="5" value="160" aria-label="자막 줄 간격">
+                <div class="ps-chips"><button type="button" id="psLineHeightReset">기본 간격으로</button></div>
+                <p class="ps-label">자막 높이 <span id="psPositionLabel">12%</span></p>
+                <input id="psSubtitlePosition" type="range" min="3" max="30" step="1" value="12" aria-label="자막 위치">
+                <p class="ps-label">자막 타이밍 <span id="psSyncLabel">0초</span></p>
+                <label class="ps-sync-input"><input id="psSubtitleSync" type="number" step="250" value="0" aria-label="자막 싱크 밀리초"><span>ms</span></label>
+                <small class="ps-note">음수는 빠르게, 양수는 늦게 표시합니다. 크기 제한 없이 직접 입력할 수 있어요.</small>
+                <div class="ps-chips"><button type="button" data-ps-sync="-250">0.25초 빠르게</button><button type="button" data-ps-sync="0">원래대로</button><button type="button" data-ps-sync="250">0.25초 늦게</button></div>
+                <small class="ps-note ps-after-chips">자막이 대사보다 늦게 나오면 빠르게, 먼저 나오면 늦게를 누르세요.</small>
+                <p class="ps-group">특수 효과 자막 (ASS)</p>
+                <label class="ps-switch ps-small"><span><b>원본 효과 그대로</b><small id="assEffectsHint">노래 가사·간판 번역 등의 위치·색·움직임을 그대로 보여 줍니다</small></span><input id="assEffectsSheet" type="checkbox" checked></label>
+                <p class="ps-group">일반 자막 (SRT · VTT)</p>
+                <label class="ps-switch ps-small"><span><b>자막 파일의 색 쓰기</b><small>자막 파일에 들어 있는 색·기울임을 그대로 씁니다</small></span><input id="psVttStyle" type="checkbox"></label>
+                <label class="ps-switch ps-small"><span><b>글자 굵게</b><small>자막 글자를 굵게 표시합니다</small></span><input id="psVttBold" type="checkbox"></label>
+                <p class="ps-label">글자 테두리 두께 <span id="psOutlineLabel">2.0px</span></p>
+                <input id="psVttOutline" type="range" min="0" max="6" step="0.5" value="2" aria-label="VTT 테두리">
+                <p class="ps-group">글꼴</p>
+                <div class="ps-row"><span><b>자막 글꼴</b><small id="psFontName">기본 글꼴 사용 중</small></span><button id="psChooseFont" type="button">글꼴 파일 선택</button></div>
+                <small class="ps-note">내 기기의 글꼴 파일(TTF · OTF)을 고르면 자막을 그 글꼴로 보여 줍니다.</small>
+                <div id="psDiscoveredFonts" class="hidden"><p class="ps-label">이 자막에 들어 있는 글꼴</p><div id="psFontChips" class="ps-chips"></div></div>
+              </div>
+            </div>
+          </aside>
+          <div class="player-utilities" aria-hidden="true"><select id="speed"><option value=".1">0.1×</option><option value=".25">0.25×</option><option value=".5">0.5×</option><option value=".75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="1.75">1.75×</option><option value="2">2×</option><option value="3">3×</option><option value="4">4×</option></select><input id="streamUrl"><input id="skipTitle"><input id="skipEpisode" type="number" value="1"><button id="playUrl"></button><button id="openVideo"></button><button id="downloadVideo"></button><button id="loadSkip"></button></div>
+        </div>
+      </section>
+
+      <section id="settingsView" class="view">
+      <div class="settings-layout">
+        <nav class="settings-nav" role="tablist" aria-label="설정 분류">
+          <h1>설정</h1>
+          <button type="button" role="tab" data-settings-tab="general" aria-selected="false">일반</button>
+          <button type="button" role="tab" data-settings-tab="playback" aria-selected="false">재생</button>
+          <button type="button" role="tab" data-settings-tab="subtitle" aria-selected="false">자막</button>
+          <button type="button" role="tab" data-settings-tab="titles" aria-selected="false">한국어 제목 검색</button>
+          <button type="button" role="tab" data-settings-tab="translate" aria-selected="false">자막 자동 번역</button>
+          <button type="button" role="tab" data-settings-tab="whisper" aria-selected="false">Whisper AI 자막</button>
+          <button type="button" role="tab" data-settings-tab="oped" aria-selected="false">OP/ED 분석 데이터</button>
+          <button type="button" role="tab" data-settings-tab="sync" aria-selected="false">기기 동기화</button>
+          <button type="button" role="tab" data-settings-tab="about" aria-selected="false">업데이트 · 정보</button>
+        </nav>
+        <div class="android-settings">
+          <section class="settings-group" data-settings-pane="general" role="tabpanel"><h2>일반</h2>
+            <label class="setting-switch"><span><b>창을 닫으면 트레이로 보내기</b><small>창을 닫아도 다운로드를 계속합니다. 트레이 아이콘으로 다시 열고, 완전히 끝내려면 트레이 메뉴의 종료를 누르세요.</small></span><input id="trayMode" type="checkbox"></label><label class="setting-switch"><span><b>이어서 보기 미리보기</b><small>이어서 보기의 작품에 마우스를 올려 두면 보던 장면부터 소리 없이 재생합니다. 온라인 회차는 영상 주소를 미리 찾아 두어 눌렀을 때 바로 열립니다.</small></span><input id="continuePreview" type="checkbox" checked></label>
+            <div class="setting-block"><b>작품 제목 표시</b><div class="choice-row" id="titleLanguageChoices"><button data-value="ko">한국어</button><button data-value="en">영어</button></div><select id="titleLanguage" class="setting-native"><option value="ko">한국어</option><option value="en">영어</option></select><p>번역된 제목은 TMDB, AniList, Wikidata에서 찾습니다. 찾지 못한 작품은 원래 제목으로 표시합니다.</p></div>
+            <div class="setting-block"><b>시작 화면</b><div class="choice-row" id="startViewChoices"><button data-value="home">홈</button><button data-value="all">전체</button><button data-value="history">시청기록</button><button data-value="library">내 목록</button></div><select id="startView" class="setting-native"><option value="home">홈</option><option value="all">전체</option><option value="history">시청기록</option><option value="library">내 목록</option></select><p>앱을 켰을 때 처음 보이는 화면입니다.</p></div>
+            <div class="setting-block"><b>테마</b><div class="choice-row" id="themeChoices"><button data-value="system">시스템 설정</button><button data-value="light">라이트 모드</button><button data-value="dark">다크 모드</button></div><select id="themeSelect" class="setting-native"><option value="system">시스템 설정</option><option value="light">라이트 모드</option><option value="dark">다크 모드</option></select></div>
+          </section>
+          <section class="settings-group" data-settings-pane="playback" role="tabpanel"><h2>재생</h2>
+            <div class="setting-block"><b>콘텐츠 / 영상 소스</b><div class="choice-row" id="sourceChoices"><button data-value="linkkf">Linkkf</button><button data-value="ohli24">애니24</button><button data-value="linkani">링크애니</button><button data-value="animenosub">Animenosub</button><button data-value="reanime">RE:Anime</button><button data-value="miruro">Miruro</button></div><p>선택한 사이트의 애니 목록·제목·회차·영상 소스를 함께 사용합니다.</p><select id="contentSource" class="setting-native"><option value="linkkf">Linkkf</option><option value="ohli24">애니24</option><option value="linkani">링크애니</option><option value="animenosub">Animenosub</option><option value="reanime">RE:Anime</option><option value="miruro">Miruro</option></select></div>
+            <div class="setting-block"><b>기본 화질</b><div class="choice-row" id="qualityChoices"><button data-value="Auto">Auto</button><button data-value="720p">720p</button><button data-value="1080p">1080p</button></div><select id="defaultQuality" class="setting-native"><option>Auto</option><option>720p</option><option>1080p</option></select></div>
+            <div class="setting-block"><b>다음 화 미리 준비</b><p>보는 동안 다음 화를 미리 준비해 두면, 넘기자마자 바로 재생되고 자막도 바로 나와요.</p></div>
+            <label class="setting-switch"><span><b>영상</b><small>다음 화의 영상 주소와 시작 부분(이어볼 위치부터)을 미리 받아 둡니다. 넘길 때 그 주소가 아직 되는지 확인하고, 안 되면 새로 받아요.</small></span><input id="prepareNextVideo" type="checkbox" checked></label>
+            <label class="setting-switch"><span><b>자막과 싱크</b><small>다음 화의 한국어 자막을 미리 찾고, 사이트 자막 트랙이 있으면 싱크까지 맞춰 둡니다. 영상이 켜져 있어야 싱크를 맞출 수 있어요.</small></span><input id="prepareNextSubtitle" type="checkbox" checked></label>
+            <label class="setting-switch"><span><b>AI 번역</b><small>한국어 자막이 없으면 다음 화를 미리 번역해 둡니다 (설정 &gt; 자막 자동 번역이 켜져 있을 때. 번역 API는 거기서 따로 켜야 해요).</small></span><input id="prepareNextTranslation" type="checkbox" checked></label>
+            <label class="setting-switch"><span><b>Whisper 자막</b><small>Whisper 자막으로 보고 있는 작품이면, 지금 회차 인식이 끝난 뒤 다음 화의 음성도 미리 인식해 둡니다(AI 번역이 켜져 있으면 번역까지). 영상이 켜져 있으면 미리 받아 둔 주소를 씁니다.</small></span><input id="prepareNextWhisper" type="checkbox" checked></label>
+            <div class="setting-block"><b>재생 시작 화면</b><div class="choice-row" id="playerStartChoices"><button data-value="fullscreen">전체 화면</button><button data-value="window">창 크기 그대로</button></div><select id="playerStart" class="setting-native"><option value="fullscreen">전체 화면</option><option value="window">창 크기 그대로</option></select><p>영상을 틀 때 전체 화면으로 시작할지, 지금 창 크기 그대로 시작할지 고릅니다. 재생 중에는 플레이어의 전체 화면 버튼으로 언제든 바꿀 수 있고, 다음 화로 넘어가면 그때 크기를 유지합니다.</p></div>
+            <div class="setting-block"><b>기본 재생 배속 (<span id="speedLabel">1.00x</span>)</b><input id="defaultSpeed" type="range" min="0" max="10" step="1" value="4"><div class="range-labels"><span>0.1x</span><span>1.25x</span><span>4.0x</span></div></div>
+            <div class="setting-block input-setting"><b>뒤로/앞으로 버튼 이동 시간</b><p>재생 화면 중앙 버튼과 방향키로 이동할 시간입니다.</p><label><input id="seekSeconds" type="number" min="1" max="120" value="10"><span>초</span></label></div>
+            <label class="setting-switch"><span><b>위/아래 방향키로 볼륨 조절</b><small>재생 중 위/아래 방향키로 볼륨을 5%씩 올리고 내립니다. 끄면 리모컨처럼 위/아래 방향키로 재생 화면의 버튼으로 이동해요.</small></span><input id="arrowVolume" type="checkbox" checked></label>
+          </section>
+          <section class="settings-group" data-settings-pane="subtitle" role="tabpanel"><h2>자막</h2>
+            <div class="setting-block"><b>자막 소스</b><div class="choice-row" id="subtitleChoices"><button data-value="reanime">자동</button><button data-value="kairan">Kairan</button><button data-value="csora">Csora</button><button data-value="anissia">Anissia</button><button data-value="user">사용자 자막</button></div><select id="subtitleSource" class="setting-native"><option value="reanime">자동</option><option value="kairan">Kairan</option><option value="csora">Csora</option><option value="anissia">Anissia</option><option value="user">사용자 자막</option></select><p>자동은 영상에 딸린 한국어 자막(트랙)을 먼저 쓰고, 없으면 Kairan → Csora → Anissia 순서로 찾습니다. 다른 소스를 고르면 그 소스를 먼저 찾습니다. 다른 언어 트랙과 Jimaku는 플레이어 설정에서 고릅니다.</p></div>
+            <div class="setting-block"><b>기본 자막 크기 (<span id="subtitleSizeLabel">100%</span>)</b><input id="subtitleSize" type="range" min="50" max="300" step="10" value="100"><p>ASS 자막(블로그 자막 등)도 이 비율로 키우거나 줄입니다.</p></div>
+            <div class="setting-block"><b>자막 줄 간격 (<span id="subtitleLineHeightLabel">기본</span>)</b><input id="subtitleLineHeight" type="range" min="80" max="200" step="5" value="160" aria-label="자막 줄 간격"><p>두 줄 자막의 줄 사이 간격입니다. 기본은 160% 정도로 넓은 편이라, 줄이면 두 줄이 가까워져요. ASS 효과 자막은 파일에 정해진 대로 나옵니다.</p><div class="button-row"><button id="resetSubtitleLineHeight" type="button">기본으로</button></div></div>
+            <div class="setting-block"><b>기본 자막 폰트</b><div class="choice-row" id="fontChoices"><button data-value="기본체">기본체</button><button data-value="나눔고딕">나눔고딕</button><button data-value="명조체">명조체</button></div><p id="subtitleFontFile">폰트 파일을 지정하면 선택한 폰트 대신 사용합니다.</p><div class="button-row"><button id="chooseSubtitleFont">폰트 파일 선택</button><button id="resetSubtitleFont" class="hidden">파일 해제</button></div></div>
+            <label class="setting-switch"><span><b>VTT 자막 굵게</b></span><input id="vttBold" type="checkbox" checked></label>
+            <div class="setting-block"><b>VTT 자막 테두리 두께 (<span id="outlineLabel">2.0</span>px)</b><input id="vttOutline" type="range" min="0.5" max="6" step="0.5" value="2"><p>2px는 기본 VTT 배치를 사용하고, 다른 값에서는 사용자 지정 테두리를 적용합니다.</p></div>
+            <div class="setting-block"><b>기본 VTT 자막 위치 (<span id="positionLabel">12%</span>)</b><input id="subtitlePosition" type="range" min="3" max="30" step="1" value="12"></div>
+            <div class="setting-block input-setting"><b>자막 싱크 (<span id="subtitleSyncLabel">0 ms</span>)</b><label><input id="subtitleSync" type="number" step="250" value="0" aria-label="자막 싱크 밀리초"><span>ms</span></label><p>음수는 빠르게, 양수는 늦게 표시합니다. 조절 범위 제한 없이 직접 입력하거나 250ms씩 조절할 수 있어요.</p><div class="button-row"><button data-sync="-250">-250ms</button><button data-sync="0">초기화</button><button data-sync="250">+250ms</button></div></div>
+          </section>
+          <section class="settings-group" data-settings-pane="whisper" role="tabpanel"><h2>Whisper AI 자막</h2><p>자막이 없는 회차의 일본어 음성을 이 기기에서 인식해 자막을 만들고, <b>자막 자동 번역</b>에서 준비한 번역 API나 로컬 AI로 한국어로 번역합니다. 재생 중인 위치부터 먼저 인식하고, 인식한 대사는 바로 화면에 나옵니다. 플레이어 설정 &gt; 자막의 <b>Whisper</b>로도 시작할 수 있어요.</p>
+            <div class="setting-block"><b>실행 환경 (whisper.cpp)</b><p id="whisperRuntimeState">확인하는 중…</p><div class="button-row"><button id="whisperInstall" type="button" class="hidden">설치</button></div></div>
+            <div class="setting-block"><b>음성 인식 모델</b><div id="whisperModelList" class="local-models"></div><p>클수록 정확하지만 느립니다. Small을 권장해요. Large v3 Turbo는 이름과 지명까지 잘 알아듣지만 재생 속도보다 조금 빠른 정도라, 처음 몇 분은 인식이 재생을 따라가는 중일 수 있어요.</p></div>
+            <label class="setting-switch"><span><b>자막이 없으면 자동으로 만들기</b><small>한국어 자막도, 번역할 일본어·영어 자막도 찾지 못한 회차에서 Whisper로 일본어 자막을 만들고 이어서 한국어로 번역합니다. 실행 환경과 모델을 받아 두어야 동작해요.</small></span><input id="whisperAuto" type="checkbox" checked></label>
+          </section>
+          <section class="settings-group" data-settings-pane="titles" role="tabpanel"><h2>한국어 제목 검색</h2><p>Re:Anime·Animenosub·Miruro 작품의 한국어 제목을 TMDB, AniList, Wikidata 순으로 찾아 한국어로 보여 주고 Kairan·Csora·Anissia 자막을 검색합니다. TMDB가 가장 많은 작품을 찾으며, API 키가 있어야 사용됩니다. 키가 있으면 영어로 된 줄거리도 TMDB의 한국어 줄거리로 보여 줍니다.</p><div class="setting-block"><b>TMDB API 키</b><div class="tmdb-row"><input id="tmdbKey" type="password" autocomplete="off" spellcheck="false" placeholder="TMDB API 키 또는 읽기 액세스 토큰"><button id="saveTmdbKey" type="button">저장</button></div><p id="tmdbKeyState">themoviedb.org 설정 &gt; API에서 발급한 API 키(v3) 또는 읽기 액세스 토큰을 넣을 수 있습니다.</p></div><p id="reanimeIndexState" class="setting-note"></p><p class="tmdb-credit">This product uses the TMDB API but is not endorsed or certified by TMDB.</p></section>
+          <section class="settings-group" data-settings-pane="translate" role="tabpanel"><h2>자막 자동 번역</h2><p>Re:Anime·Miruro 자막 트랙과 Jimaku 일본어 자막을 한국어로 번역합니다. 플레이어 설정의 <b>번역 API</b> · <b>로컬 AI</b> 번역 버튼으로 번역하고, 번역한 자막은 저장되어 다시 볼 때 바로 적용됩니다. 한쪽을 쓸 수 없으면(키나 모델이 없거나 사용량을 다 쓴 경우) 준비된 다른 쪽이 이어서 번역합니다.</p><div class="setting-block"><b>번역 API</b><div class="choice-row" id="cloudChoices"><button type="button" data-value="gemini">Gemini</button><button type="button" data-value="openai">OpenAI</button><button type="button" data-value="deepl">DeepL</button><button type="button" data-value="qwen">Qwen</button><button type="button" data-value="claude">Claude</button><button type="button" data-value="raon">Raon</button><button type="button" data-value="exaone">K-EXAONE</button></div><p>Gemini · OpenAI · Qwen · Claude · Raon · K-EXAONE은 작품 정보와 등장인물 이름을 함께 보내 대사 흐름에 맞게 번역하고, DeepL은 번역기라 줄마다 그대로 번역합니다. Gemini는 무료 사용량이 있고, Raon(Raon-1 mini)은 한시적으로 무료이며, 나머지는 쓴 만큼 요금이 나갑니다.</p></div><div class="cloud-block" data-cloud="gemini"><div class="setting-block"><b>Gemini API 키</b><div class="tmdb-row"><input id="geminiKey" type="password" autocomplete="off" spellcheck="false" placeholder="Google AI Studio에서 발급한 API 키"><button id="saveGeminiKey" type="button">저장</button></div><p id="geminiKeyState">aistudio.google.com에서 발급한 API 키를 넣어 주세요.</p></div><div class="setting-block"><b>Gemini 모델</b><div class="tmdb-row"><select id="geminiModel" disabled></select></div><p>키를 저장하면 쓸 수 있는 모델을 불러와 최신 Flash 모델을 고릅니다.</p></div></div><div class="cloud-block hidden" data-cloud="openai"><div class="setting-block"><b>OpenAI API 키</b><div class="tmdb-row"><input id="openaiKey" type="password" autocomplete="off" spellcheck="false" placeholder="platform.openai.com에서 발급한 API 키"><button id="saveOpenaiKey" type="button">저장</button></div><p id="openaiKeyState"></p></div><div class="setting-block"><b>OpenAI 모델</b><div class="tmdb-row"><select id="openaiModel" disabled></select></div><p>키를 저장하면 쓸 수 있는 모델을 불러와 최신 mini 모델을 고릅니다.</p></div></div><div class="cloud-block hidden" data-cloud="deepl"><div class="setting-block"><b>DeepL API 키</b><div class="tmdb-row"><input id="deeplKey" type="password" autocomplete="off" spellcheck="false" placeholder="deepl.com에서 발급한 API 키"><button id="saveDeeplKey" type="button">저장</button></div><p id="deeplKeyState"></p></div></div><div class="cloud-block hidden" data-cloud="qwen"><div class="setting-block"><b>Qwen 지역</b><div class="choice-row" id="qwenRegionChoices"><button type="button" data-value="international">국제 (싱가포르)</button><button type="button" data-value="china">중국 (베이징)</button></div><p>API 키를 만든 지역을 고르세요. 키는 그 지역에서만 쓸 수 있습니다.</p></div><div class="setting-block"><b>Qwen API 키</b><div class="tmdb-row"><input id="qwenKey" type="password" autocomplete="off" spellcheck="false" placeholder="Alibaba Cloud Model Studio에서 발급한 API 키"><button id="saveQwenKey" type="button">저장</button></div><p id="qwenKeyState"></p></div><div class="setting-block"><b>Qwen 모델</b><div class="tmdb-row"><select id="qwenModel" disabled></select></div><p>키를 저장하면 쓸 수 있는 모델을 불러와 qwen-plus를 고릅니다.</p></div></div><div class="cloud-block hidden" data-cloud="claude"><div class="setting-block"><b>Anthropic API 키</b><div class="tmdb-row"><input id="claudeKey" type="password" autocomplete="off" spellcheck="false" placeholder="console.anthropic.com에서 발급한 API 키"><button id="saveClaudeKey" type="button">저장</button></div><p id="claudeKeyState"></p></div><div class="setting-block"><b>Claude 모델</b><div class="tmdb-row"><select id="claudeModel" disabled></select></div><p>키를 저장하면 그 키로 쓸 수 있는 모든 모델을 불러와 Claude Opus 5.5(claude-opus-5-5)를 고릅니다. Haiku는 훨씬 싸고 빠르며, Opus는 번역이 가장 자연스럽습니다. Claude 구독(Pro·Max)과 별개로 API 크레딧을 충전해야 씁니다.</p></div></div><div class="cloud-block hidden" data-cloud="raon"><div class="setting-block"><b>Raon API 키</b><div class="tmdb-row"><input id="raonKey" type="password" autocomplete="off" spellcheck="false" placeholder="raon.krafton.ai 콘솔에서 발급한 API 키"><button id="saveRaonKey" type="button">저장</button></div><p id="raonKeyState"></p></div><div class="setting-block"><b>Raon 모델</b><div class="tmdb-row"><select id="raonModel" disabled></select></div><p>키를 저장하면 쓸 수 있는 모델을 불러와 raon-1-mini를 고릅니다. Raon-1 mini는 한시적으로 무료입니다.</p></div></div><div class="cloud-block hidden" data-cloud="exaone"><div class="setting-block"><b>K-EXAONE API 키</b><div class="tmdb-row"><input id="exaoneKey" type="password" autocomplete="off" spellcheck="false" placeholder="EXAONE API 플랫폼에서 발급한 API 키"><button id="saveExaoneKey" type="button">저장</button></div><p id="exaoneKeyState"></p></div><div class="setting-block"><b>K-EXAONE 모델</b><div class="tmdb-row"><select id="exaoneModel" disabled></select></div><p>키를 저장하면 쓸 수 있는 모델을 불러와 k-exaone_v2.5를 고릅니다. LG AI연구원의 한국어 특화 모델입니다.</p></div></div><div class="setting-block"><b>로컬 AI 실행 환경 (llama.cpp)</b><p id="localRuntimeState">확인하는 중…</p><div class="button-row"><button id="localRuntimeInstall" type="button" class="hidden">설치</button></div></div><div id="localAiBlock" class="setting-block"><b>로컬 AI 모델 (llama.cpp)</b><div id="localModelList" class="local-models"></div><div class="tmdb-row"><button id="addLocalModel" type="button">GGUF 파일 추가</button></div><p id="localAiState">인터넷 없이 이 기기에서 번역합니다. llama.cpp는 위에서 미리 받을 수 있고, 받지 않았으면 처음 번역할 때 함께 받습니다. 그래픽카드에 맞는 더 빠른 판(NVIDIA는 CUDA판 약 600MB, AMD 라데온(RX 5000 시리즈 이후)은 ROCm판 약 260MB, 인텔 Arc는 SYCL판 약 150MB · OpenVINO판 약 90MB)을 먼저 쓰고, 안 되면 어느 그래픽카드에서나 도는 Vulkan판(약 33MB)으로 바꿉니다. 그래픽카드가 없으면 CPU로 돌아갑니다.</p></div><div class="setting-block"><b>자막 자동 번역</b><div class="choice-row" id="jimakuTranslateChoices"><button type="button" data-value="off">끄기</button><button type="button" data-value="cloud">번역 API</button><button type="button" data-value="local">로컬 AI</button></div><p>한국어 자막이 없으면 그 회차의 Jimaku 일본어 자막을, Jimaku가 없으면 영상 사이트(Re:Anime·Miruro)의 일본어 트랙을, 그것도 없으면 영어 트랙을 알아서 번역해 띄웁니다. 보고 있는 장면부터 번역해, 번역된 줄은 바로 한국어로 바뀌고 아직 번역되지 않은 줄만 원문으로 나옵니다. 사이트의 한국어 트랙이 있으면 그 트랙을 띄우고 번역본은 만들지 않습니다. Kairan·Csora·Anissia 한국어 자막이 있으면 그 자막을 띄우고, 다른 회차 자막일 때를 위해 번역본도 만들어 이 회차에 저장해 둡니다. 한국어 자막이 맞지 않을 때 플레이어 설정 > 자막 > AI 번역을 누르세요. 끄기를 고르면 플레이어의 번역 버튼을 눌렀을 때만 번역합니다. 번역 API로 번역하면 회차마다 API 요청을 씁니다.</p></div><label class="setting-switch"><span><b>번역 API로도 다음 화 미리 번역</b><small>번역 API로 번역하면 보는 동안 다음 화도 미리 번역해 둬서, 다음 화를 열면 처음부터 한국어로 나옵니다. 다음 화를 안 봐도 한 화 분량의 사용량(Gemini는 요청 2번)을 씁니다. 로컬 AI는 이 설정과 상관없이 늘 미리 번역합니다.</small></span><input id="prepareNextCloud" type="checkbox"></label><label class="setting-switch"><span><b>효과음·화자 이름 빼고 번역</b><small>（ため息）·[laughs] 같은 효과음 설명, 웃음소리·신음만 있는 줄은 지우고, 줄 앞의 （소타）·SOTA: 같은 화자 이름을 떼고 번역합니다. 프롬프트를 따르지 않는 번역 전용 모델(TranslateGemma 등)에도 적용돼요.</small></span><input id="dropCaptions" type="checkbox"></label><div class="setting-block prompt-setting"><b>번역 프롬프트</b><p>로컬 AI(Gemma·Aya 등)와 Gemini·OpenAI·Qwen·Claude·Raon 번역에 적용돼요. DeepL과 번역 전용 모델(TranslateGemma, Hy-MT, ja-ko-vn)은 지시를 받지 않아 적용되지 않아요. 바꾸면 이후 번역은 새 프롬프트로 다시 번역해요.</p><label class="prompt-field"><span>추가 지시사항: 앱의 기본 규칙 뒤에 붙고, 겹치면 이쪽을 먼저 따라요.</span><textarea id="promptExtra" rows="3" maxlength="4000" placeholder="예: 직역보다 자연스러운 의역을 우선해 주세요. 한 단어에 번역을 여러 개 쓰지 마세요."></textarea></label><details class="prompt-advanced"><summary>고급: 번역 규칙 전체 교체</summary><label class="prompt-field"><span>쓰면 앱의 기본 번역 규칙 대신 이 규칙으로 번역해요. 작품 정보·등장인물 이름·용어집·앞 대사와 답변 형식은 앱이 계속 넣어 줘요.</span><textarea id="promptRules" rows="8" maxlength="4000" placeholder="비워 두면 앱의 기본 번역 규칙을 씁니다."></textarea></label><div class="button-row"><button id="loadDefaultRules" type="button">기본 규칙 불러오기</button></div></details><div class="button-row"><button id="savePrompt" type="button">저장</button><button id="resetPrompt" type="button">초기화</button></div></div><label class="setting-switch"><span><b>다운로드할 때 자막 트랙 번역</b><small>Re:Anime·Miruro 회차를 다운로드하면 모든 자막 트랙을 함께 저장하고, 그중 일본어 트랙(없으면 영어 트랙) 하나를 한국어로 번역해 둡니다. 사이트에 한국어 트랙이 있거나 Kairan·Csora·Anissia 한국어 자막이 있으면 그 자막을 쓰고 번역하지 않습니다. 자막 자동 번역이 켜져 있고 Jimaku 자막이 있으면 Jimaku 자막을 번역하므로 트랙은 번역하지 않습니다. 오프라인에서도 트랙을 고르고 자동 번역을 누르면 바로 적용됩니다. 번역 API로 번역할 때는 회차마다 API 요청을 쓰니 사용 한도와 요금에 주의하세요.</small></span><input id="geminiDownloads" type="checkbox"></label><div class="setting-block"><b>자막 캐시</b><p id="subtitleCacheState">자막 파일이 차지하는 용량을 확인하는 중...</p><div class="button-row"><button id="cleanSubtitleCache" type="button">안 쓰는 자막 파일 지우기</button><button id="clearSubtitleCache" type="button" class="danger-text">모든 자막 지우기</button></div><p>안 쓰는 자막 파일 지우기는 어느 회차에도 쓰이지 않는 파일만 지웁니다 (30일 넘게 쓰지 않은 파일은 앱이 알아서 지웁니다). 모든 자막 지우기는 회차마다 저장된 자막과 번역본까지 전부 지워서, 다음에 볼 때 자막을 다시 받고 다시 번역합니다. 다운로드한 회차의 자막은 다운로드 폴더에 따로 있어서 지워지지 않습니다.</p></div></section>
+          <section class="settings-group" data-settings-pane="oped" role="tabpanel"><h2>OP/ED 분석 데이터</h2><p>분석한 회차의 결과와 학습된 오디오 Fingerprint를 저장합니다.</p><label class="setting-switch"><span><b>오프라인 OP/ED 자동 분석</b><small>다운로드한 회차에 AniSkip 타임스탬프가 없을 때, 다운로드한 다른 회차의 오디오와 비교해 구간을 찾습니다.</small></span><input id="opedAudioAnalysis" type="checkbox" checked></label><div class="setting-block"><b>저장된 분석 데이터 지우기</b><div class="button-row"><button id="clearOpEdAnalysis">분석 결과 삭제</button><button id="clearOpEdFingerprint">Fingerprint 삭제</button><button id="clearOpEdAll" class="danger-text">모두 삭제</button></div></div></section>
+          <section class="settings-group" data-settings-pane="sync" role="tabpanel"><h2>기기 동기화</h2><p>직접 만든 LilacAnime 서버(Vercel)를 거쳐 <b>내 목록</b>과 <b>시청 기록</b>을 휴대폰 앱과 맞춥니다. 서버는 lilacanimeserver를 Vercel에 배포하고 Upstash Redis와 비밀번호(LILAC_PASSWORD)를 설정해 만듭니다.</p><div class="setting-block"><b>서버 주소</b><div class="tmdb-row"><input id="syncServer" type="url" autocomplete="off" spellcheck="false" placeholder="https://내-서버.vercel.app"></div><b>비밀번호</b><div class="tmdb-row"><input id="syncPassword" type="password" autocomplete="off" spellcheck="false" placeholder="Vercel에 설정한 LILAC_PASSWORD"><button id="syncConnect" type="button">연결</button></div><p id="syncState" role="status">연결된 서버가 없습니다.</p><div class="tmdb-row sync-actions"><button id="syncNow" type="button" hidden>지금 동기화</button><button id="syncDisconnect" type="button" class="text-btn danger-text" hidden>연결 끊기</button></div></div></section>
+          <section class="settings-group update-group" data-settings-pane="about" role="tabpanel"><h2>업데이트 · 정보</h2>
+            <label class="setting-switch"><span><b>자동 업데이트</b><small>켜 두면 새 버전을 알아서 확인해 받아 두고 알림을 띄우며, 앱을 닫을 때 설치합니다. 끄면 아래 <b>업데이트 확인</b>을 누를 때만 확인하고, 받기와 설치도 직접 누를 때만 합니다.</small></span><input id="autoUpdate" type="checkbox" checked></label><div class="setting-block"><b>앱 업데이트</b><p id="updateStatus">GitHub 릴리스에서 새 버전을 확인합니다.</p><div class="button-row"><button id="checkUpdate">업데이트 확인</button><button id="applyUpdate" class="hidden">업데이트 다운로드</button></div></div>
+            <section class="settings-about"><b>Lilac Anime</b><span id="appVersion">Version</span></section>
+          </section>
+        </div>
+      </div>
+    </section>
+    </main>
+  </div>
+
+  <dialog id="clearDownloadsDialog" class="changelog-dialog" aria-labelledby="clearDownloadsTitle"><div class="changelog"><h2 id="clearDownloadsTitle">다운로드 목록 비우기</h2><div class="changelog-body"><p id="clearDownloadsText"></p><p>영상 파일은 저장 폴더에 그대로 남고, 받는 중인 회차도 남아요.</p></div><div class="changelog-actions"><button id="clearDownloadsCancel" type="button" class="changelog-secondary">취소</button><button id="clearDownloadsList" type="button" class="primary">목록 비우기</button></div></div></dialog><dialog id="confirmDialog" class="changelog-dialog confirm-dialog" aria-labelledby="confirmTitle"><div class="changelog"><h2 id="confirmTitle"></h2><div class="changelog-body"><p id="confirmText"></p></div><div class="changelog-actions"><button id="confirmCancel" type="button" class="changelog-secondary">취소</button><button id="confirmOk" type="button" class="primary"></button></div></div></dialog><dialog id="changelogDialog" class="changelog-dialog" aria-labelledby="changelogTitle"><div class="changelog"><p class="changelog-kicker">설치 완료</p><h2 id="changelogTitle"></h2><div id="changelogBody" class="changelog-body"></div><div class="changelog-actions"><button id="changelogLink" type="button" class="changelog-secondary">GitHub에서 보기</button><button id="changelogClose" type="button" class="primary" autofocus>확인</button></div></div></dialog>
+  <dialog id="episodeSheet" class="episode-sheet" aria-labelledby="episodeSheetTitle"><div class="episode-sheet-head"><div><h2 id="episodeSheetTitle">회차</h2><small id="episodeSheetMeta"></small></div><button type="button" class="episode-order">첫회부터</button><button type="button" id="closeEpisodeSheet" class="episode-sheet-close" aria-label="닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div><div id="episodeSheetList" class="episode-picks"></div></dialog>
+  <dialog id="detailDialog"><button class="dialog-close" aria-label="닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button><div id="detailContent" tabindex="-1" autofocus></div></dialog>
+  <div id="updateBanner" class="update-banner hidden" role="status"><span id="updateBannerText"></span><button id="updateBannerAction" class="primary"></button><button id="updateBannerClose" class="text-btn" aria-label="닫기">×</button></div>
+  <div id="toast" class="toast"></div>
+  <script src="vendor/hls.min.js"></script>
+  <script src="anime-metadata.js"></script>
+  <script src="subtitle-source.js"></script>
+  <script src="device-sync.js"></script>
+  <script src="continue-preview.js"></script>
+  <script src="app.js"></script>
+  <script src="weekly-schedule.js"></script>
+  <script src="catalog-browser.js"></script>
+  <script src="catalog-updates.js"></script>
+  <script src="anime4k.js"></script>
+  <script src="watermark-learner.js"></script>
+  <script src="video-cleanup.js"></script>
+  <script src="player.js"></script>
+  <script src="whisper.js"></script>
+  <script src="ott.js"></script>
+  <script type="module" src="ass-renderer.js"></script>
+</body>
+</html>

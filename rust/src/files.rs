@@ -1,0 +1,198 @@
+//! Local files to the page, with Range (android-boot.cjs' serveLocalFile), and the file:// ↔ /__lilac_fs/ addresses.
+
+use axum::body::Body;
+use axum::http::{HeaderMap, Response, StatusCode};
+use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use serde_json::Value;
+use std::io::SeekFrom;
+use std::path::Path;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio_util::io::ReaderStream;
+
+pub fn mime_for(path: &str) -> &'static str {
+    let ext = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" | "cjs" => "application/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "ico" => "image/x-icon",
+        "wasm" => "application/wasm",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "ts" => "video/mp2t",
+        "m3u8" => "application/vnd.apple.mpegurl",
+        "vtt" => "text/vtt; charset=utf-8",
+        "srt" | "ass" | "ssa" | "smi" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+fn plain(status: StatusCode, text: &str) -> Response<Body> {
+    Response::builder()
+        .status(status)
+        .header("Access-Control-Allow-Origin", "*")
+        .body(Body::from(text.to_string()))
+        .unwrap()
+}
+
+/// `bytes=a-b` of a file `total` long: Some(Ok((start, end))), Some(Err(())) when it cannot be served (416), None when
+/// the header is not one this reads (the whole file is sent, as Node did).
+fn parse_range(range: &str, total: u64) -> Option<Result<(u64, u64), ()>> {
+    let spec = range.strip_prefix("bytes=")?;
+    let (a, b) = spec.split_once('-')?;
+    if !a.chars().all(|c| c.is_ascii_digit()) || !b.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let start = if a.is_empty() { 0 } else { a.parse::<u64>().ok()? };
+    let end = if b.is_empty() { total.saturating_sub(1) } else { b.parse::<u64>().ok()?.min(total.saturating_sub(1)) };
+    if start >= total || start > end {
+        return Some(Err(()));
+    }
+    Some(Ok((start, end)))
+}
+
+pub async fn serve_file(headers: &HeaderMap, path: &str) -> Response<Body> {
+    let meta = match tokio::fs::metadata(path).await {
+        Ok(meta) => meta,
+        Err(_) => return plain(StatusCode::NOT_FOUND, "Not found"),
+    };
+    if !meta.is_file() {
+        return plain(StatusCode::NOT_FOUND, "Not a file");
+    }
+    let total = meta.len();
+    let mut file = match tokio::fs::File::open(path).await {
+        Ok(file) => file,
+        Err(error) => return plain(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
+    };
+    let builder = Response::builder()
+        .header("Content-Type", mime_for(path))
+        .header("Accept-Ranges", "bytes")
+        .header("Access-Control-Allow-Origin", "*")
+        .header("Cache-Control", "no-cache");
+    if let Some(range) = headers.get("range").and_then(|v| v.to_str().ok()) {
+        match parse_range(range, total) {
+            Some(Ok((start, end))) => {
+                if let Err(error) = file.seek(SeekFrom::Start(start)).await {
+                    return plain(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string());
+                }
+                let length = end - start + 1;
+                return builder
+                    .status(StatusCode::PARTIAL_CONTENT)
+                    .header("Content-Range", format!("bytes {start}-{end}/{total}"))
+                    .header("Content-Length", length.to_string())
+                    .body(Body::from_stream(ReaderStream::with_capacity(file.take(length), 256 * 1024)))
+                    .unwrap();
+            }
+            Some(Err(())) => {
+                return Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header("Content-Range", format!("bytes */{total}"))
+                    .header("Access-Control-Allow-Origin", "*")
+                    .body(Body::empty())
+                    .unwrap();
+            }
+            None => {}
+        }
+    }
+    builder
+        .status(StatusCode::OK)
+        .header("Content-Length", total.to_string())
+        .body(Body::from_stream(ReaderStream::with_capacity(file, 256 * 1024)))
+        .unwrap()
+}
+
+/// Characters encodeURIComponent leaves as they are.
+const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'!')
+    .remove(b'~')
+    .remove(b'*')
+    .remove(b'\'')
+    .remove(b'(')
+    .remove(b')');
+
+pub fn encode_component(text: &str) -> String {
+    utf8_percent_encode(text, URI_COMPONENT).to_string()
+}
+
+/// http://127.0.0.1:<port>/__lilac_fs/<each path segment encoded> (android-boot.cjs' toLocalFsUrl).
+pub fn local_fs_url(path: &str, port: u16) -> String {
+    let normalized = path.replace('\\', "/");
+    let encoded: Vec<String> = normalized.split('/').map(encode_component).collect();
+    format!("http://127.0.0.1:{port}/__lilac_fs/{}", encoded.join("/").trim_start_matches('/'))
+}
+
+/// The path of a /__lilac_fs/ address's rest.
+pub fn local_fs_path(rest: &str) -> String {
+    let path: Vec<String> = rest.split('/').map(|seg| percent_decode_str(seg).decode_utf8_lossy().into_owned()).collect();
+    let path = path.join("/");
+    if cfg!(windows) || path.starts_with('/') {
+        path
+    } else {
+        format!("/{path}")
+    }
+}
+
+/// file:///a/b%20c → /a/b c (None when it is not a file address).
+pub fn file_url_path(value: &str) -> Option<String> {
+    let url = url::Url::parse(value).ok()?;
+    if url.scheme() != "file" {
+        return None;
+    }
+    url.to_file_path().ok().map(|p| p.to_string_lossy().into_owned())
+}
+
+pub fn file_url(path: &str) -> String {
+    url::Url::from_file_path(path).map(|u| u.to_string()).unwrap_or_else(|_| format!("file://{path}"))
+}
+
+/// Every file:// string in an IPC answer, made a /__lilac_fs/ address the page can read (android-boot.cjs'
+/// rewriteFileUrls).
+pub fn rewrite_file_urls(value: &mut Value, port: u16) {
+    match value {
+        Value::String(text) if text.starts_with("file://") => {
+            if let Some(path) = file_url_path(text) {
+                *text = local_fs_url(&path, port);
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| rewrite_file_urls(item, port)),
+        Value::Object(map) => map.values_mut().for_each(|item| rewrite_file_urls(item, port)),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges() {
+        assert_eq!(parse_range("bytes=0-", 10), Some(Ok((0, 9))));
+        assert_eq!(parse_range("bytes=2-4", 10), Some(Ok((2, 4))));
+        assert_eq!(parse_range("bytes=5-100", 10), Some(Ok((5, 9))));
+        assert_eq!(parse_range("bytes=10-", 10), Some(Err(())));
+        assert_eq!(parse_range("bytes=-5", 10), Some(Ok((0, 5))));
+        assert_eq!(parse_range("items=1-2", 10), None);
+    }
+
+    #[test]
+    fn fs_urls() {
+        assert_eq!(local_fs_url("/data/a b/자막.vtt", 38917), "http://127.0.0.1:38917/__lilac_fs/data/a%20b/%EC%9E%90%EB%A7%89.vtt");
+        let rest = "data/a%20b/%EC%9E%90%EB%A7%89.vtt";
+        let path = local_fs_path(rest);
+        assert!(path.ends_with("data/a b/자막.vtt"));
+    }
+}

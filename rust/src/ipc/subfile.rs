@@ -1,0 +1,455 @@
+//! Subtitle files the sites give (main.cjs' saveRemoteSubtitle, saveProviderSubtitle and subtitleResult): kept under
+//! subtitles/provider, read in their own encoding (UTF-16, CP949) and given a WebVTT copy (SMI, SRT, ASS) for the
+//! player's <track>; an ASS file is kept as well for libass. Also FlixCloud's track list and the Korean-track test.
+
+use crate::files::file_url;
+use crate::ipc::js_number_format;
+use crate::ipc::sites::now_ms;
+use crate::server::App;
+use regex::Regex;
+use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::time::Duration;
+
+pub const LINKKF_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+pub const ANDROID_WEBVIEW_UA: &str = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+
+/// decodeSubtitle: (text, whether the bytes were UTF-8 already).
+pub fn decode(data: &[u8]) -> (String, bool) {
+    if data.len() >= 2 && data[0] == 0xff && data[1] == 0xfe {
+        return (encoding_rs::UTF_16LE.decode_without_bom_handling(&data[2..]).0.into_owned(), false);
+    }
+    if data.len() >= 2 && data[0] == 0xfe && data[1] == 0xff {
+        return (encoding_rs::UTF_16BE.decode_without_bom_handling(&data[2..]).0.into_owned(), false);
+    }
+    match std::str::from_utf8(data) {
+        Ok(text) => {
+            // TextDecoder takes one BOM off, the replace a second.
+            let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+            (text.strip_prefix('\u{feff}').unwrap_or(text).to_string(), true)
+        }
+        Err(_) => (encoding_rs::EUC_KR.decode_without_bom_handling(data).0.into_owned(), false),
+    }
+}
+
+pub fn read_text(file: &Path) -> String {
+    decode(&std::fs::read(file).unwrap_or_default()).0
+}
+
+/// vttCueText: plain text as a VTT cue (empty lines out, & < > escaped, "-->" made an arrow).
+pub fn cue_text(text: &str) -> String {
+    static BREAK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\r?\n|\r").unwrap());
+    let joined = BREAK.split(text).map(|line| crate::ipc::meta::titles::js_trim(line)).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
+    joined.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace("--&gt;", "→")
+}
+
+fn clock(ms: u64) -> String {
+    format!("{:02}:{:02}:{:02}.{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
+}
+
+fn with_ext(file: &Path, pattern: &Regex) -> PathBuf {
+    PathBuf::from(pattern.replace(&file.to_string_lossy(), ".vtt").into_owned())
+}
+
+/// smiToVtt: each <SYNC Start=ms> lasts until the next (5 s for the last); SAMI's own line breaks are spaces.
+pub fn smi_to_vtt(file: &Path) -> PathBuf {
+    static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)<sync[\s\u{feff}]+start[\s\u{feff}]*=[\s\u{feff}]*["']?(\d+)["']?[^>]*>"#).unwrap());
+    static NEXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<sync[\s\u{feff}]+start[\s\u{feff}]*=").unwrap());
+    static LINES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\u{feff}]*[\r\n]+[\s\u{feff}]*").unwrap());
+    static BR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<br[\s\u{feff}]*/?>").unwrap());
+    static P: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)</p[\s\u{feff}]*>").unwrap());
+    static TAGS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").unwrap());
+    static HEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)&#x([0-9a-f]+);").unwrap());
+    static DEC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"&#(\d+);").unwrap());
+    static EXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.(smi|sami)$").unwrap());
+    let source = read_text(file);
+    let mut syncs: Vec<(u64, String)> = Vec::new();
+    let mut at = 0;
+    while let Some(m) = TAG.captures_at(&source, at) {
+        let whole = m.get(0).unwrap();
+        let end = NEXT.find_at(&source, whole.end()).map_or(source.len(), |n| n.start());
+        syncs.push((m[1].parse().unwrap_or(u64::MAX), source[whole.end()..end].to_string()));
+        at = if end > whole.start() { end } else { whole.end() };
+        if at >= source.len() {
+            break;
+        }
+    }
+    let character = |code: u64| u32::try_from(code).ok().and_then(char::from_u32).map(String::from).unwrap_or_default();
+    let ci = |text: &str, from: &str, to: &str| Regex::new(&format!("(?i){}", regex::escape(from))).unwrap().replace_all(text, to).into_owned();
+    let clean = |raw: &str| {
+        let t = LINES.replace_all(raw, " ");
+        let t = BR.replace_all(&t, "\n");
+        let t = P.replace_all(&t, "\n");
+        let t = TAGS.replace_all(&t, "");
+        let t = ci(&t, "&nbsp;", " ");
+        let t = ci(&t, "&lt;", "<");
+        let t = ci(&t, "&gt;", ">");
+        let t = ci(&t, "&quot;", "\"");
+        let t = ci(&t, "&apos;", "'");
+        let t = HEX.replace_all(&t, |c: &regex::Captures| character(u64::from_str_radix(&c[1], 16).unwrap_or(u64::MAX)));
+        let t = DEC.replace_all(&t, |c: &regex::Captures| character(c[1].parse().unwrap_or(u64::MAX)));
+        cue_text(&ci(&t, "&amp;", "&"))
+    };
+    let cues: Vec<String> = syncs
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (start, raw))| {
+            let end = syncs.get(index + 1).map_or(start.saturating_add(5000), |next| next.0);
+            let text = clean(raw);
+            (end > *start && !text.is_empty()).then(|| format!("{}\n{} --> {}\n{text}", index + 1, clock(*start), clock(end)))
+        })
+        .collect();
+    let out = with_ext(file, &EXT);
+    let _ = std::fs::write(&out, format!("WEBVTT\n\n{}\n", cues.join("\n\n")));
+    out
+}
+
+/// srtToVtt: commas of the times made dots, <br>s line breaks, a "<" that opens no tag and a "-->" in the text escaped.
+pub fn srt_to_vtt(file: &Path) -> PathBuf {
+    static COMMA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d{2}:\d{2}:\d{2}),(\d{3})").unwrap());
+    static BR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:\r?\n)?(?:[ \t]*<br[\s\u{feff}]*/?>[ \t]*)+(?:\r?\n)?").unwrap());
+    static TIMING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\s\u{feff}]*[\d:.,]+[\s\u{feff}]*-->[\s\u{feff}]*[\d:.,]+").unwrap());
+    static OPENS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^</?[a-z][^<>]*>").unwrap());
+    static EXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.srt$").unwrap());
+    let text = read_text(file);
+    let text = COMMA.replace_all(&text, "$1.$2");
+    let text = BR.replace_all(&text, "\n");
+    let lines: Vec<String> = text
+        .split('\n')
+        .map(|line| {
+            if TIMING.is_match(line) {
+                return line.to_string();
+            }
+            let mut out = String::new();
+            for (i, c) in line.char_indices() {
+                if c == '<' && !OPENS.is_match(&line[i..]) {
+                    out.push_str("&lt;");
+                } else {
+                    out.push(c);
+                }
+            }
+            out.replace("-->", "→")
+        })
+        .collect();
+    let out = with_ext(file, &EXT);
+    let _ = std::fs::write(&out, format!("WEBVTT\n\n{}", lines.join("\n")));
+    out
+}
+
+/// assText: an ASS file of the app's own (under userData) is kept as UTF-8.
+fn ass_text(app: &App, file: &Path) -> String {
+    let (text, utf8) = decode(&std::fs::read(file).unwrap_or_default());
+    if !utf8 && file.starts_with(&app.config.user_data) {
+        let _ = std::fs::write(file, &text);
+    }
+    text
+}
+
+/// assToVtt: the Dialogue lines of [Events] as cues, without override tags and drawings.
+pub fn ass_to_vtt(app: &App, file: &Path) -> PathBuf {
+    static STAMP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+):(\d{2}):(\d{2})[.](\d{1,3})").unwrap());
+    static LINES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\r?\n").unwrap());
+    static DRAWING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{[^}]*\\p[1-9][^}]*\}[^{]*").unwrap());
+    static OVERRIDE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{[^}]*\}").unwrap());
+    static NEWLINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\[Nn]").unwrap());
+    static EVENTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^\[Events]").unwrap());
+    static FORMAT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^Format:").unwrap());
+    static DIALOGUE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^Dialogue:").unwrap());
+    static EXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.(ass|ssa)$").unwrap());
+    let text = ass_text(app, file);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text).to_string();
+    let stamp = |value: &str| {
+        STAMP.captures(crate::ipc::meta::titles::js_trim(value)).map(|c| {
+            let mut fraction = c[4].to_string();
+            while fraction.len() < 3 {
+                fraction.push('0');
+            }
+            format!("{:0>2}:{}:{}.{}", &c[1], &c[2], &c[3], &fraction[..3])
+        })
+    };
+    let (mut in_events, mut fields): (bool, Vec<String>) = (false, Vec::new());
+    let mut cues = Vec::new();
+    for line in LINES.split(&text) {
+        if EVENTS.is_match(line) {
+            in_events = true;
+            continue;
+        }
+        if line.starts_with('[') {
+            in_events = false;
+            continue;
+        }
+        if !in_events {
+            continue;
+        }
+        let after_colon = |line: &str| line.find(':').map_or(line.to_string(), |i| line[i + 1..].to_string());
+        if FORMAT.is_match(line) {
+            fields = after_colon(line).split(',').map(|x| crate::ipc::meta::titles::js_trim(x).to_lowercase()).collect();
+            continue;
+        }
+        if !DIALOGUE.is_match(line) || fields.is_empty() {
+            continue;
+        }
+        let raw = after_colon(line);
+        let parts: Vec<&str> = raw.split(',').collect();
+        let mut values: Vec<String> = parts.iter().take(fields.len() - 1).map(|s| s.to_string()).collect();
+        values.push(parts.get(fields.len() - 1..).map(|rest| rest.join(",")).unwrap_or_default());
+        let get = |name: &str| fields.iter().rposition(|f| f == name).and_then(|i| values.get(i)).cloned().unwrap_or_default();
+        let (Some(start), Some(end)) = (stamp(&get("start")), stamp(&get("end"))) else { continue };
+        let body = get("text");
+        let body = DRAWING.replace_all(&body, "");
+        let body = OVERRIDE.replace_all(&body, "");
+        let body = NEWLINE.replace_all(&body, "\n");
+        let body = cue_text(&body.replace("\\h", " "));
+        if !body.is_empty() {
+            cues.push(format!("{start} --> {end}\n{body}"));
+        }
+    }
+    let out = with_ext(file, &EXT);
+    let _ = std::fs::write(&out, format!("WEBVTT\n\n{}\n", cues.join("\n\n")));
+    out
+}
+
+/// subtitleResult: {path, url, assPath, assUrl, fonts} of a subtitle file (its VTT copy made when it is not one).
+pub fn result(app: &App, file: &Path) -> Map<String, Value> {
+    static SRT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.srt$").unwrap());
+    static SMI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.(smi|sami)$").unwrap());
+    static ASS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.(ass|ssa)$").unwrap());
+    static FONT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.(ttf|otf|ttc|woff2?)$").unwrap());
+    let name = file.to_string_lossy();
+    let is_ass = ASS.is_match(&name);
+    let vtt = if SRT.is_match(&name) {
+        srt_to_vtt(file)
+    } else if SMI.is_match(&name) {
+        smi_to_vtt(file)
+    } else if is_ass {
+        ass_to_vtt(app, file)
+    } else {
+        file.to_path_buf()
+    };
+    let fonts: Vec<Value> = if is_ass {
+        let dir = file.parent().unwrap_or(Path::new("."));
+        std::fs::read_dir(dir)
+            .map(|entries| entries.flatten().filter(|e| FONT.is_match(&e.file_name().to_string_lossy())).map(|e| json!(file_url(&e.path().to_string_lossy()))).collect())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let vtt_text = vtt.to_string_lossy().into_owned();
+    let mut out = Map::new();
+    out.insert("path".into(), json!(vtt_text));
+    out.insert("url".into(), json!(file_url(&vtt_text)));
+    out.insert("assPath".into(), if is_ass { json!(name) } else { Value::Null });
+    out.insert("assUrl".into(), if is_ass { json!(file_url(&name)) } else { Value::Null });
+    out.insert("fonts".into(), Value::Array(fonts));
+    out
+}
+
+fn provider_dir(app: &App) -> PathBuf {
+    let dir = app.config.user_data.join("subtitles").join("provider");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+pub fn random_u64() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    hasher.finish()
+}
+
+/// Math.random().toString(36).slice(2, 8)
+pub fn random_tag() -> String {
+    let mut n = random_u64();
+    (0..6)
+        .map(|_| {
+            let d = (n % 36) as u32;
+            n /= 36;
+            std::char::from_digit(d, 36).unwrap()
+        })
+        .collect()
+}
+
+fn stamp_name(prefix: &str, ext: &str) -> String {
+    format!("{prefix}_{}_{}{ext}", js_number_format(now_ms()), random_tag())
+}
+
+/// saveProviderSubtitle: a site's subtitle file kept as its bytes are.
+pub fn save_provider(app: &App, prefix: &str, data: &[u8], ext: &str) -> Map<String, Value> {
+    let file = provider_dir(app).join(stamp_name(prefix, ext));
+    let _ = std::fs::write(&file, data);
+    result(app, &file)
+}
+
+/// The options a subtitle file is asked with (remoteTrackOptions): Miruro's own headers when known.
+pub struct TrackOptions {
+    pub referer: String,
+    pub user_agent: String,
+    pub headers: Map<String, Value>,
+}
+
+/// saveRemoteSubtitle: a subtitle file downloaded, decoded and written as UTF-8 (its path).
+pub async fn save_remote(app: &App, url: &str, options: &TrackOptions) -> Result<PathBuf, String> {
+    static NUMBER_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^[\s\u{feff}]*\d+[\s\u{feff}]*$").unwrap());
+    static SCRIPT_INFO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\[script info\]").unwrap());
+    let parsed = url::Url::parse(url).map_err(|_| "Invalid URL".to_string())?;
+    let referer = if options.referer.is_empty() { format!("{}/", parsed.origin().ascii_serialization()) } else { options.referer.clone() };
+    let mut headers: Vec<(String, String)> = Vec::new();
+    let mut set = |key: &str, value: String| {
+        headers.retain(|(k, _)| !k.eq_ignore_ascii_case(key));
+        headers.push((key.to_string(), value));
+    };
+    for (key, value) in &options.headers {
+        if let Some(text) = value.as_str() {
+            set(key, text.to_string());
+        }
+    }
+    set("User-Agent", options.user_agent.clone());
+    set("Referer", referer);
+    let target = crate::ipc::sites::test_target(url);
+    let mut request = app.web.get(&target).timeout(Duration::from_secs(20));
+    for (key, value) in &headers {
+        request = request.header(key.as_str(), value.as_str());
+    }
+    let response = request.send().await.map_err(|e| if e.is_timeout() { "The operation was aborted due to timeout".to_string() } else { "fetch failed".to_string() })?;
+    if !response.status().is_success() {
+        return Err(format!("자막 다운로드 HTTP {}", response.status().as_u16()));
+    }
+    let data = response.bytes().await.map_err(|_| "fetch failed".to_string())?;
+    if data.is_empty() || data.len() >= 200 * 1024 * 1024 {
+        return Err("자막 파일 크기가 올바르지 않습니다.".into());
+    }
+    let (text, _) = decode(&data);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text).to_string();
+    let head: String = text.trim_start().chars().take(200).collect::<String>().to_lowercase();
+    if head.starts_with("<!doctype html") || head.starts_with("<html") || head.starts_with("<head") {
+        return Err("자막 대신 HTML 응답을 받았습니다.".into());
+    }
+    let ext = if text.trim_start().to_lowercase().starts_with("webvtt") {
+        ".vtt"
+    } else if SCRIPT_INFO.is_match(&text) {
+        ".ass"
+    } else if NUMBER_LINE.is_match(&text) && text.contains(" --> ") {
+        ".srt"
+    } else {
+        ".vtt"
+    };
+    let file = provider_dir(app).join(stamp_name("subtitle", ext));
+    std::fs::write(&file, text).map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
+/// decodeJsString: a JS string literal's inside, read.
+fn decode_js_string(value: &str) -> String {
+    if value.is_empty() {
+        return String::new();
+    }
+    match serde_json::from_str::<String>(&format!("\"{value}\"")) {
+        Ok(text) => crate::ipc::meta::titles::js_trim(&text).to_string(),
+        Err(_) => crate::ipc::meta::titles::js_trim(&value.replace("\\\"", "\"").replace("\\\\", "\\").replace("\\/", "/")).to_string(),
+    }
+}
+
+/// parseFlixSubtitleTracks: every track of the player's `subtitles:[…]` list.
+pub fn flix_tracks(html: &str) -> Vec<Value> {
+    static START: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"subtitles:\[").unwrap());
+    static ITEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\{([^{}]*?url:"[^"]+"[^{}]*?)\}"#).unwrap());
+    static FIELD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?:^|,)[\s\u{feff}]*(url|language|label|format):"((?:\\.|[^"])*)""#).unwrap());
+    static SRT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.srt(?:$|\?)").unwrap());
+    static ASS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.ass(?:$|\?)").unwrap());
+    static HTTP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^https?:").unwrap());
+    let Some(start) = START.find(html).map(|m| m.start()) else { return Vec::new() };
+    let open = html[start..].find('[').map(|i| start + i).unwrap_or(start);
+    let bytes = html.as_bytes();
+    let (mut end, mut depth, mut quote): (Option<usize>, i32, u8) = (None, 0, 0);
+    let mut i = open;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if quote != 0 {
+            if c == b'\\' {
+                i += 1;
+            } else if c == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            b'"' | b'\'' => quote = c,
+            b'[' => depth += 1,
+            b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let Some(end) = end.filter(|e| *e > 0) else { return Vec::new() };
+    let block = &html[open + 1..end];
+    let mut tracks: Vec<Value> = Vec::new();
+    for item in ITEM.captures_iter(block) {
+        let mut fields: Map<String, Value> = Map::new();
+        // (?:^|,) as JS reads it: matches go on from where the last ended.
+        for f in FIELD.captures_iter(&item[1]) {
+            fields.insert(f[1].to_string(), json!(decode_js_string(&f[2])));
+        }
+        let text = |k: &str| fields.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        let url = text("url").replace("\\u0026", "&");
+        if !HTTP.is_match(&url) {
+            continue;
+        }
+        let language = Some(text("language")).filter(|l| !l.is_empty()).unwrap_or_else(|| "und".into());
+        let label = Some(text("label")).filter(|l| !l.is_empty()).unwrap_or_else(|| language.clone());
+        let format = Some(text("format")).filter(|f| !f.is_empty()).unwrap_or_else(|| if SRT.is_match(&url) { "srt".into() } else if ASS.is_match(&url) { "ass".into() } else { "vtt".into() }).to_lowercase();
+        if !tracks.iter().any(|t| t["url"] == json!(url)) {
+            tracks.push(json!({ "url": url, "language": language, "label": label, "format": format }));
+        }
+    }
+    tracks
+}
+
+/// isKoreanTrack
+pub fn is_korean(track: &Value) -> bool {
+    static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)kor|korean|한국").unwrap());
+    static CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^ko(?:[-_]|$)").unwrap());
+    static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)_kor_").unwrap());
+    let s = |k: &str| track.get(k).map(|v| crate::ipc::js_string(Some(v))).unwrap_or_else(|| "undefined".into());
+    let language = track.get("language").filter(|v| crate::ipc::truthy(v)).map(|v| crate::ipc::js_string(Some(v))).unwrap_or_default();
+    NAME.is_match(&format!("{} {}", s("language"), s("label"))) || CODE.is_match(&language) || URL.is_match(&s("url"))
+}
+
+/// isEnglishTrack
+pub fn is_english(track: &Value) -> bool {
+    static EN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^en").unwrap());
+    static FORCED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)forced|sign").unwrap());
+    let field = |k: &str| track.get(k).filter(|v| crate::ipc::truthy(v)).map(|v| crate::ipc::js_string(Some(v))).unwrap_or_default();
+    EN.is_match(&field("language")) && !FORCED.is_match(&field("label"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decoding() {
+        assert_eq!(decode(&[0xff, 0xfe, b'a', 0]).0, "a");
+        assert_eq!(decode("\u{feff}가".as_bytes()), ("가".to_string(), true));
+        assert_eq!(decode(&[0xb0, 0xa1]).0, "가");
+        assert_eq!(cue_text(" a \n\n<b> --> c "), "a\n&lt;b&gt; → c");
+    }
+
+    #[test]
+    fn flix() {
+        let html = r#"x subtitles:[{url:"https://a/ko.vtt",language:"ko",label:"Korean [x]"},{url:"https://a/en.srt",label:"English"}],y"#;
+        let tracks = flix_tracks(html);
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0]["label"], "Korean [x]");
+        assert_eq!(tracks[1]["format"], "srt");
+        assert_eq!(tracks[1]["language"], "und");
+        assert!(is_korean(&tracks[0]));
+    }
+}

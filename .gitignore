@@ -1,0 +1,26 @@
+# Build outputs & caches (root-anchored so bundled assets like nodejs-project/build/ stay tracked)
+/.cache/
+/.gradle/
+/.kotlin/
+/build/
+/app/build/
+/app/.cxx/
+/captures/
+
+# Local machine config
+/local.properties
+/.idea/
+/*.iml
+/app/*.iml
+.DS_Store
+Thumbs.db
+
+# Release artifacts & signing
+/*.apk
+/*.aab
+*.jks
+*.keystore
+*.p12
+
+# Rust build output
+/rust/target/

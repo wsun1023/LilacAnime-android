@@ -1,0 +1,261 @@
+/* Android PlayerScreen port: episode buttons, screen lock and the in-player settings menu. */
+.player-top { grid-template-columns: 48px 1fr auto 48px; }
+.player-top:has(#episodeListButton:not(.hidden)) { grid-template-columns: 48px 1fr auto 48px 48px; }
+/* In a window the Windows caption buttons cover the top-right corner. */
+.immersive-player.windowed .player-top { padding-right: 158px; }
+.player-heading { min-width: 0; }
+.player-heading h1, .player-heading p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.player-center { gap: 18px; }
+.player-episode {
+  display: grid; place-items: center; width: 50px; height: 50px;
+  border: 1px solid #ffffff1f; border-radius: 50%;
+  background: #00000075; color: #fff; cursor: pointer;
+}
+.player-episode svg { width: 23px; height: 23px; fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
+.player-episode:hover:not(:disabled) { background: #ffffff1c; }
+.player-episode:disabled { background: #00000042; border-color: #ffffff0f; color: #ffffff47; cursor: default; }
+
+.player-bottom { right: 96px; }
+.player-lock, .player-unlock {
+  position: absolute; z-index: 3; display: grid; place-items: center;
+  border: 1px solid #ffffff24; border-radius: 50%;
+  background: #0000009e; color: #fff; cursor: pointer;
+}
+.player-lock { right: 18px; bottom: 16px; width: 50px; height: 50px; opacity: 0; pointer-events: none; transition: opacity .2s ease; }
+.controls-visible .player-lock { opacity: 1; pointer-events: auto; }
+.player-lock svg, .player-unlock svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 2; }
+.player-unlock { width: 72px; height: 72px; }
+.player-unlock svg { width: 28px; height: 28px; }
+.player-unlock.hidden { display: none; }
+.player-lock:hover, .player-unlock:hover { background: #262626; }
+
+/* Locked: only the unlock affordance (and the OP/ED pill) remain. */
+.immersive-player.locked :is(.player-shade, .player-top, .player-center, .player-bottom, .player-lock) { opacity: 0 !important; pointer-events: none !important; }
+.immersive-player.locked { cursor: default; }
+/* The cursor shows while the mouse moves (see player.js), without the controls. */
+.immersive-player.cursor-visible { cursor: default; }
+
+.player-settings {
+  position: absolute; z-index: 5; top: 72px; right: 16px;
+  display: flex; flex-direction: column;
+  width: min(380px, calc(100vw - 32px)); max-height: calc(100% - 96px);
+  border: 1px solid #ffffff1a; border-radius: 22px;
+  background: #111116f7; box-shadow: 0 24px 70px #000b;
+  opacity: 0; pointer-events: none; transform: translateY(-6px);
+  transition: opacity .18s ease, transform .18s ease;
+}
+.player-settings.open { opacity: 1; pointer-events: auto; transform: none; }
+.immersive-player.windowed .player-settings { right: 150px; }
+.ps-head { display: flex; align-items: center; gap: 10px; padding: 12px 10px 12px 16px; border-bottom: 1px solid #ffffff1a; }
+.ps-head > div { flex: 1; display: grid; }
+.ps-head b { font-size: 15px; }
+.ps-head small { color: #ffffff80; font-size: 11px; }
+.ps-badge { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; background: #ffffff1a; }
+.ps-badge svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 2; }
+.ps-body { overflow-y: auto; padding: 6px 0 12px; }
+.ps-section { margin: 4px 0; padding: 10px 18px; border-top: 1px solid #ffffff12; border-bottom: 1px solid #ffffff12; }
+.ps-section.hidden { display: none; }
+.ps-body > .ps-switch, .ps-body > .ps-row, .ps-body > .ps-note { margin-inline: 18px; }
+.ps-switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 0; cursor: pointer; }
+.ps-switch > span { display: grid; gap: 2px; min-width: 0; }
+.ps-switch b { font-size: 13px; font-weight: 600; }
+.ps-switch small, .ps-row small { color: #ffffff8c; font-size: 11px; }
+.ps-small b { font-size: 12px; }
+.ps-small small { font-size: 10px; }
+.ps-switch input {
+  appearance: none; flex: 0 0 auto; position: relative; width: 44px; height: 26px; margin: 0;
+  border-radius: 13px; background: #ffffff2e; cursor: pointer; transition: background .15s ease;
+}
+.ps-switch input::after {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px;
+  border-radius: 50%; background: #fff; transition: transform .15s ease;
+}
+.ps-switch input:checked { background: #c8a2c8; }
+.ps-switch input:checked::after { transform: translateX(18px); }
+.ps-state { margin: 2px 0 6px; color: #ffffffa8; font-size: 12px; }
+.ps-label { margin: 10px 0 4px; color: #ffffffb8; font-size: 11px; }
+.ps-sync-input { display: flex; align-items: center; gap: 8px; margin: 8px 0; color: #ffffffb8; font-size: 12px; }
+.ps-sync-input input { width: 140px; padding: 8px; border: 1px solid #ffffff30; border-radius: 8px; background: #ffffff12; color: #fff; font: inherit; }
+.ps-sync-input input:focus-visible { outline: 2px solid #c8a2c8; outline-offset: 2px; }
+.ps-group { margin: 16px 0 2px; font-size: 12px; font-weight: 600; }
+.ps-note { display: block; color: #ffffff80; font-size: 10px; }
+.ps-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.ps-chips button {
+  border: 0; border-radius: 8px; padding: 6px 8px;
+  background: #ffffff1a; color: #fff; font-size: 11px; cursor: pointer;
+}
+.ps-chips button:hover { background: #ffffff2e; }
+.ps-chips button.selected { background: #fff; color: #000; }
+.ps-body input[type=range] { width: 100%; accent-color: #c8a2c8; }
+.ps-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 0; }
+.ps-row > span { display: grid; gap: 2px; }
+.ps-row b { font-size: 13px; font-weight: 500; }
+.ps-row > button { border: 0; border-radius: 8px; padding: 6px 10px; background: transparent; color: #fff; font-size: 12px; cursor: pointer; }
+.ps-row > button:hover { background: #ffffff1a; }
+.ps-speed { flex-wrap: wrap; }
+.ps-section .sheet-button { margin-top: 10px; }
+
+.player-episode:focus-visible, .player-lock:focus-visible, .player-unlock:focus-visible,
+.ps-chips button:focus-visible, .ps-row > button:focus-visible, .ps-switch input:focus-visible {
+  outline: 3px solid #c8a2c8; outline-offset: 2px;
+}
+
+@media (max-width: 700px) {
+  .player-center { gap: 10px; }
+  .player-episode { width: 42px; height: 42px; }
+  .player-bottom { right: 80px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .player-settings, .player-lock, .ps-switch input, .ps-switch input::after { transition: none; }
+}
+
+/* Korean subtitle offer (the stream's own subtitle is another language). */
+.subtitle-offer {
+  position: absolute; z-index: 4; top: 84px; left: 50%; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 8px; max-width: calc(100% - 32px);
+  border: 1px solid #ffffff2e; border-radius: 15px; padding: 8px 8px 8px 16px;
+  background: #000000d9; color: #fff; font-size: 13px;
+}
+.subtitle-offer.hidden { display: none; }
+.subtitle-offer button { border: 0; border-radius: 10px; padding: 7px 12px; background: #ffffff1f; color: #fff; font: inherit; cursor: pointer; }
+.subtitle-offer #subtitleOfferApply { background: #c8a2c8; color: #1c1b1f; font-weight: 700; }
+.subtitle-offer button:hover { filter: brightness(1.1); }
+
+/* Video + ASS canvas wrapper. */
+.video-stage { position: absolute; inset: 0; }
+/* Keep native text tracks above the filtered picture. */
+.video-stage.anime4k-active #video { position: relative; }
+.video-stage.anime4k-active #video::-webkit-media-text-track-container { z-index: 1; }
+.anime4k-canvas { position: absolute; pointer-events: none; z-index: 0; }
+.video-stage.anime4k-active canvas.JASSUB { z-index: 1; }
+/* Inset the text without shrinking the VTT cue box (percentage cue lines otherwise drift left in Chromium). */
+#video::-webkit-media-text-track-display { padding-inline: 5%; box-sizing: border-box; }
+.player-speed-boost { position: absolute; top: 90px; left: 50%; transform: translateX(-50%); z-index: 3; padding: 8px 18px; border-radius: 20px; background: #000b; color: #fff; font-weight: 700; pointer-events: none; }
+.player-speed-boost.hidden { display: none; }
+/* ← / → seek hint: at the side the seek went (0-9: the middle), gone by itself in under a second. */
+.player-seek-hint { position: absolute; top: 50%; z-index: 3; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 10px 18px; border-radius: 16px; background: #000a; color: #fff; pointer-events: none; opacity: 0; transform: translateY(-50%); transition: opacity .25s; }
+.player-seek-hint.back { left: 12%; }
+.player-seek-hint.forward { right: 12%; }
+.player-seek-hint.jump { left: 50%; transform: translate(-50%, -50%); }
+.player-seek-hint.show { opacity: 1; transition: opacity .08s; }
+.player-seek-hint b { font-size: 18px; }
+.player-seek-hint span { font-size: 12px; color: #fffc; font-variant-numeric: tabular-nums; }
+
+/* Picture-in-picture source: composed frames with subtitles; it only has to exist in the page. */
+.pip-source { position: fixed; left: 0; top: 0; width: 2px; height: 2px; opacity: 0; pointer-events: none; }
+#miniPlayer.active { color: var(--lilac, #c8a2c8); }
+
+/* 재생 / 자막 / 자막 모양 tabs */
+.ps-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin: 10px 14px 2px; padding: 4px; border-radius: 12px; background: #ffffff12; }
+.ps-tabs button { height: 32px; border: 0; border-radius: 9px; background: transparent; color: #ffffffb3; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.ps-tabs button:hover { color: #fff; }
+.ps-tabs button.selected { background: #fff; color: #000; }
+.ps-pane { padding: 4px 18px 0; }
+.ps-pane.hidden { display: none; }
+.ps-pane > .ps-group:first-child { margin-top: 6px; }
+.ps-pane .ps-section { margin: 0 0 6px; padding: 6px 0 10px; border: 0; border-bottom: 1px solid #ffffff12; }
+.ps-body .sheet-button { min-height: 38px; margin-top: 0; padding: 8px 12px; border-radius: 10px; font: inherit; font-size: 13px; text-align: center; }
+.ps-body .sheet-tracks > .sheet-button, .ps-body .sheet-tracks > .sheet-button-row { margin-top: 10px; }
+.ps-pane > .sheet-button-row { margin-top: 8px; }
+.ps-pane > .sheet-button-row + .ps-note { margin-top: 6px; }
+.ps-body .track-list { max-height: 260px; }
+.ps-body .track-option { font: inherit; font-size: 13px; }
+.ps-body .track-option > span { display: grid; gap: 1px; min-width: 0; }
+.ps-body .track-option b { font-weight: 600; }
+.ps-body .track-option em { overflow: hidden; color: #ffffff80; font-size: 11px; font-style: normal; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 영상 서버: kinds, then the servers of the open kind */
+.ps-server-list { display: grid; gap: 8px; margin-top: 8px; }
+.ps-server-kinds button.open { background: #c8a2c833; color: #fff; box-shadow: inset 0 0 0 1px #c8a2c8; }
+.ps-server-group { padding: 8px; border-radius: 10px; background: #ffffff0a; }
+.ps-server-group button.playing::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: #c8a2c8; vertical-align: middle; }
+.ps-server-list .ps-note { margin-top: -2px; }
+
+/* Plain-language help: what each source is, what a box holds, when to use a control. */
+.ps-pane > .ps-note { margin: 2px 0 6px; line-height: 1.45; }
+.ps-pane > .ps-note.ps-after-chips { margin-top: 6px; }
+.ps-section .ps-note { line-height: 1.45; }
+.ps-section .ps-note.ps-playing { margin-top: 4px; color: #ffffffa8; }
+.ps-box-note { margin: 4px 0 8px; line-height: 1.45; }
+.ps-body .sheet-tracks > .sheet-button-row + .track-list { margin-top: 10px; }
+.ps-sources { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 6px; }
+.ps-sources button { display: grid; gap: 2px; padding: 7px 10px; text-align: left; }
+.ps-sources button b { font-size: 12px; font-weight: 600; }
+.ps-sources button small { color: #ffffff8c; font-size: 10px; }
+.ps-sources button.selected small { color: #0000008c; }
+.ps-sources button.hidden { display: none; }
+
+/* Keyboard shortcuts listed under the 재생 tab. */
+.ps-shortcuts { margin: 14px 0 4px; color: #ffffff8c; font-size: 11px; line-height: 1.7; }
+.ps-shortcuts b { color: #ffffffcc; font-weight: 600; margin-right: 6px; }
+
+/* 스크린샷 taken from the window: only the picture, no controls, subtitles or ASS canvas, for that moment. */
+.immersive-player.capturing, .immersive-player.capturing * { visibility: hidden !important; }
+.immersive-player.capturing #videoStage, .immersive-player.capturing #video { visibility: visible !important; }
+/* 워터마크·자막 지우기 (src/video-cleanup.js): its canvas sits where Anime4K's does. */
+.video-stage.cleanup-active #video { position: relative; }
+.video-stage.cleanup-active #video::-webkit-media-text-track-container { z-index: 1; }
+.video-stage.cleanup-active canvas.JASSUB { z-index: 1; }
+.region-picker { position: absolute; inset: 0; z-index: 30; display: grid; grid-template-rows: auto 1fr auto; gap: 12px; padding: 20px 24px; background: #000000e6; color: #fff; cursor: default; }
+.region-picker-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; }
+.region-picker-head b { font-size: 17px; }
+.region-picker-head span { color: #ffffffa8; font-size: 13px; }
+.region-picker-frame { position: relative; justify-self: center; align-self: center; max-width: 100%; max-height: 100%; aspect-ratio: auto; line-height: 0; }
+.region-picker-frame canvas { display: block; max-width: calc(100vw - 48px); max-height: calc(100vh - 150px); cursor: crosshair; touch-action: none; }
+.region-picker .region { position: absolute; border: 2px solid #c8a2c8; background: #c8a2c833; padding: 0; cursor: pointer; }
+.region-picker .region:hover { border-color: #ff7a85; background: #ff7a8533; }
+.region-picker .region.drawing { pointer-events: none; border-style: dashed; }
+.region-picker-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.region-picker-actions button { height: 34px; padding: 0 16px; border: 1px solid #ffffff30; border-radius: 6px; background: #ffffff14; color: #fff; font: inherit; cursor: pointer; }
+.region-picker-actions button.primary { border-color: transparent; background: #fff; color: #000; font-weight: 700; }
+.cleanup-learning { position: absolute; z-index: 30; left: 50%; top: 50%; transform: translate(-50%, -50%); display: grid; gap: 8px; width: min(420px, calc(100vw - 32px)); padding: 20px; border: 1px solid #ffffff24; border-radius: 10px; background: #1e1e1ef2; color: #fff; }
+.cleanup-learning span { color: #ffffffb3; font-size: 13px; line-height: 1.5; }
+.cleanup-learning .cleanup-learning-count { color: #c8a2c8; font-variant-numeric: tabular-nums; }
+.cleanup-learning button { justify-self: end; height: 34px; padding: 0 16px; border: 1px solid #ffffff30; border-radius: 6px; background: #ffffff14; color: #fff; font: inherit; cursor: pointer; }
+
+/* 회차 목록: the player's episode panel (dark like the settings sheet) and 이어서 보기's sheet (follows the theme). */
+.episode-panel .ps-head small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.episode-order { flex: none; height: 30px; padding: 0 12px; border: 1px solid #ffffff2a; border-radius: 15px; background: transparent; color: inherit; font: inherit; font-size: 12px; cursor: pointer; }
+.episode-order:hover { background: #ffffff14; }
+.episode-picks { display: flex; flex-direction: column; gap: 2px; padding: 6px; }
+.episode-pick { position: relative; flex: none; display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 8px 12px 10px; border: 0; border-radius: 10px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.episode-pick:hover:not(:disabled), .episode-pick:focus-visible { background: #ffffff14; }
+.episode-pick:disabled { cursor: default; }
+.episode-pick:disabled:not(.current) { opacity: .45; }
+.episode-pick.current { background: #c8a2c826; }
+.episode-pick-number { flex: none; min-width: 48px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.episode-pick.current .episode-pick-number { color: #c8a2c8; }
+.episode-pick-copy { display: grid; gap: 2px; min-width: 0; }
+.episode-pick-copy b { overflow: hidden; font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.episode-pick-copy small { color: #ffffff80; font-size: 11px; }
+.episode-pick-progress { position: absolute; left: 12px; right: 12px; bottom: 4px; height: 3px; border-radius: 2px; background: #ffffff24; overflow: hidden; }
+.episode-pick-progress i { display: block; height: 100%; background: var(--lilac, #c8a2c8); }
+.episode-pick.with-thumb { min-height: 0; padding: 6px; }
+.episode-pick-thumb { position: relative; flex: none; width: 128px; height: 72px; border-radius: 6px; background: #ffffff14 center / cover no-repeat; overflow: hidden; }
+.episode-pick-thumb .episode-pick-progress { left: 0; right: 0; bottom: 0; border-radius: 0; background: #0008; }
+.episode-pick.with-thumb.current .episode-pick-thumb { outline: 2px solid #c8a2c8; outline-offset: -2px; }
+.episode-pick.with-thumb .episode-pick-copy b { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+
+.episode-sheet { width: min(520px, calc(100vw - 32px)); max-height: min(720px, calc(100vh - 64px)); }
+.episode-sheet[open] { display: flex; flex-direction: column; }
+.episode-sheet-head { display: flex; align-items: center; gap: 10px; padding: 18px 14px 14px 22px; border-bottom: 1px solid var(--line, #ffffff1a); }
+.episode-sheet-head > div { flex: 1; display: grid; gap: 2px; min-width: 0; }
+.episode-sheet-head h2 { margin: 0; overflow: hidden; font-size: 18px; text-overflow: ellipsis; white-space: nowrap; }
+.episode-sheet-head small { color: var(--muted, #ffffff80); font-size: 12px; }
+.episode-sheet-close { display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: inherit; cursor: pointer; }
+.episode-sheet-close:hover { background: #8881; }
+.episode-sheet-close svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; }
+.episode-sheet .episode-picks { overflow-y: auto; padding: 8px; }
+.episode-sheet .episode-order { border-color: var(--line, #ffffff2a); }
+.episode-sheet .episode-pick-copy small { color: var(--muted, #ffffff80); }
+body.light .episode-sheet :is(.episode-pick:hover:not(:disabled), .episode-pick:focus-visible, .episode-order:hover) { background: #0000000d; }
+body.light .episode-sheet .episode-pick-progress { background: #0000001a; }
+
+/* 이어서 보기: the card's ⌄ opens the sheet (Netflix's episodes button). */
+.continue-card { position: relative; }
+.continue-card > b, .continue-card > span { padding-right: 40px; }
+.continue-card > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.continue-episodes { position: absolute; right: 0; bottom: 0; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 1.5px solid var(--muted, #ffffff80); border-radius: 50%; background: transparent; color: var(--text, #fff); cursor: pointer; }
+.continue-episodes:hover, .continue-episodes:focus-visible { border-color: var(--text, #fff); background: #8882; }
+.continue-episodes svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }

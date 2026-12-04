@@ -1,0 +1,552 @@
+package com.lilac.anime.android
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.graphics.Color
+import android.graphics.Outline
+import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.provider.Settings
+import android.util.Log
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewOutlineProvider
+import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
+import android.webkit.ConsoleMessage
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+
+class MainActivity : AppCompatActivity() {
+    companion object {
+        private const val TAG = "LilacMain"
+    }
+
+    private lateinit var rootLayout: FrameLayout
+    private lateinit var hiddenContainer: FrameLayout
+    private lateinit var mainWebView: WebView
+    private lateinit var splashView: FrameLayout
+    private lateinit var splashStatus: TextView
+    private lateinit var hiddenWebViews: HiddenWebViewManager
+    private lateinit var bridgeServer: NativeBridgeServer
+    private lateinit var bridgeDelegate: NativeBridgeServer.Delegate
+
+    private var customView: View? = null
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var pendingPickerFuture: CompletableFuture<List<String>?>? = null
+    private var lastBackPress = 0L
+
+    private val openDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        val future = pendingPickerFuture
+        pendingPickerFuture = null
+        if (uri == null) {
+            future?.complete(null)
+            return@registerForActivityResult
+        }
+        Thread {
+            try {
+                val copied = copyPickedUriToCache(uri)
+                future?.complete(if (copied != null) listOf(copied.absolutePath) else null)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to copy picked file", e)
+                future?.complete(null)
+            }
+        }.start()
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        WindowCompat.setDecorFitsSystemWindows(window, true)
+        window.statusBarColor = Color.parseColor("#121212")
+        window.navigationBarColor = Color.parseColor("#121212")
+
+        rootLayout = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#121212"))
+        }
+
+        // Hidden WebView host (full viewport behind opaque mainWebView so Chromium does not throttle iframes/autoplay)
+        hiddenContainer = FrameLayout(this).apply {
+            layoutParams = FrameLayout.LayoutParams(960, 640)
+            alpha = 0.01f
+            isClickable = false
+            isFocusable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
+        rootLayout.addView(hiddenContainer)
+
+        // Main foreground WebView
+        mainWebView = WebView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(Color.parseColor("#121212"))
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = true
+                mediaPlaybackRequiresUserGesture = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                allowFileAccess = true
+                allowContentAccess = true
+                useWideViewPort = true
+                loadWithOverviewMode = true
+                setSupportZoom(false)
+                builtInZoomControls = false
+                displayZoomControls = false
+            }
+            CookieManager.getInstance().setAcceptCookie(true)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
+            webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
+                    if (cm != null) {
+                        Log.d("LilacWeb", "[${cm.messageLevel()}] ${cm.message()} (${cm.sourceId()}:${cm.lineNumber()})")
+                    }
+                    return true
+                }
+
+                override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                    if (customView != null) {
+                        callback?.onCustomViewHidden()
+                        return
+                    }
+                    customView = view
+                    customViewCallback = callback
+                    rootLayout.addView(
+                        view,
+                        FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    )
+                    applyFullscreen(true)
+                }
+
+                override fun onHideCustomView() {
+                    customView?.let { rootLayout.removeView(it) }
+                    customView = null
+                    customViewCallback?.onCustomViewHidden()
+                    customViewCallback = null
+                    applyFullscreen(false)
+                }
+            }
+
+            webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                    val uri = request?.url ?: return null
+                    val host = uri.host?.lowercase() ?: return null
+                    if (request.method.equals("GET", ignoreCase = true) &&
+                        (host == "ohli24.com" || host.endsWith(".ohli24.com") ||
+                         host == "linkani.tv" || host.endsWith(".linkani.tv") ||
+                         host == "reanime.cz" || host.endsWith(".reanime.cz"))
+                    ) {
+                        return bridgeServer.fetchForWebView(uri.toString(), request.requestHeaders ?: emptyMap())
+                    }
+                    return null
+                }
+
+                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    val u = request?.url?.toString() ?: return false
+                    if (u.startsWith("http://127.0.0.1:")) return false
+                    if (u.startsWith("http://") || u.startsWith("https://")) {
+                        openExternalUrl(u)
+                        return true
+                    }
+                    return false
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    if (url != null && url.startsWith("http://127.0.0.1:") && splashView.visibility == View.VISIBLE) {
+                        splashView.animate()
+                            .alpha(0f)
+                            .setDuration(220L)
+                            .withEndAction { splashView.visibility = View.GONE }
+                            .start()
+                    }
+                }
+            }
+        }
+        rootLayout.addView(mainWebView)
+
+        // Clean logo-only splash overlay (no status text or spinner during normal launch)
+        val dp = resources.displayMetrics.density
+        splashView = FrameLayout(this).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.parseColor("#181520"), Color.parseColor("#121212"))
+            )
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            val glowSize = (240 * dp).toInt()
+            val glow = View(this@MainActivity).apply {
+                background = GradientDrawable().apply {
+                    gradientType = GradientDrawable.RADIAL_GRADIENT
+                    gradientRadius = glowSize * 0.5f
+                    colors = intArrayOf(Color.parseColor("#389B7DFF"), Color.TRANSPARENT)
+                }
+                layoutParams = FrameLayout.LayoutParams(glowSize, glowSize, Gravity.CENTER)
+            }
+            val logoSize = (112 * dp).toInt()
+            val cornerRadius = 28 * dp
+            val logo = ImageView(this@MainActivity).apply {
+                setImageResource(R.mipmap.ic_launcher)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, cornerRadius)
+                    }
+                }
+                clipToOutline = true
+                elevation = 12 * dp
+                layoutParams = FrameLayout.LayoutParams(logoSize, logoSize, Gravity.CENTER)
+                alpha = 0f
+                scaleX = 0.9f
+                scaleY = 0.9f
+                animate()
+                    .alpha(1f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(320L)
+                    .setInterpolator(DecelerateInterpolator())
+                    .start()
+            }
+            // Only shown if startup fails with an error
+            splashStatus = TextView(this@MainActivity).apply {
+                visibility = View.GONE
+                setTextColor(Color.parseColor("#D0CDD6"))
+                textSize = 13f
+                gravity = Gravity.CENTER
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM
+                ).apply {
+                    bottomMargin = (56 * dp).toInt()
+                    leftMargin = (24 * dp).toInt()
+                    rightMargin = (24 * dp).toInt()
+                }
+            }
+            addView(glow)
+            addView(logo)
+            addView(splashStatus)
+        }
+        rootLayout.addView(splashView)
+        setContentView(rootLayout)
+        // Android 15 (targetSdk 35) always draws the app edge to edge and ignores setDecorFitsSystemWindows(true), so
+        // the page went under the status bar. The page is kept clear of the status and navigation bars, the camera cutout
+        // and the keyboard by padding; the root's colour shows behind the bars. In the player's fullscreen there is no
+        // padding at all, the camera cutout's neither: the video fills the screen (its own black bars sit there).
+        ViewCompat.setOnApplyWindowInsetsListener(rootLayout) { view, insets ->
+            if (isPlayerFullscreen) {
+                view.setPadding(0, 0, 0, 0)
+            } else {
+                val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+                val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+                view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
+            }
+            WindowInsetsCompat.CONSUMED
+        }
+
+        setupBackHandler()
+
+        hiddenWebViews = HiddenWebViewManager(hiddenContainer)
+        bridgeServer = NativeBridgeServer.getOrStart()
+        if (bridgeServer.appUpdater == null) bridgeServer.appUpdater = AppUpdater(applicationContext)
+        if (bridgeServer.localAiManager == null) {
+            bridgeServer.localAiManager = LocalAiManager(applicationContext)
+        }
+        bridgeDelegate = object : NativeBridgeServer.Delegate {
+            override val hiddenWebViews: HiddenWebViewManager
+                get() = this@MainActivity.hiddenWebViews
+
+            override fun onServerReady(port: Int, url: String) {
+                runOnUiThread {
+                    mainWebView.loadUrl(url)
+                }
+            }
+
+            override fun onStatus(msg: String) {
+                // Keep splash logo-only during normal startup
+            }
+
+            override fun onError(err: String) {
+                runOnUiThread {
+                    splashStatus.text = "오류: $err"
+                    splashStatus.visibility = View.VISIBLE
+                }
+            }
+
+            override fun onOpenDialog(opts: JSONObject): List<String>? = launchFilePicker(opts)
+            override fun onOpenExternal(url: String) = openExternalUrl(url)
+            override fun onOpenPath(path: String) {
+                runOnUiThread {
+                    Toast.makeText(this@MainActivity, "저장 경로: $path", Toast.LENGTH_LONG).show()
+                }
+            }
+            override fun onFullscreen(enabled: Boolean) {
+                runOnUiThread { applyFullscreen(enabled) }
+            }
+            override fun onTheme(light: Boolean) {
+                runOnUiThread { applyTheme(light) }
+            }
+            override fun onBrightness(value: Float?): Float = handleBrightness(value)
+            override fun onVolume(value: Float?): Float = handleVolume(value)
+            override fun onKeepScreenOn(enabled: Boolean) {
+                runOnUiThread { applyKeepScreenOn(enabled) }
+            }
+        }
+        bridgeServer.attach(bridgeDelegate)
+
+        bootBackend()
+    }
+
+    private fun bootBackend() {
+        Thread({
+            try {
+                val pInfo = packageManager.getPackageInfo(packageName, 0)
+                val stamp = "${pInfo.versionName}-${pInfo.longVersionCode}-${pInfo.lastUpdateTime}"
+                val projectDir = AssetExtractor.ensureExtracted(this, "nodejs-project", stamp) {}
+                val hexagonDir = AssetExtractor.ensureExtracted(this, "hexagon", stamp) {}
+                val userDataDir = File(filesDir, "userdata").apply { mkdirs() }
+                val downloadsDir = File(getExternalFilesDir(null) ?: filesDir, "Downloads").apply { mkdirs() }
+                val tempDir = File(cacheDir, "tmp").apply { mkdirs() }
+                val openclCacheDir = File(cacheDir, "opencl-cache").apply { mkdirs() }
+                bridgeServer.localAiManager?.apply {
+                    hexagonDirPath = hexagonDir.absolutePath
+                    openclCacheDirPath = openclCacheDir.absolutePath
+                }
+
+                // The page and everything it asks are served by the Rust backend; it tells the bridge (/ready) when the
+                // page can be loaded.
+                val rustServer = RustNative.startServer(
+                    JSONObject()
+                        .put("root", projectDir.absolutePath)
+                        .put("userData", userDataDir.absolutePath)
+                        .put("downloads", downloadsDir.absolutePath)
+                        .put("temp", tempDir.absolutePath)
+                        .put("bridge", "http://127.0.0.1:${bridgeServer.port}")
+                        .put("version", pInfo.versionName ?: "0.0.1")
+                )
+                if (rustServer == null) {
+                    runOnUiThread {
+                        splashStatus.text = "시작 실패: 앱 서버를 열지 못했습니다."
+                        splashStatus.visibility = View.VISIBLE
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Boot failed", e)
+                runOnUiThread {
+                    splashStatus.text = "시작 실패: ${e.message}"
+                    splashStatus.visibility = View.VISIBLE
+                }
+            }
+        }, "LilacBootThread").start()
+    }
+
+    private fun setupBackHandler() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (customView != null) {
+                    mainWebView.webChromeClient?.onHideCustomView()
+                    return
+                }
+                mainWebView.evaluateJavascript("window.__lilacAndroidBack ? window.__lilacAndroidBack() : false") { res ->
+                    if (res == "true") return@evaluateJavascript
+                    val now = System.currentTimeMillis()
+                    if (now - lastBackPress < 2000) {
+                        finish()
+                    } else {
+                        lastBackPress = now
+                        Toast.makeText(this@MainActivity, "뒤로 버튼을 한 번 더 누르면 종료합니다", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        })
+    }
+
+    private fun launchFilePicker(opts: JSONObject): List<String>? {
+        if (opts.optBoolean("directory", false)) {
+            runOnUiThread {
+                Toast.makeText(this, "안드로이드에서는 앱 전용 다운로드 폴더를 사용합니다.", Toast.LENGTH_SHORT).show()
+            }
+            return null
+        }
+        val future = CompletableFuture<List<String>?>()
+        pendingPickerFuture = future
+        runOnUiThread {
+            try {
+                openDocumentLauncher.launch(arrayOf("*/*"))
+            } catch (e: Exception) {
+                pendingPickerFuture = null
+                future.complete(null)
+            }
+        }
+        return try {
+            future.get(300, TimeUnit.SECONDS)
+        } catch (_: Exception) {
+            pendingPickerFuture = null
+            null
+        }
+    }
+
+    private fun copyPickedUriToCache(uri: Uri): File? {
+        var displayName = "picked_${System.currentTimeMillis()}"
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) {
+                    val name = cursor.getString(idx)
+                    if (!name.isNullOrBlank()) displayName = name.replace(Regex("[/\\\\:*?\"<>|]"), "_")
+                }
+            }
+        }
+        val dir = if (displayName.endsWith(".gguf", ignoreCase = true)) {
+            File(filesDir, "userdata/local-ai/imported").apply { mkdirs() }
+        } else {
+            File(cacheDir, "picked").apply { mkdirs() }
+        }
+        val outFile = File(dir, displayName)
+        contentResolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(outFile).use { output ->
+                input.copyTo(output, 262144)
+            }
+        } ?: return null
+        return outFile
+    }
+
+    private fun openExternalUrl(url: String) {
+        if (url.isBlank()) return
+        runOnUiThread {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            } catch (e: Exception) {
+                Toast.makeText(this, "링크를 열 수 없습니다: $url", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private var isPlayerFullscreen = false
+    private var isVideoKeepScreenOn = false
+    @Volatile
+    private var currentBrightnessOverride = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+
+    private fun syncKeepScreenOn() {
+        if (isPlayerFullscreen || isVideoKeepScreenOn) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    private fun applyKeepScreenOn(enabled: Boolean) {
+        isVideoKeepScreenOn = enabled
+        syncKeepScreenOn()
+    }
+
+    private fun handleBrightness(value: Float?): Float {
+        if (value == null) {
+            val current = currentBrightnessOverride
+            if (current in 0f..1f) return current
+            return try {
+                val sys = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+                (sys / 255f).coerceIn(0.01f, 1f)
+            } catch (_: Exception) {
+                0.5f
+            }
+        }
+        val target = if (value < 0f) WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE else value.coerceIn(0.01f, 1f)
+        currentBrightnessOverride = target
+        runOnUiThread {
+            val lp = window.attributes
+            lp.screenBrightness = target
+            window.attributes = lp
+        }
+        return if (target < 0f) handleBrightness(null) else target
+    }
+
+    private fun handleVolume(value: Float?): Float {
+        val audio = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return 0.5f
+        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        if (value == null || value < 0f) {
+            return (audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max.toFloat()).coerceIn(0f, 1f)
+        }
+        val clamped = value.coerceIn(0f, 1f)
+        val step = Math.round(clamped * max).coerceIn(0, max)
+        try {
+            audio.setStreamVolume(AudioManager.STREAM_MUSIC, step, 0)
+        } catch (_: Exception) {}
+        return clamped
+    }
+
+    private fun applyFullscreen(enabled: Boolean) {
+        isPlayerFullscreen = enabled
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        if (enabled) {
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        // The padding follows the fullscreen state at once (the insets listener reads isPlayerFullscreen).
+        if (::rootLayout.isInitialized) ViewCompat.requestApplyInsets(rootLayout)
+        syncKeepScreenOn()
+    }
+
+    private fun applyTheme(light: Boolean) {
+        val bg = if (light) Color.parseColor("#F5F4F8") else Color.parseColor("#121212")
+        window.statusBarColor = bg
+        window.navigationBarColor = bg
+        // On Android 15 the bar colours above are ignored: what shows behind the bars is the root's own colour.
+        if (::rootLayout.isInitialized) rootLayout.setBackgroundColor(bg)
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.isAppearanceLightStatusBars = light
+        controller.isAppearanceLightNavigationBars = light
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (isFinishing) {
+            try { bridgeServer.localAiManager?.stop() } catch (_: Exception) {}
+        }
+        bridgeServer.detach(bridgeDelegate)
+        hiddenWebViews.destroyAll()
+    }
+}
