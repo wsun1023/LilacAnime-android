@@ -34,7 +34,7 @@ pub const CLOUDS: [Cloud; 7] = [
     Cloud { id: "qwen", name: "Qwen", eul: "을", ro: "으로", lines: 100, chars: 6000, parallel: 4 },
     Cloud { id: "claude", name: "Claude", eul: "를", ro: "로", lines: 200, chars: 12000, parallel: 3 },
     Cloud { id: "raon", name: "Raon", eul: "을", ro: "으로", lines: 150, chars: 9000, parallel: 3 },
-    Cloud { id: "exaone", name: "K-EXAONE", eul: "을", ro: "으로", lines: 150, chars: 9000, parallel: 3 },
+    Cloud { id: "exaone", name: "K-EXAONE", eul: "을", ro: "으로", lines: 150, chars: 9000, parallel: 1 },
 ];
 
 pub fn cloud(id: &str) -> &'static Cloud {
@@ -109,7 +109,21 @@ async fn post(name: &str, url: &str, headers: &[(&str, String)], body: &Value, a
     let answer = async {
         let response = request.send().await.map_err(|_| ApiErr::plain("fetch failed"))?;
         let status = response.status().as_u16();
-        let retry = response.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(0.0);
+        let retry = response
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .filter(|v| *v > 0.0)
+            .or_else(|| {
+                response
+                    .headers()
+                    .get("retry-after-ms")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.trim().parse::<f64>().ok())
+                    .map(|ms| ms / 1000.0)
+            })
+            .unwrap_or(0.0);
         let bytes = response.bytes().await.map_err(|_| ApiErr::plain("terminated"))?;
         let root = serde_json::from_slice::<Value>(&bytes).unwrap_or(json!({}));
         if !(200..300).contains(&status) {
@@ -117,10 +131,17 @@ async fn post(name: &str, url: &str, headers: &[(&str, String)], body: &Value, a
             if message.is_empty() {
                 message = message_at(&root, "/message");
             }
+            if message.is_empty() {
+                message = message_at(&root, "/description");
+            }
+            let mut code = message_at(&root, "/error/code");
+            if code.is_empty() {
+                code = message_at(&root, "/result_code");
+            }
             return Err(ApiErr {
                 message: format!("{name} HTTP {status}{}", if message.is_empty() { String::new() } else { format!(": {message}") }),
                 status,
-                code: message_at(&root, "/error/code"),
+                code,
                 retry_after: retry,
                 details: root.pointer("/error/details").cloned().unwrap_or(json!([])),
                 ..Default::default()
@@ -208,7 +229,8 @@ pub fn system(context: &Value, rules: &Rules, wrapped: bool) -> String {
 /// The {i, t} items of an answer, as a bare array or in {"lines": […]}, maybe in a code fence.
 fn answer_items(text: &str) -> Result<Vec<Value>, ApiErr> {
     static FENCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^```(?:json)?\s*|\s*```$").unwrap());
-    let answer: Value = serde_json::from_str(&FENCE.replace_all(text, "")).map_err(|e| ApiErr::plain(format!("Unexpected token in JSON ({e})")))?;
+    let cleaned = FENCE.replace_all(text.trim(), "");
+    let answer: Value = serde_json::from_str(cleaned.trim()).map_err(|e| ApiErr::plain(format!("Unexpected token in JSON ({e})")))?;
     Ok(match answer {
         Value::Array(items) => items,
         Value::Object(mut o) => match o.remove("lines") {
@@ -240,7 +262,7 @@ where
             }
             Ok(_) => last = ApiErr::plain("API가 빈 응답을 보냈습니다."),
             Err(error) => {
-                if error.abort || error.status != 400 || error.billing || error.code == "token_limit_exceeded" || error.code == "context_length_exceeded" {
+                if error.abort || !matches!(error.status, 400 | 422) || error.billing || error.code == "token_limit_exceeded" || error.code == "context_length_exceeded" {
                     return Err(error);
                 }
                 last = error;
@@ -664,7 +686,7 @@ pub async fn translate_cloud<'a>(app: &App, job: CloudJob<'a>) -> Result<(), Api
             }
             "exaone" => {
                 let shapes = [json!({ "response_format": { "type": "json_schema", "json_schema": { "name": "subtitles", "strict": true, "schema": schema } }, "reasoning_effort": "low" }), json!({ "response_format": { "type": "json_object" }, "reasoning_effort": "low" }), json!({ "reasoning_effort": "low" }), json!({})];
-                ask_chat(app, "exaone", "K-EXAONE", format!("{EXAONE_API}/chat/completions"), key("exaoneKey"), &model, &instructions, &input, &shapes, json!({}), abort).await?
+                ask_chat(app, "exaone", "K-EXAONE", format!("{EXAONE_API}/chat/completions"), key("exaoneKey"), &model, &instructions, &input, &shapes, json!({ "stream": false }), abort).await?
             }
             _ => {
                 let shapes = [json!({ "response_format": { "type": "json_object" }, "enable_thinking": false }), json!({ "response_format": { "type": "json_object" } }), json!({})];
@@ -824,14 +846,17 @@ pub async fn exaone_models(app: &App, key: &str) -> Result<Vec<String>, String> 
         return Ok(ids);
     }
     if listed.0 == 401 || listed.0 == 403 {
-        let message = message_at(&listed.1, "/error/message");
+        let mut message = message_at(&listed.1, "/error/message");
+        if message.is_empty() {
+            message = message_at(&listed.1, "/description");
+        }
         return Err(format!("K-EXAONE HTTP {}{}", listed.0, if message.is_empty() { String::new() } else { format!(": {message}") }));
     }
     // No model list: one small request checks the key.
-    let body = json!({ "model": EXAONE_MODEL, "messages": [{ "role": "user", "content": "안녕" }], "max_tokens": 1 });
+    let body = json!({ "model": EXAONE_MODEL, "messages": [{ "role": "user", "content": "안녕" }], "max_tokens": 1, "reasoning_effort": "low", "stream": false });
     match post("K-EXAONE", &format!("{EXAONE_API}/chat/completions"), &headers, &body, &abort).await {
         Ok(_) => Ok(vec![EXAONE_MODEL.to_string()]),
-        Err(error) if error.status == 400 => Ok(vec![EXAONE_MODEL.to_string()]),
+        Err(error) if matches!(error.status, 400 | 422) => Ok(vec![EXAONE_MODEL.to_string()]),
         Err(error) => Err(error.message),
     }
 }
@@ -848,5 +873,13 @@ mod tests {
         assert_eq!(super::pacific_midnight(winter) - winter, 20.0 * 3_600_000.0);
         assert_eq!(super::family_of("claude-opus-5-5"), "opus");
         assert_eq!(super::family_of("claude-3-5-sonnet-20241022"), "sonnet");
+    }
+
+    #[test]
+    fn exaone_leading_newline_answer() {
+        let raw = "\n\n```json\n{\"lines\":[{\"i\":0,\"t\":\"안녕\"}]}\n```\n";
+        let items = super::answer_items(raw).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["t"], "안녕");
     }
 }
