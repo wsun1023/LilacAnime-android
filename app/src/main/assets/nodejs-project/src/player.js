@@ -71,7 +71,7 @@ function syncPlayerSettingsUI() {
   $('#assEffectsHint').textContent = assEffectsEnabled() ? '노래 가사·간판 번역 등의 위치·색·움직임을 그대로 보여 줍니다' : '효과를 줄여 가볍게 보여 줍니다 (영상이 버벅일 때)';
   const source = localStorage.getItem('subtitleSource') || 'reanime';
   $$('#psSubtitleSources button').forEach(button => button.classList.toggle('selected', button.dataset.source === activeSubtitleSource()));
-  const size = Number(localStorage.getItem('subtitleSize') || 100), position = Number(localStorage.getItem('subtitlePosition') || 12), outline = Number(localStorage.getItem('vttOutline') || 2), sync = Number(localStorage.getItem('subtitleSync') || 0);
+  const size = Number(localStorage.getItem('subtitleSize') || 100), position = Number(localStorage.getItem('subtitlePosition') || 15), outline = Number(localStorage.getItem('vttOutline') || 2), sync = Number(localStorage.getItem('subtitleSync') || 0);
   $('#psSubtitleSize').value = String(size); $('#psSizeLabel').textContent = `${size}%`;
   $('#psSubtitleLineHeight').value = String(subtitleLineHeight() || 160); $('#psLineHeightLabel').textContent = lineHeightLabel(subtitleLineHeight());
   $('#psSubtitlePosition').value = String(position); $('#psPositionLabel').textContent = `${position}%`;
@@ -175,7 +175,7 @@ function setSubtitleSync(value) {
 // Android's mpv placement: sub-pos = 100 − 자막 위치 (kept within 55–97), and mpv's 22-pixel bottom margin on a
 // 720-line screen below that. Returns the cue's bottom edge in percent of the video height.
 function vttBaseline() {
-  const position = Number(localStorage.getItem('subtitlePosition') || 12);
+  const position = Number(localStorage.getItem('subtitlePosition') || 15);
   return Math.min(97, Math.max(55, Math.round(100 - position))) - 22 / 720 * 100;
 }
 // Cues sit on one line (below, or at the top for captions tagged {\an8}), so cues overlapping in time were drawn on
@@ -766,7 +766,7 @@ function drawPipCues(ctx, width, height, video) {
   if (!cues.length) return;
   const size = Number(localStorage.getItem('subtitleSize') || 100) / 100, bold = localStorage.getItem('vttBold') !== 'false';
   const outline = Math.max(0, Number(localStorage.getItem('vttOutline') ?? 2)) * height / 720;
-  const fontSize = Math.round(height * 0.05 * size), lineHeight = fontSize * (subtitleLineHeight() / 100 || 1.25);
+  const fontSize = Math.round(height * 0.05 * SUBTITLE_SIZE_BASE_SCALE * size), lineHeight = fontSize * (subtitleLineHeight() / 100 || 1.25);
   ctx.font = `${bold ? 700 : 400} ${fontSize}px LilacSubtitle, 'Malgun Gothic', sans-serif`;
   ctx.textAlign = 'center'; ctx.textBaseline = 'bottom'; ctx.lineJoin = 'round';
   const lines = cues.flatMap(cue => vttLines(ctx, cue.text || '', width * 0.9));

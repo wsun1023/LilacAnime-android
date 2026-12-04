@@ -197,8 +197,8 @@
                 <p class="ps-label">자막 줄 간격 <span id="psLineHeightLabel">기본</span></p>
                 <input id="psSubtitleLineHeight" type="range" min="80" max="200" step="5" value="160" aria-label="자막 줄 간격">
                 <div class="ps-chips"><button type="button" id="psLineHeightReset">기본 간격으로</button></div>
-                <p class="ps-label">자막 높이 <span id="psPositionLabel">12%</span></p>
-                <input id="psSubtitlePosition" type="range" min="3" max="30" step="1" value="12" aria-label="자막 위치">
+                <p class="ps-label">자막 높이 <span id="psPositionLabel">15%</span></p>
+                <input id="psSubtitlePosition" type="range" min="3" max="30" step="1" value="15" aria-label="자막 위치">
                 <p class="ps-label">자막 타이밍 <span id="psSyncLabel">0초</span></p>
                 <label class="ps-sync-input"><input id="psSubtitleSync" type="number" step="250" value="0" aria-label="자막 싱크 밀리초"><span>ms</span></label>
                 <small class="ps-note">음수는 빠르게, 양수는 늦게 표시합니다. 크기 제한 없이 직접 입력할 수 있어요.</small>
@@ -263,7 +263,7 @@
             <div class="setting-block"><b>기본 자막 폰트</b><div class="choice-row" id="fontChoices"><button data-value="기본체">기본체</button><button data-value="나눔고딕">나눔고딕</button><button data-value="명조체">명조체</button></div><p id="subtitleFontFile">폰트 파일을 지정하면 선택한 폰트 대신 사용합니다.</p><div class="button-row"><button id="chooseSubtitleFont">폰트 파일 선택</button><button id="resetSubtitleFont" class="hidden">파일 해제</button></div></div>
             <label class="setting-switch"><span><b>VTT 자막 굵게</b></span><input id="vttBold" type="checkbox" checked></label>
             <div class="setting-block"><b>VTT 자막 테두리 두께 (<span id="outlineLabel">2.0</span>px)</b><input id="vttOutline" type="range" min="0.5" max="6" step="0.5" value="2"><p>2px는 기본 VTT 배치를 사용하고, 다른 값에서는 사용자 지정 테두리를 적용합니다.</p></div>
-            <div class="setting-block"><b>기본 VTT 자막 위치 (<span id="positionLabel">12%</span>)</b><input id="subtitlePosition" type="range" min="3" max="30" step="1" value="12"></div>
+            <div class="setting-block"><b>기본 VTT 자막 위치 (<span id="positionLabel">15%</span>)</b><input id="subtitlePosition" type="range" min="3" max="30" step="1" value="15"></div>
             <div class="setting-block input-setting"><b>자막 싱크 (<span id="subtitleSyncLabel">0 ms</span>)</b><label><input id="subtitleSync" type="number" step="250" value="0" aria-label="자막 싱크 밀리초"><span>ms</span></label><p>음수는 빠르게, 양수는 늦게 표시합니다. 조절 범위 제한 없이 직접 입력하거나 250ms씩 조절할 수 있어요.</p><div class="button-row"><button data-sync="-250">-250ms</button><button data-sync="0">초기화</button><button data-sync="250">+250ms</button></div></div>
           </section>
           <section class="settings-group" data-settings-pane="whisper" role="tabpanel"><h2>Whisper AI 자막</h2><p>자막이 없는 회차의 일본어 음성을 이 기기에서 인식해 자막을 만들고, <b>자막 자동 번역</b>에서 준비한 번역 API나 로컬 AI로 한국어로 번역합니다. 재생 중인 위치부터 먼저 인식하고, 인식한 대사는 바로 화면에 나옵니다. 플레이어 설정 &gt; 자막의 <b>Whisper</b>로도 시작할 수 있어요.</p>
