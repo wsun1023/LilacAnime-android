@@ -1,4 +1,4 @@
-// JNI bridge for running llama.cpp (Snapdragon Hexagon NPU + Adreno OpenCL + ARM64 CPU)
+// JNI bridge for running llama.cpp (Snapdragon Hexagon NPU + Adreno OpenCL + Vulkan GPU for Exynos/ARM64 + ARM64 CPU)
 // inside the isolated Android :localai service process.
 
 #include <jni.h>
@@ -69,6 +69,22 @@ Java_com_lilac_anime_android_LlamaNative_nativeHasOpenCL(JNIEnv*, jclass) {
     std::string matched;
     return probe_dlopen(candidates, sizeof(candidates) / sizeof(candidates[0]), "clGetPlatformIDs", matched)
         ? JNI_TRUE : JNI_FALSE;
+#else
+    return JNI_FALSE;
+#endif
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_lilac_anime_android_LlamaNative_nativeHasVulkan(JNIEnv*, jclass) {
+#if defined(__aarch64__)
+    void* h = dlopen("libvulkan.so", RTLD_LAZY | RTLD_LOCAL);
+    if (!h) {
+        return JNI_FALSE;
+    }
+    bool ok = dlsym(h, "vkCreateInstance") != nullptr &&
+              dlsym(h, "vkGetPhysicalDeviceFeatures2") != nullptr;
+    dlclose(h);
+    return ok ? JNI_TRUE : JNI_FALSE;
 #else
     return JNI_FALSE;
 #endif
@@ -236,6 +252,33 @@ Java_com_lilac_anime_android_LlamaNative_nativeRunServer(
         return -102;
     }
     g_server_handle.store(handle);
+
+    const char* loadVulkan = getenv("LILAC_LOAD_VULKAN");
+    if (loadVulkan && loadVulkan[0] == '1') {
+        using BackendLoadFn = void* (*)(const char*);
+        void* ggmlHandle = dlopen("libggml.so", RTLD_NOW | RTLD_NOLOAD);
+        if (!ggmlHandle) {
+            ggmlHandle = dlopen("libggml.so", RTLD_NOW | RTLD_LOCAL);
+        }
+        auto loadFn = ggmlHandle ? reinterpret_cast<BackendLoadFn>(dlsym(ggmlHandle, "ggml_backend_load")) : nullptr;
+        if (!loadFn) {
+            fprintf(stderr, "E dlsym(ggml_backend_load) failed while loading Vulkan backend\n");
+        } else {
+            const char* nativeDir = getenv("LILAC_NATIVE_LIB_DIR");
+            std::string vkPath = (nativeDir && nativeDir[0] != '\0')
+                ? (std::string(nativeDir) + "/libggml-vulkan.so")
+                : std::string("libggml-vulkan.so");
+            void* reg = loadFn(vkPath.c_str());
+            if (!reg && vkPath != "libggml-vulkan.so") {
+                reg = loadFn("libggml-vulkan.so");
+            }
+            if (reg) {
+                fprintf(stderr, "I loaded dynamic Vulkan backend (%s)\n", vkPath.c_str());
+            } else {
+                fprintf(stderr, "E ggml_backend_load(%s) failed\n", vkPath.c_str());
+            }
+        }
+    }
 
     auto mainFn = reinterpret_cast<LlamaServerMainFn>(dlsym(handle, "_Z12llama_serveriPPc"));
     if (!mainFn) {

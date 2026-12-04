@@ -361,7 +361,7 @@ class MainActivity : AppCompatActivity() {
                         .put("downloads", downloadsDir.absolutePath)
                         .put("temp", tempDir.absolutePath)
                         .put("bridge", "http://127.0.0.1:${bridgeServer.port}")
-                        .put("version", pInfo.versionName ?: "0.0.2")
+                        .put("version", pInfo.versionName ?: "0.0.3")
                 )
                 if (rustServer == null) {
                     runOnUiThread {

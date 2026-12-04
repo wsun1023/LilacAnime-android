@@ -25,6 +25,7 @@ object LlamaNative {
 
     fun isArm64(): Boolean = ensureLoaded() && nativeIsArm64()
     fun hasOpenCL(): Boolean = ensureLoaded() && nativeHasOpenCL()
+    fun hasVulkan(): Boolean = ensureLoaded() && nativeHasVulkan()
     fun hasHexagon(): Boolean = ensureLoaded() && nativeHasHexagon()
 
     fun runServer(
@@ -51,6 +52,9 @@ object LlamaNative {
 
     @JvmStatic
     private external fun nativeHasOpenCL(): Boolean
+
+    @JvmStatic
+    private external fun nativeHasVulkan(): Boolean
 
     @JvmStatic
     private external fun nativeHasHexagon(): Boolean

@@ -1,6 +1,6 @@
 //! local-ai.cjs' translation on Android: llama.cpp started by the Kotlin side (/localai/start|status|stop: Hexagon NPU,
-//! then Adreno OpenCL, then the CPU), one line at a time through its OpenAI-style server, two lines at once. The server
-//! stops half a minute after its last answer.
+//! Adreno OpenCL, Vulkan GPU for Exynos/ARM64, then the CPU), one line at a time through its OpenAI-style server, two
+//! lines at once. The server stops half a minute after its last answer.
 
 use super::glossary::{character_terms, speaker_terms, terms_for, Term};
 use super::local;
@@ -35,6 +35,7 @@ pub struct State {
     idle: AtomicU64,
     hexagon_failed: AtomicBool,
     opencl_failed: AtomicBool,
+    vulkan_failed: AtomicBool,
 }
 
 fn state(app: &App) -> &State {
@@ -121,6 +122,7 @@ struct Step {
     timeout: u64,
     only_if_iova: bool,
     only_if_ocl_retry: bool,
+    only_if_vk_retry: bool,
 }
 
 #[derive(Default)]
@@ -130,6 +132,7 @@ struct Failure {
     hex_perm: bool,
     oom: bool,
     ocl_compile: bool,
+    vk_error: bool,
     no_offload: bool,
     aborted: bool,
 }
@@ -155,8 +158,9 @@ async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: 
     static OFFLOADED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"offloaded (\d+)/(\d+) layers to GPU").unwrap());
     static IOVA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)out of IOVA|fastrpc_mmap failed|rpcmem_alloc failed").unwrap());
     static PERM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)failed to load libcdsprpc|failed to open session|failed to enable unsigned PD|remote_handle_control is not supported").unwrap());
-    static OOM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)OutOfDeviceMemory|unable to allocate|failed to allocate|out of memory|CL_MEM_OBJECT_ALLOCATION_FAILURE|CL_OUT_OF_RESOURCES").unwrap());
+    static OOM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)OutOfDeviceMemory|VK_ERROR_OUT_OF_DEVICE_MEMORY|VK_ERROR_OUT_OF_HOST_MEMORY|unable to allocate|failed to allocate|out of memory|CL_MEM_OBJECT_ALLOCATION_FAILURE|CL_OUT_OF_RESOURCES").unwrap());
     static COMPILE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)clBuildProgram|CL_BUILD_PROGRAM_FAILURE|Flash Attention").unwrap());
+    static VK_ERR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)VK_ERROR_|ggml_vulkan|vk::|vulkan.*(failed|error)|shader|pipeline").unwrap());
     static ERROR_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i) E |error|failed|abort|assert|invalid|exception").unwrap());
     let port = free_port();
     let mut args: Vec<String> = ["-m", &file.to_string_lossy(), "--host", "127.0.0.1", "--port", &port.to_string(), "-c", "2048", "-np", &PARALLEL.to_string(), "-t", threads, "-b", "512", "-ub", "256", "-ctk", "q8_0", "-ctv", "q8_0", "--jinja", "--no-webui", "-lv", "4"]
@@ -220,6 +224,7 @@ async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: 
                 hex_perm: PERM.is_match(&log),
                 oom: st.get("killedBySystem").is_some_and(truthy) || OOM.is_match(&log),
                 ocl_compile: COMPILE.is_match(&log),
+                vk_error: VK_ERR.is_match(&log),
                 ..Default::default()
             });
         }
@@ -231,7 +236,8 @@ async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: 
             }
             let hex = step.backend.starts_with("hexagon");
             let ocl = step.backend.starts_with("opencl");
-            if (hex || ocl) && layers == 0.0 {
+            let vk = step.backend.starts_with("vulkan");
+            if (hex || ocl || vk) && layers == 0.0 {
                 let _ = bridge(app, "/localai/stop", json!({})).await;
                 return Err(Failure { message: format!("{}에 레이어를 올리지 못했습니다.", step.label), no_offload: true, ..Default::default() });
             }
@@ -239,10 +245,12 @@ async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: 
                 format!("Snapdragon Hexagon NPU{}", if arch.is_empty() { String::new() } else { format!(" ({arch})") })
             } else if ocl {
                 format!("{} · OpenCL", if device.is_empty() { "QUALCOMM Adreno" } else { &device })
+            } else if vk {
+                format!("{} · Vulkan", if device.is_empty() { step.label } else { &device })
             } else {
                 String::new()
             };
-            return Ok(Started { port, run_id, device, layers: if hex || ocl { layers } else { 0.0 }, total });
+            return Ok(Started { port, run_id, device, layers: if hex || ocl || vk { layers } else { 0.0 }, total });
         }
         if begun.elapsed() > Duration::from_millis(step.timeout) {
             let _ = bridge(app, "/localai/stop", json!({})).await;
@@ -251,6 +259,9 @@ async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: 
         if step.backend == "opencl" && !told && begun.elapsed() > Duration::from_secs(10) {
             told = true;
             status("Adreno GPU(OpenCL) 커널 준비 중 (최초 1회, 잠시 걸려요)".into());
+        } else if step.backend == "vulkan" && !told && begun.elapsed() > Duration::from_secs(10) {
+            told = true;
+            status("Vulkan GPU 셰이더 준비 중 (최초 1회, 잠시 걸려요)".into());
         }
         tokio::time::sleep(Duration::from_millis(450)).await;
     }
@@ -285,7 +296,7 @@ async fn start(app: &Arc<App>, model: &Value, status: &(dyn Fn(String) + Sync)) 
 
 async fn start_android(app: &Arc<App>, model: &Value, file: &Path, generation: u64, status: &(dyn Fn(String) + Sync)) -> Result<Server, String> {
     let s = state(app);
-    status("Snapdragon 로컬 AI 엔진 확인 중".into());
+    status("로컬 AI 엔진 확인 중".into());
     let hw = local::probe(app).await;
     if !hw.get("supported").is_some_and(truthy) {
         return Err("로컬 AI는 64비트(arm64-v8a) 안드로이드 기기에서만 사용할 수 있습니다.".into());
@@ -297,6 +308,7 @@ async fn start_android(app: &Arc<App>, model: &Value, file: &Path, generation: u
     let env_or = |key: &str, name: &str| hw.get(key).filter(|v| truthy(v)).map(|v| js_string(Some(v))).or_else(|| std::env::var(name).ok().filter(|v| !v.is_empty())).unwrap_or_default();
     let hex_dir = env_or("hexagonDir", "LILAC_HEXAGON_DIR");
     let ocl_dir = env_or("openclCacheDir", "LILAC_OPENCL_CACHE_DIR");
+    let native_lib_dir = env_or("nativeLibDir", "LILAC_NATIVE_LIB_DIR");
     let dsp = if hex_dir.is_empty() { String::new() } else { format!("{hex_dir};/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp;/system/lib/rfsa/adsp;/dsp") };
     let mut hex_env = Map::new();
     if !hex_dir.is_empty() {
@@ -308,6 +320,13 @@ async fn start_android(app: &Arc<App>, model: &Value, file: &Path, generation: u
     if !ocl_dir.is_empty() {
         ocl_env.insert("GGML_OPENCL_KERNEL_CACHE_DIR".into(), json!(ocl_dir));
     }
+    let mut vk_env = Map::new();
+    vk_env.insert("LILAC_LOAD_VULKAN".into(), json!("1"));
+    if !native_lib_dir.is_empty() {
+        vk_env.insert("LILAC_NATIVE_LIB_DIR".into(), json!(native_lib_dir));
+    }
+    let is_exynos = hw.get("exynos").is_some_and(truthy);
+    let is_snapdragon = hw.get("snapdragon").is_some_and(truthy);
     let htp = if bytes > 2.6e9 { "HTP0:0,HTP0:1" } else { "HTP0" };
     let strings = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let merged = |parts: &[&Map<String, Value>], extra: &[(&str, &str)]| {
@@ -322,22 +341,33 @@ async fn start_android(app: &Arc<App>, model: &Value, file: &Path, generation: u
     };
     let mut steps = Vec::new();
     if hw.get("hexagon").is_some_and(truthy) && !s.hexagon_failed.load(Ordering::SeqCst) {
-        steps.push(Step { backend: "hexagon", label: "Snapdragon Hexagon NPU", status: "Snapdragon Hexagon NPU로 모델 불러오는 중", args: strings(&["--device", htp, "-ngl", "99", "-fa", "on", "--load-mode", "none"]), env: merged(&[&hex_env, &ocl_env], &[("GGML_HEXAGON_DEVICES", htp)]), timeout: 180_000, only_if_iova: false, only_if_ocl_retry: false });
+        steps.push(Step { backend: "hexagon", label: "Snapdragon Hexagon NPU", status: "Snapdragon Hexagon NPU로 모델 불러오는 중", args: strings(&["--device", htp, "-ngl", "99", "-fa", "on", "--load-mode", "none"]), env: merged(&[&hex_env, &ocl_env], &[("GGML_HEXAGON_DEVICES", htp)]), timeout: 180_000, only_if_iova: false, only_if_ocl_retry: false, only_if_vk_retry: false });
         if bytes > 2.6e9 {
-            steps.push(Step { backend: "hexagon-nohost", label: "Snapdragon Hexagon NPU", status: "Hexagon NPU 메모리 최적화(--no-host)로 다시 불러오는 중", args: strings(&["--device", htp, "-ngl", "99", "-fa", "on", "--load-mode", "none", "--no-host"]), env: merged(&[&hex_env, &ocl_env], &[("GGML_HEXAGON_DEVICES", htp), ("GGML_HEXAGON_HOSTBUF", "0")]), timeout: 180_000, only_if_iova: true, only_if_ocl_retry: false });
+            steps.push(Step { backend: "hexagon-nohost", label: "Snapdragon Hexagon NPU", status: "Hexagon NPU 메모리 최적화(--no-host)로 다시 불러오는 중", args: strings(&["--device", htp, "-ngl", "99", "-fa", "on", "--load-mode", "none", "--no-host"]), env: merged(&[&hex_env, &ocl_env], &[("GGML_HEXAGON_DEVICES", htp), ("GGML_HEXAGON_HOSTBUF", "0")]), timeout: 180_000, only_if_iova: true, only_if_ocl_retry: false, only_if_vk_retry: false });
         }
     }
     if hw.get("opencl").is_some_and(truthy) && !s.opencl_failed.load(Ordering::SeqCst) {
         let first = if steps.is_empty() { "Snapdragon Adreno GPU(OpenCL)로 모델 불러오는 중" } else { "Adreno GPU(OpenCL)로 모델 불러오는 중" };
-        steps.push(Step { backend: "opencl", label: "Snapdragon Adreno GPU(OpenCL)", status: first, args: strings(&["--device", "GPUOpenCL", "-ngl", "99", "-fa", "on", "--fit-target", "1024"]), env: merged(&[&ocl_env], &[("LLAMA_ARG_LOAD_MODE", "none"), ("LLAMA_ARG_NO_MMAP", "1")]), timeout: 240_000, only_if_iova: false, only_if_ocl_retry: false });
-        steps.push(Step { backend: "opencl-safe", label: "Snapdragon Adreno GPU(OpenCL)", status: "Adreno GPU 여유 메모리 모드로 다시 불러오는 중", args: strings(&["--device", "GPUOpenCL", "-ngl", "99", "-fa", "auto", "--fit-target", "2048"]), env: merged(&[&ocl_env], &[("LLAMA_ARG_LOAD_MODE", "none"), ("LLAMA_ARG_NO_MMAP", "1")]), timeout: 240_000, only_if_iova: false, only_if_ocl_retry: true });
+        steps.push(Step { backend: "opencl", label: "Snapdragon Adreno GPU(OpenCL)", status: first, args: strings(&["--device", "GPUOpenCL", "-ngl", "99", "-fa", "on", "--fit-target", "1024"]), env: merged(&[&ocl_env], &[("LLAMA_ARG_LOAD_MODE", "none"), ("LLAMA_ARG_NO_MMAP", "1")]), timeout: 240_000, only_if_iova: false, only_if_ocl_retry: false, only_if_vk_retry: false });
+        steps.push(Step { backend: "opencl-safe", label: "Snapdragon Adreno GPU(OpenCL)", status: "Adreno GPU 여유 메모리 모드로 다시 불러오는 중", args: strings(&["--device", "GPUOpenCL", "-ngl", "99", "-fa", "auto", "--fit-target", "2048"]), env: merged(&[&ocl_env], &[("LLAMA_ARG_LOAD_MODE", "none"), ("LLAMA_ARG_NO_MMAP", "1")]), timeout: 240_000, only_if_iova: false, only_if_ocl_retry: true, only_if_vk_retry: false });
     }
-    let cpu = if steps.is_empty() { "Snapdragon ARM64 CPU로 모델 불러오는 중" } else { "NPU/GPU를 쓸 수 없어 Snapdragon ARM64 CPU로 불러오는 중" };
-    steps.push(Step { backend: "cpu", label: "Snapdragon ARM64 CPU", status: cpu, args: strings(&["--device", "none", "-ngl", "0", "-fa", "on"]), env: Map::new(), timeout: 240_000, only_if_iova: false, only_if_ocl_retry: false });
+    if hw.get("vulkan").is_some_and(truthy) && !s.vulkan_failed.load(Ordering::SeqCst) {
+        let vk_label = if is_exynos { "Exynos GPU(Vulkan)" } else { "Vulkan GPU" };
+        let vk_status = if is_exynos { "Exynos GPU(Vulkan)로 모델 불러오는 중" } else { "Vulkan GPU로 모델 불러오는 중" };
+        steps.push(Step { backend: "vulkan", label: vk_label, status: vk_status, args: strings(&["--device", "Vulkan0", "-ngl", "99", "-fa", "auto", "--fit-target", "1024"]), env: merged(&[&vk_env], &[("LLAMA_ARG_LOAD_MODE", "none"), ("LLAMA_ARG_NO_MMAP", "1")]), timeout: 240_000, only_if_iova: false, only_if_ocl_retry: false, only_if_vk_retry: false });
+        steps.push(Step { backend: "vulkan-safe", label: vk_label, status: "Vulkan GPU 호환 모드로 다시 불러오는 중", args: strings(&["--device", "Vulkan0", "-ngl", "99", "-fa", "off", "--fit-target", "2048"]), env: merged(&[&vk_env], &[("LLAMA_ARG_LOAD_MODE", "none"), ("LLAMA_ARG_NO_MMAP", "1")]), timeout: 240_000, only_if_iova: false, only_if_ocl_retry: false, only_if_vk_retry: true });
+    }
+    let cpu_label = if is_exynos { "Exynos ARM64 CPU" } else if is_snapdragon { "Snapdragon ARM64 CPU" } else { "ARM64 CPU" };
+    let cpu_status = if steps.is_empty() {
+        if is_exynos { "Exynos ARM64 CPU로 모델 불러오는 중" } else if is_snapdragon { "Snapdragon ARM64 CPU로 모델 불러오는 중" } else { "ARM64 CPU로 모델 불러오는 중" }
+    } else {
+        "GPU/NPU를 쓸 수 없어 ARM64 CPU로 불러오는 중"
+    };
+    steps.push(Step { backend: "cpu", label: cpu_label, status: cpu_status, args: strings(&["--device", "none", "-ngl", "0", "-fa", "on"]), env: Map::new(), timeout: 240_000, only_if_iova: false, only_if_ocl_retry: false, only_if_vk_retry: false });
 
-    let (mut started, mut last, mut reason, mut iova, mut ocl_retry) = (None, None::<Failure>, String::new(), false, false);
+    let (mut started, mut last, mut reason, mut iova, mut ocl_retry, mut vk_retry) = (None, None::<Failure>, String::new(), false, false, false);
     for step in &steps {
-        if step.only_if_iova && !iova || step.only_if_ocl_retry && !ocl_retry {
+        if step.only_if_iova && !iova || step.only_if_ocl_retry && !ocl_retry || step.only_if_vk_retry && !vk_retry {
             continue;
         }
         status(step.status.into());
@@ -366,6 +396,18 @@ async fn start_android(app: &Arc<App>, model: &Value, file: &Path, generation: u
                         reason = (if error.oom { "GPU 메모리 부족" } else { "Adreno OpenCL 미지원" }).into();
                     }
                     "opencl-safe" => reason = "GPU 메모리 부족".into(),
+                    "vulkan" => {
+                        if error.oom || error.vk_error {
+                            vk_retry = true;
+                        } else if error.no_offload {
+                            s.vulkan_failed.store(true, Ordering::SeqCst);
+                        }
+                        reason = (if error.oom { "Vulkan GPU 메모리 부족" } else { "Vulkan GPU 미지원" }).into();
+                    }
+                    "vulkan-safe" => {
+                        s.vulkan_failed.store(true, Ordering::SeqCst);
+                        reason = (if error.oom { "Vulkan GPU 메모리 부족" } else { "Vulkan GPU 호환 실패" }).into();
+                    }
                     _ => {}
                 }
                 let _ = bridge(app, "/localai/stop", json!({})).await;

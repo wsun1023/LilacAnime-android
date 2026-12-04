@@ -63,8 +63,8 @@ fn android_presets() -> Vec<Map<String, Value>> {
     list.extend(all.iter().filter(|m| !FIRST.contains(&id(m).as_str())).cloned());
     for m in &mut list {
         let (note, ram) = match id(m).as_str() {
-            "gemma-4-e4b" => ("기본 · 5.2GB · 최고 정확도 · Snapdragon NPU/GPU (12GB+ 램 권장)", Some(10)),
-            "gemma-4-e2b" => ("3.4GB · 빠르고 가벼움 · Snapdragon NPU/GPU (8GB+ 램 권장)", None),
+            "gemma-4-e4b" => ("기본 · 5.2GB · 최고 정확도 · NPU/GPU 가속 (12GB+ 램 권장)", Some(10)),
+            "gemma-4-e2b" => ("3.4GB · 빠르고 가벼움 · NPU/GPU 가속 (8GB+ 램 권장)", None),
             "hy-mt2-1.8b" => ("1.1GB · 가장 가볍고 빠름 · 모바일 고속 번역", None),
             "aya-expanse-8b" => ("5.1GB · 정확함 · 형/누나 호칭 우수 · 12GB+ 램 권장", Some(10)),
             _ => continue,
@@ -364,7 +364,7 @@ fn target_url(url: &str) -> String {
     target(url)
 }
 
-/// The Snapdragon probe (asked once; a failed one is kept as unsupported).
+/// The hardware probe (asked once; a failed one is kept as unsupported).
 pub async fn probe(app: &App) -> Value {
     app.ipc
         .translate
@@ -373,7 +373,7 @@ pub async fn probe(app: &App) -> Value {
         .get_or_init(|| async {
             match app.bridge.post("/localai/probe", json!({}), Duration::from_secs(15)).await {
                 Ok(hw) => hw,
-                Err(error) => json!({ "supported": false, "hexagon": false, "opencl": false, "snapdragon": false, "error": error }),
+                Err(error) => json!({ "supported": false, "hexagon": false, "opencl": false, "vulkan": false, "snapdragon": false, "exynos": false, "error": error }),
             }
         })
         .await
@@ -384,6 +384,8 @@ fn runtime_label(hw: &Value) -> String {
     if !hw.get("supported").is_some_and(truthy) {
         return "64비트(arm64-v8a) 기기 필요".into();
     }
+    let is_exynos = hw.get("exynos").is_some_and(truthy);
+    let is_snapdragon = hw.get("snapdragon").is_some_and(truthy);
     let mut parts = Vec::new();
     if hw.get("hexagon").is_some_and(truthy) {
         parts.push("Hexagon NPU");
@@ -391,10 +393,19 @@ fn runtime_label(hw: &Value) -> String {
     if hw.get("opencl").is_some_and(truthy) {
         parts.push("Adreno GPU(OpenCL)");
     }
+    if hw.get("vulkan").is_some_and(truthy) {
+        parts.push(if is_exynos { "GPU(Vulkan)" } else { "Vulkan GPU" });
+    }
     if parts.is_empty() {
         parts.push("ARM64 CPU");
     }
-    let prefix = if hw.get("snapdragon").is_some_and(truthy) { "Snapdragon " } else { "" };
+    let prefix = if is_snapdragon {
+        "Snapdragon "
+    } else if is_exynos {
+        "Exynos "
+    } else {
+        ""
+    };
     let soc = hw.get("socModel").filter(|v| truthy(v)).map(|v| format!(" · {}", js_string(Some(v)))).unwrap_or_default();
     format!("{prefix}{}{soc} (내장)", parts.join(" + "))
 }
@@ -403,8 +414,17 @@ pub async fn runtime_status(app: &App) -> Value {
     let hw = probe(app).await;
     let label = runtime_label(&hw);
     let supported = hw.get("supported").is_some_and(truthy);
+    let kind = if hw.get("exynos").is_some_and(truthy) {
+        "exynos"
+    } else if hw.get("snapdragon").is_some_and(truthy) {
+        "snapdragon"
+    } else if hw.get("vulkan").is_some_and(truthy) {
+        "vulkan"
+    } else {
+        "android"
+    };
     json!({
-        "best": { "kind": "snapdragon", "label": label, "installed": supported },
+        "best": { "kind": kind, "label": label, "installed": supported },
         "installed": if supported { json!([label]) } else { json!([]) },
         "installing": null,
         "size": 0,

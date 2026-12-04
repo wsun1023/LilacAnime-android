@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.IBinder
 import android.os.Process
@@ -43,23 +44,42 @@ class LocalAiManager(private val appContext: Context) {
         val arm64 = LlamaNative.isArm64()
         val libDir = appContext.applicationInfo.nativeLibraryDir ?: ""
         val serverLibExists = libDir.isNotEmpty() && File(libDir, "libllama-server-impl.so").exists()
+        val vulkanLibExists = libDir.isNotEmpty() && File(libDir, "libggml-vulkan.so").exists()
         val hasHexagonLib = arm64 && LlamaNative.hasHexagon()
         val hasOpenClLib = arm64 && LlamaNative.hasOpenCL()
+        val hasVulkanFeature = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_LEVEL)
+        val hasVulkan = arm64 && vulkanLibExists && hasVulkanFeature && LlamaNative.hasVulkan()
         val socManufacturer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MANUFACTURER else Build.HARDWARE
         val socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else Build.BOARD
-        val isSnapdragon = listOf(socManufacturer, socModel, Build.HARDWARE, Build.BOARD)
-            .any { it.contains("qcom", ignoreCase = true) || it.contains("qualcomm", ignoreCase = true) || it.contains("snapdragon", ignoreCase = true) || it.startsWith("SM", ignoreCase = true) }
+        val socTokens = listOf(socManufacturer, socModel, Build.HARDWARE, Build.BOARD)
+        val isSnapdragon = socTokens.any {
+            it.contains("qcom", ignoreCase = true) ||
+                it.contains("qualcomm", ignoreCase = true) ||
+                it.contains("snapdragon", ignoreCase = true) ||
+                it.startsWith("SM", ignoreCase = true)
+        }
+        val isExynos = !isSnapdragon && !hasHexagonLib && socTokens.any {
+            it.contains("exynos", ignoreCase = true) ||
+                it.contains("samsung", ignoreCase = true) ||
+                it.startsWith("s5e", ignoreCase = true) ||
+                it.startsWith("erd", ignoreCase = true) ||
+                it.startsWith("universal", ignoreCase = true)
+        }
         val htpFiles = if (hexagonDirPath.isNotEmpty()) {
             File(hexagonDirPath).listFiles()?.filter { it.name.startsWith("libggml-htp-") }?.size ?: 0
         } else 0
+        val adrenoOpenCl = hasOpenClLib && (isSnapdragon || hasHexagonLib)
 
         return JSONObject()
             .put("supported", arm64 && serverLibExists)
             .put("arm64", arm64)
             .put("serverLib", serverLibExists)
             .put("snapdragon", isSnapdragon || hasHexagonLib)
+            .put("exynos", isExynos)
             .put("hexagon", hasHexagonLib && htpFiles > 0)
-            .put("opencl", hasOpenClLib)
+            .put("opencl", adrenoOpenCl)
+            .put("vulkan", hasVulkan)
             .put("socManufacturer", socManufacturer)
             .put("socModel", socModel)
             .put("hardware", Build.HARDWARE)
