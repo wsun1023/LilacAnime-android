@@ -678,6 +678,19 @@ pub async fn reset(app: &Arc<App>, anime: &Map<String, Value>) -> Value {
     resolve(app, anime).await
 }
 
+/// titles:reset-all (설정 > 한국어 제목 검색 > 전체 초기화): every cached display & Korean subtitle title goes; the page
+/// looks the titles on screen up again. The number of works that had one.
+pub fn reset_all(app: &Arc<App>) -> usize {
+    let count = with_store(app, |s| {
+        let count = s.len();
+        s.clear();
+        count
+    });
+    save_soon(app);
+    crate::ipc::subfind::clear_korean_titles(app);
+    count
+}
+
 /// titles:resolve: six at a time, up to 60, in the order they finish.
 pub async fn resolve_list(app: &Arc<App>, list: Option<&Value>) -> Value {
     let items: Vec<Map<String, Value>> = list.and_then(Value::as_array).map(|l| l.iter().take(60).map(|v| v.as_object().cloned().unwrap_or_default()).collect()).unwrap_or_default();

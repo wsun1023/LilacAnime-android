@@ -122,6 +122,7 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
         "tmdb:get" => jikan::tmdb_key(app),
         "tmdb:set" => meta::display::set_tmdb_key(app, opt(0)).await,
         "titles:resolve" => Ok(meta::display::resolve_list(app, opt(0)).await),
+        "titles:reset-all" => Ok(serde_json::json!(meta::display::reset_all(app))),
         "titles:reset" => {
             let anime = arg(0).as_object().cloned().unwrap_or_default();
             Ok(meta::display::reset(app, &anime).await)
