@@ -147,6 +147,7 @@
     tmdbKey: () => invoke('tmdb:get'),
     resolveTitles: (list) => invoke('titles:resolve', list),
     resetTitle: (anime) => invoke('titles:reset', anime),
+    resetAllTitles: () => invoke('titles:reset-all'),
     animeOverview: (anime) => invoke('anime:overview', anime),
     animeArtwork: (anime) => invoke('anime:artwork', anime),
     titleVariants: (query) => invoke('titles:variants', query),

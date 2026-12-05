@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.drawable.GradientDrawable
@@ -88,13 +89,12 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        WindowCompat.setDecorFitsSystemWindows(window, true)
-        window.statusBarColor = Color.parseColor("#121212")
-        window.navigationBarColor = Color.parseColor("#121212")
-
-        rootLayout = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#121212"))
-        }
+        // Edge to edge on every version (Android 15 forces it anyway): the bars, the cutout and the keyboard are kept clear by
+        // the root's padding (the insets listener below), so in fullscreen the video can reach the camera cutout's side too.
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        rootLayout = FrameLayout(this)
+        // First paint follows the system's light/dark mode; the page's saved theme then calls applyTheme again.
+        applyTheme((resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) != Configuration.UI_MODE_NIGHT_YES)
 
         // Hidden WebView host (full viewport behind opaque mainWebView so Chromium does not throttle iframes/autoplay)
         hiddenContainer = FrameLayout(this).apply {
@@ -112,7 +112,7 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            setBackgroundColor(Color.parseColor("#121212"))
+            setBackgroundColor(themeBackground)
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -207,7 +207,8 @@ class MainActivity : AppCompatActivity() {
         splashView = FrameLayout(this).apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.parseColor("#181520"), Color.parseColor("#121212"))
+                if (themeBackground == Color.parseColor("#121212")) intArrayOf(Color.parseColor("#181520"), themeBackground)
+                else intArrayOf(Color.WHITE, themeBackground)
             )
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -249,7 +250,7 @@ class MainActivity : AppCompatActivity() {
             // Only shown if startup fails with an error
             splashStatus = TextView(this@MainActivity).apply {
                 visibility = View.GONE
-                setTextColor(Color.parseColor("#D0CDD6"))
+                setTextColor(Color.parseColor(if (themeBackground == Color.parseColor("#121212")) "#D0CDD6" else "#4A4652"))
                 textSize = 13f
                 gravity = Gravity.CENTER
                 layoutParams = FrameLayout.LayoutParams(
@@ -361,7 +362,7 @@ class MainActivity : AppCompatActivity() {
                         .put("downloads", downloadsDir.absolutePath)
                         .put("temp", tempDir.absolutePath)
                         .put("bridge", "http://127.0.0.1:${bridgeServer.port}")
-                        .put("version", pInfo.versionName ?: "0.0.3")
+                        .put("version", pInfo.versionName ?: "0.0.5")
                 )
                 if (rustServer == null) {
                     runOnUiThread {
@@ -462,6 +463,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private var isPlayerFullscreen = false
+    /** The theme's background (applyTheme); in the player's fullscreen the window is black instead. */
+    private var themeBackground = Color.parseColor("#121212")
     private var isVideoKeepScreenOn = false
     @Volatile
     private var currentBrightnessOverride = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
@@ -525,6 +528,8 @@ class MainActivity : AppCompatActivity() {
             controller.show(WindowInsetsCompat.Type.systemBars())
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
+        // In fullscreen whatever the video does not cover (the camera cutout's strip included) is black, not the theme's colour.
+        paintBackground()
         // The padding follows the fullscreen state at once (the insets listener reads isPlayerFullscreen).
         if (::rootLayout.isInitialized) ViewCompat.requestApplyInsets(rootLayout)
         syncKeepScreenOn()
@@ -532,13 +537,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyTheme(light: Boolean) {
         val bg = if (light) Color.parseColor("#F5F4F8") else Color.parseColor("#121212")
+        themeBackground = bg
         window.statusBarColor = bg
         window.navigationBarColor = bg
         // On Android 15 the bar colours above are ignored: what shows behind the bars is the root's own colour.
-        if (::rootLayout.isInitialized) rootLayout.setBackgroundColor(bg)
+        paintBackground()
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.isAppearanceLightStatusBars = light
         controller.isAppearanceLightNavigationBars = light
+    }
+
+    private fun paintBackground() {
+        // Only the root's colour: swapping the window's own background while playing redid its surface (flicker, black video).
+        val bg = if (isPlayerFullscreen) Color.BLACK else themeBackground
+        if (::rootLayout.isInitialized) rootLayout.setBackgroundColor(bg)
     }
 
     override fun onDestroy() {

@@ -79,6 +79,12 @@ pub fn clear_korean_title_for(app: &App, anime: &Map<String, Value>) {
     }
 }
 
+/// Every Korean subtitle title, in memory and on disk (titles:reset-all).
+pub fn clear_korean_titles(app: &App) {
+    state(app).korean_titles.lock().unwrap().clear();
+    write_cache(app, KOREAN_TITLE_FILE, &Map::new());
+}
+
 pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answer> {
     let arg = |i: usize| args.get(i).unwrap_or(&Value::Null);
     Some(match channel {

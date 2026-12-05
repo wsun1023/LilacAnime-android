@@ -58,7 +58,10 @@ async function resolvePendingTitles(){
   }));
 }
 function refreshTitleElements(keys=null){
-  $$('[data-title-for]').forEach(el=>{const key=el.dataset.titleFor;if(keys&&!keys.includes(key))return;const a=titleAnime.get(key);if(a)el.textContent=titleOf(a)});
+  // Only the given works' elements, and only when the text changes: after 한국어 제목 전체 초기화 hundreds of answers come
+  // in, and rewriting every title on each one kept the page busy enough to stall the video.
+  const elements=keys?keys.flatMap(key=>[...document.querySelectorAll(`[data-title-for="${CSS.escape(key)}"]`)]):$$('[data-title-for]');
+  elements.forEach(el=>{const a=titleAnime.get(el.dataset.titleFor);if(!a)return;const text=titleOf(a);if(el.textContent!==text)el.textContent=text});
   if(!keys||(currentPlaybackContext?.anime&&keys.includes(animeTitleKey(currentPlaybackContext.anime))))updatePlayerTitle();
 }
 // A saved item's title in the current language; items without anime info keep the name they were saved with.
@@ -153,7 +156,7 @@ function toggleLibrary(a, button) {
   else{state.library.unshift({...normalize(a),savedAt:Date.now()});updateLibraryButton(button,true,!button?.classList.contains('heart'));toast('내 목록에 추가했어요.');}
   store.set('library',state.library); renderLibrary();
 }
-function downloadStatusText(job){if(job.missing)return '영상 파일을 찾을 수 없어요 · 옮겼다면 위의 "저장 폴더 바꾸기"로 그 폴더를 골라 주세요';return job.status==='completed'?job.stage==='subtitle'?'다운로드 완료 · 자막 찾는 중':job.stage==='translate'?`다운로드 완료 · 자막 트랙 번역 중 (${job.translateProgress||''})`:job.subtitlePath?'다운로드 완료 · 자막 포함':'다운로드 완료':job.status==='downloading'?`${job.progress||0}% 다운로드 중`:job.status==='resolving'?'영상 주소 확인 중':job.status==='queued'?'대기 중':job.status==='paused'?'일시 중지':job.status==='failed'?`실패 · ${job.error||'다시 시도해 주세요'}`:job.status}
+function downloadStatusText(job){if(job.missing)return '영상 파일을 찾을 수 없어요';return job.status==='completed'?job.stage==='subtitle'?'다운로드 완료 · 자막 찾는 중':job.stage==='translate'?`다운로드 완료 · 자막 트랙 번역 중 (${job.translateProgress||''})`:job.subtitlePath?'다운로드 완료 · 자막 포함':'다운로드 완료':job.status==='downloading'?`${job.progress||0}% 다운로드 중`:job.status==='resolving'?'영상 주소 확인 중':job.status==='queued'?'대기 중':job.status==='paused'?'일시 중지':job.status==='failed'?`실패 · ${job.error||'다시 시도해 주세요'}`:job.status}
 // Titles saved with a download fill in for lookups that are unavailable offline.
 function seedDownloadTitles(){for(const job of state.downloads){const titles=job.displayTitles;if(!job.anime||!titles||!(titles.ko||titles.en))continue;const key=animeTitleKey(job.anime),known=displayTitles.get(key);if(!known?.ko&&!known?.en)displayTitles.set(key,{ko:titles.ko||'',en:titles.en||''})}}
 // A downloaded episode playing now is let go first: Windows keeps an open file, so its video stayed on disk.
@@ -1441,7 +1444,7 @@ async function init(){
   state.downloads=await window.lilac.downloads();renderDownloads();
   state.history=state.history.filter(item=>!/^http:\/\/127\.0\.0\.1:\d+\/__flix\//i.test(item.src||''));store.set('history',state.history);
   renderContinue(); renderLibrary();
-  $('#contentSource').value=state.source;$('#themeSelect').value=localStorage.getItem('theme')||'dark';$('#titleLanguage').value=titleLanguage();$('#startView').value=startView();const savedSpeed=Number(localStorage.getItem('defaultSpeed')||1),speedIndex=Math.max(0,SPEED_OPTIONS.indexOf(savedSpeed));$('#defaultSpeed').value=String(speedIndex);$('#speed').value=String(savedSpeed);$('#speedLabel').textContent=`${savedSpeed.toFixed(2)}x`;$('#defaultQuality').value=localStorage.getItem('defaultQuality')||'1080p';$('#playerStart').value=localStorage.getItem('playerStart')==='window'?'window':'fullscreen';$('#subtitleSource').value=settingsSubtitleSource();$('#subtitleSize').value=localStorage.getItem('subtitleSize')||'100';$('#subtitleLineHeight').value=String(subtitleLineHeight()||160);$('#subtitleLineHeightLabel').textContent=lineHeightLabel(subtitleLineHeight());$('#subtitleSync').value=localStorage.getItem('subtitleSync')||'0';$('#vttBold').checked=localStorage.getItem('vttBold')!=='false';$('#vttOutline').value=localStorage.getItem('vttOutline')||'2';$('#subtitlePosition').value=localStorage.getItem('subtitlePosition')||'15';$('#seekSeconds').value=localStorage.getItem('seekSeconds')||'10';$('#opedAudioAnalysis').checked=localStorage.getItem('opedAudioAnalysis')!=='false';$('#subtitleSizeLabel').textContent=`${$('#subtitleSize').value}%`;$('#subtitleSyncLabel').textContent=`${$('#subtitleSync').value} ms`;$('#outlineLabel').textContent=Number($('#vttOutline').value).toFixed(1);$('#positionLabel').textContent=`${$('#subtitlePosition').value}%`;syncSettingChoices();
+  $('#contentSource').value=state.source;$('#themeSelect').value=localStorage.getItem('theme')||'system';$('#titleLanguage').value=titleLanguage();$('#startView').value=startView();const savedSpeed=Number(localStorage.getItem('defaultSpeed')||1),speedIndex=Math.max(0,SPEED_OPTIONS.indexOf(savedSpeed));$('#defaultSpeed').value=String(speedIndex);$('#speed').value=String(savedSpeed);$('#speedLabel').textContent=`${savedSpeed.toFixed(2)}x`;$('#defaultQuality').value=localStorage.getItem('defaultQuality')||'1080p';$('#playerStart').value=localStorage.getItem('playerStart')==='window'?'window':'fullscreen';$('#subtitleSource').value=settingsSubtitleSource();$('#subtitleSize').value=localStorage.getItem('subtitleSize')||'100';$('#subtitleLineHeight').value=String(subtitleLineHeight()||160);$('#subtitleLineHeightLabel').textContent=lineHeightLabel(subtitleLineHeight());$('#subtitleSync').value=localStorage.getItem('subtitleSync')||'0';$('#vttBold').checked=localStorage.getItem('vttBold')!=='false';$('#vttOutline').value=localStorage.getItem('vttOutline')||'2';$('#subtitlePosition').value=localStorage.getItem('subtitlePosition')||'15';$('#seekSeconds').value=localStorage.getItem('seekSeconds')||'10';$('#opedAudioAnalysis').checked=localStorage.getItem('opedAudioAnalysis')!=='false';$('#subtitleSizeLabel').textContent=`${$('#subtitleSize').value}%`;$('#subtitleSyncLabel').textContent=`${$('#subtitleSync').value} ms`;$('#outlineLabel').textContent=Number($('#vttOutline').value).toFixed(1);$('#positionLabel').textContent=`${$('#subtitlePosition').value}%`;syncSettingChoices();
   // 설정 > 시작 화면: shown at once; the home lists still load behind it.
   if(startView()!=='home')switchView(startView());
   // The last lists of this source show at once (startup, a source switch) while the fresh ones load.
@@ -1487,11 +1490,6 @@ $('#seeAllSeason').onclick=()=>showHomeList(state.current,'이번 시즌 신작'
 $('#seeAllAiring').onclick=()=>showHomeList(state.airing,'방영 중');
 $('#seeAllTop').onclick=()=>showHomeList(state.top,'인기 애니메이션');
 $$('[data-library-tab]').forEach(button=>button.onclick=()=>{$$('[data-library-tab]').forEach(x=>x.classList.toggle('selected',x===button));$('#savedLibraryPanel').classList.toggle('hidden',button.dataset.libraryTab!=='saved');$('#downloadsPanel').classList.toggle('hidden',button.dataset.libraryTab!=='downloads')});
-$('#openDownloadFolder').onclick=()=>window.lilac.openDownloadsFolder();
-// 저장 폴더: where new episodes go; picking the folder the series folders were moved to (an external drive) finds them again.
-const renderDownloadRoot=()=>window.lilac.downloadRoot().then(root=>{$('#downloadRootText').textContent=root?`저장 폴더: ${root}`:'저장 폴더를 선택해 주세요.';$('#downloadRootText').title=root||''}).catch(()=>{});
-renderDownloadRoot();
-$('#changeDownloadRoot').onclick=async()=>{try{const result=await window.lilac.chooseDownloadRoot();if(!result)return;renderDownloadRoot();toast(result.found?`옮긴 회차 ${result.found}개를 새 폴더에서 찾았어요.${result.missing?` ${result.missing}개는 아직 못 찾았어요.`:''}`:result.missing?`이 폴더에서 못 찾은 회차가 ${result.missing}개 있어요. 작품 폴더째 옮겼는지 확인해 주세요.`:'저장 폴더를 바꿨어요. 새로 받는 회차는 여기에 저장돼요.')}catch(error){toast(`폴더를 바꾸지 못했습니다: ${ipcMessage(error)}`)}};
 // 목록 비우기: the list only; the videos stay in the folder, and episodes being downloaded stay in the list.
 $('#clearDownloads').onclick=()=>{const count=state.downloads.filter(job=>!['queued','resolving','downloading'].includes(job.status)).length;if(!count){toast('비울 다운로드가 없어요.');return}$('#clearDownloadsText').textContent=`다운로드 ${count}개를 목록에서 지울까요?`;$('#clearDownloadsDialog').showModal()};
 $('#clearDownloadsCancel').onclick=()=>$('#clearDownloadsDialog').close();
@@ -1499,7 +1497,7 @@ $('#confirmCancel').onclick=()=>$('#confirmDialog').close();$('#confirmOk').oncl
 $('#clearDownloadsList').onclick=async()=>{$('#clearDownloadsDialog').close();try{const count=await window.lilac.clearDownloads();toast(`다운로드 목록 ${count}개를 비웠어요. 영상 파일은 폴더에 남아 있어요.`)}catch(error){toast(`비우지 못했습니다: ${ipcMessage(error)}`)}};
 window.lilac.onDownloadsChanged(downloads=>{state.downloads=downloads;renderDownloads()});
 $('#globalSearch').addEventListener('keydown',e=>{if(e.key==='Enter')doSearch(e.target.value)});$('#pageSearch').addEventListener('keydown',e=>{if(e.key==='Enter')doSearch(e.target.value)});$('#searchButton').onclick=()=>doSearch($('#pageSearch').value);
-applyTheme(localStorage.getItem('theme')||'dark');
+applyTheme(localStorage.getItem('theme')||'system');matchMedia('(prefers-color-scheme: light)').addEventListener('change',()=>{if((localStorage.getItem('theme')||'system')==='system')applyTheme('system')});
 
 $('#openVideo').onclick=async()=>{const src=await window.lilac.chooseVideo();if(src)play(src,decodeURIComponent(src.split('/').pop()))};$('#playUrl').onclick=()=>{const url=$('#streamUrl').value.trim();if(/^https?:\/\//i.test(url))play(url,'직접 스트림');else toast('올바른 https 영상 주소를 입력하세요.')};
 $('#openSubtitle').onclick=async()=>{const file=await window.lilac.chooseSubtitleDetails();if(!file)return;currentPlaybackContext.manualSubtitle=true;currentSubtitlePath=file.path;attachSubtitle(file.url,'사용자 자막',{path:file.path,assUrl:file.assUrl,assPath:file.assPath,fonts:file.fonts,source:'user'})};
@@ -1744,6 +1742,7 @@ $('#localRuntimeInstall').onclick=async()=>{
 };
 window.lilac.onLocalRuntimeProgress(value=>{if(localRuntimeState)renderLocalRuntime({...localRuntimeState,installing:value})});
 $('#addLocalModel').onclick=async()=>{try{const value=await window.lilac.addLocalModelFile();if(value)renderTranslationSettings(value)}catch(error){toast(ipcMessage(error))}};
+$('#resetAllTitles').onclick=async()=>{if(!await askConfirm('저장해 둔 모든 작품의 한국어 제목을 지우고 다시 찾습니다.',{title:'한국어 제목 전체 초기화',ok:'전체 초기화',danger:true}))return;const button=$('#resetAllTitles');button.disabled=true;try{const count=await window.lilac.resetAllTitles();displayTitles.clear();pendingTitles.clear();refreshTitleElements();toast(`한국어 제목 ${Number(count)||0}개를 초기화했어요. 화면의 제목을 다시 찾는 중이에요.`)}catch(e){toast(`제목을 초기화하지 못했어요: ${ipcMessage(e)}`)}finally{button.disabled=false}};
 $('#saveTmdbKey').onclick=async()=>{const button=$('#saveTmdbKey');button.disabled=true;$('#tmdbKeyState').textContent='키를 확인하는 중...';try{const value=await window.lilac.setTmdbKey($('#tmdbKey').value);renderTmdbState(value,value.key?'키를 확인하고 저장했습니다.':undefined);toast('TMDB 설정을 저장했습니다.')}catch(e){$('#tmdbKeyState').textContent=`저장하지 못했습니다: ${String(e.message||e).replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'')}`}finally{button.disabled=false}};
 window.lilac.onUpdateState(renderUpdate);window.lilac.updateState().then(value=>{$('#appVersion').textContent=`Version ${value.current}`;renderUpdate(value);showChangelogIfUpdated(value.current)});
 // Release notes (GitHub Markdown) as plain HTML: headings, lists, paragraphs, bold, code and https links.

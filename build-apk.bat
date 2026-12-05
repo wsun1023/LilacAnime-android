@@ -13,8 +13,8 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-copy /Y "%~dp0app\build\outputs\apk\release\app-release.apk" "%~dp0LilacAnime-v0.0.3.apk" >nul
+copy /Y "%~dp0app\build\outputs\apk\release\app-release.apk" "%~dp0LilacAnime-v0.0.6.apk" >nul
 
 echo.
-echo [OK] Built: %~dp0LilacAnime-v0.0.3.apk
+echo [OK] Built: %~dp0LilacAnime-v0.0.6.apk
 pause
