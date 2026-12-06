@@ -1086,7 +1086,7 @@ $('#playerSettingsButton').onclick = () => openPlayerSettings(!playerSettingsOpe
 // work unchanged (timeupdate, play, pause and ended are sent from the TV's status). The next episode the player loads
 // goes to the TV too; when casting ends the phone plays on from where the TV was.
 // var: applyVttLayout (above) may run before this line does.
-var cast = { state: 'unavailable', device: '', loadedSrc: null, remoteUrl: '', position: 0, rate: 1, sentVtt: '', refreshTimer: null, refreshedAt: 0, follow: false, player: 'idle', idleReason: '', pendingPosition: null, seekTimer: null, seekUntil: 0, sendingSrc: null, native: null };
+var cast = { state: 'unavailable', device: '', loadedSrc: null, remoteUrl: '', position: 0, rate: 1, sentVtt: '', refreshTimer: null, refreshedAt: 0, follow: false, player: 'idle', idleReason: '', pendingPosition: null, seekTimer: null, seekUntil: 0, sendingSrc: null, native: null, retriedAt: 0 };
 const castTime = seconds => {
   const ms = Math.max(0, Math.round(seconds * 1000)), pad = (n, w = 2) => String(n).padStart(w, '0');
   return `${pad(Math.floor(ms / 3600000))}:${pad(Math.floor(ms / 60000) % 60)}:${pad(Math.floor(ms / 1000) % 60)}.${pad(ms % 1000, 3)}`;
@@ -1143,11 +1143,33 @@ function stopFollowing(message) {
   Object.assign(cast, { follow: false, player: 'idle', pendingPosition: null, sendingSrc: null });
   clearTimeout(cast.refreshTimer); cast.refreshTimer = null; clearTimeout(cast.seekTimer);
   showCastOverlay();
-  if (!mine) return;
+  if (!mine) { if (message) toast(message); return; }
   cast.native.setTime(position);
   hlsPlayer?.startLoad(position);
   if (document.body.classList.contains('player-mode')) cast.native.play().catch(() => {});
   toast(message);
+}
+// An episode resolved again (a stream address that ran out) goes back to the TV from position: the player follows the TV, so the episode it loads is sent there (loadedmetadata below).
+function replayEpisode(saved, position) {
+  const episode = saved.episode, episodes = saved.seriesEpisodes || [], title = saved.subtitleTitle || $('#playerTitle').textContent.split(' · ')[0];
+  const context = { episode, subtitleTitle: title, image: saved.image || '', seriesEpisodes: episodes, comparisonEpisodes: nearbyEpisodes(episodes, episode), resolveKind: saved.resolveKind, anime: saved.anime, resumeSeconds: position > 0 ? position : undefined };
+  return resolveIntoPlayer(() => context.resolveKind === 'linkkf' ? window.lilac.linkkfResolve(episode) : window.lilac.providerResolve(episode), `${title} · ${episodeTitle(episode)}`, context, title, episodeNumberOf(episode) || 1)
+    .catch(() => {}).finally(() => { if (!currentPlaybackContext?.currentUrl) stopFollowing(''); });
+}
+// The TV could not play the episode: never reached the phone (another network, AP isolation, a VPN), or the stream
+// stopped working (an address that ran out: resolved again once a minute at most).
+const CAST_WIFI_HELP = 'TV가 폰에 접속하지 못했습니다. 폰과 TV가 같은 Wi-Fi인지, VPN·게스트 Wi-Fi가 아닌지 확인하세요';
+async function castFailed() {
+  const stats = await window.lilac.castStats?.().catch(() => null);
+  if (stats && !stats.hits) return void (cast.follow ? stopFollowing(CAST_WIFI_HELP) : toast(CAST_WIFI_HELP));
+  if (!castingThis()) return;
+  const context = currentPlaybackContext;
+  if (context?.episode && !context.offline && Date.now() - cast.retriedAt > 60000) {
+    cast.retriedAt = Date.now();
+    toast('TV 재생이 끊겨 영상 주소를 다시 받아옵니다');
+    return void replayEpisode(context, cast.position);
+  }
+  stopFollowing('TV에서 재생하지 못해 폰에서 이어서 재생합니다');
 }
 function castSeek(value) {
   const time = Math.max(0, Number(value) || 0);
@@ -1198,21 +1220,23 @@ function applyCastState(next) {
 }
 // The TV's player state as the events #video would have sent.
 function applyCastStatus(event) {
-  if (event.rate) cast.rate = event.rate;
-  if (Number.isFinite(event.position) && Date.now() > cast.seekUntil) cast.position = event.position;
   const was = cast.player, now = event.playerState || 'idle', video = $('#video');
+  if (event.rate) cast.rate = event.rate;
+  if (now !== 'idle' && Number.isFinite(event.position) && Date.now() > cast.seekUntil) cast.position = event.position;
   cast.idleReason = event.idleReason || '';
   if (!castingThis() || (event.url && cast.remoteUrl && event.url !== cast.remoteUrl)) return;
   cast.player = now;
   if (now === 'playing' && was !== 'playing') { video.dispatchEvent(new Event('play')); video.dispatchEvent(new Event('playing')); }
   else if (now === 'paused' && was !== 'paused') video.dispatchEvent(new Event('pause'));
   else if (now === 'idle' && was !== 'idle' && cast.idleReason === 'finished') video.dispatchEvent(new Event('ended'));
+  else if (now === 'idle' && was !== 'idle' && cast.idleReason === 'error') castFailed();
 }
 window.lilac.onCastEvent?.(event => {
   if (event?.type === 'state') applyCastState(event);
   else if (event?.type === 'loaded') {
-    if (!event.ok) return;
+    if (!event.ok) { cast.sendingSrc = null; return void castFailed(); }
     cast.loadedSrc = event.src || null; cast.sendingSrc = null;
+    if (event.url) cast.remoteUrl = event.url;
     if (cast.loadedSrc && cast.loadedSrc === currentPlaybackContext?.currentUrl) {
       if (!event.refresh) cast.player = 'buffering';
       cast.follow = true; cast.native.pause(); hlsPlayer?.stopLoad();
@@ -1226,7 +1250,7 @@ window.lilac.onCastEvent?.(event => {
   else if (event?.type === 'ended') {
     if (cast.follow) stopFollowing('TV 전송이 끝나 폰에서 이어서 재생합니다'); else toast('TV 연결이 끊겼습니다');
     cast.loadedSrc = null;
-  } else if (event?.type === 'error') toast(`TV에서 재생하지 못했습니다${event.message ? ` (${event.message})` : ''}`);
+  } else if (event?.type === 'error' && !castingThis()) toast(`TV에서 재생하지 못했습니다${event.message ? ` (${event.message})` : ''}`);
 });
 window.lilac.castState?.().then(applyCastState).catch(() => applyCastState(null));
 // Another episode loaded while following the TV goes to the TV, from the place the player would have resumed at.

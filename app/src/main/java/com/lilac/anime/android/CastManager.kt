@@ -1,6 +1,9 @@
 package com.lilac.anime.android
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.util.Log
@@ -71,21 +74,33 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
     private var pending: JSONObject? = null
     private var watched: RemoteMediaClient? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var castHost: String? = null
+    private var networkWatch: ConnectivityManager.NetworkCallback? = null
     private val events = Executors.newSingleThreadExecutor()
 
     private val sessionListener = object : SessionManagerListener<CastSession> {
         override fun onSessionStarted(session: CastSession, sessionId: String) = connected(session)
-        override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) = connected(session)
+        override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {
+            Log.i(TAG, "session resumed (suspended: $wasSuspended)")
+            connected(session)
+        }
         override fun onSessionStartFailed(session: CastSession, error: Int) {
             pending = null
             toast("TV 연결 실패 (코드 $error)")
         }
-        override fun onSessionEnded(session: CastSession, error: Int) = disconnected()
+        override fun onSessionEnded(session: CastSession, error: Int) {
+            Log.i(TAG, "session ended ($error)")
+            disconnected()
+        }
         override fun onSessionStarting(session: CastSession) {}
         override fun onSessionEnding(session: CastSession) {}
         override fun onSessionResuming(session: CastSession, sessionId: String) {}
-        override fun onSessionResumeFailed(session: CastSession, error: Int) {}
-        override fun onSessionSuspended(session: CastSession, reason: Int) {}
+        override fun onSessionResumeFailed(session: CastSession, error: Int) {
+            Log.w(TAG, "session resume failed ($error)")
+        }
+        override fun onSessionSuspended(session: CastSession, reason: Int) {
+            Log.w(TAG, "session suspended ($reason)")
+        }
     }
 
     private val stateListener = CastStateListener { post(stateJson()) }
@@ -125,6 +140,7 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
         context?.removeCastStateListener(stateListener)
         unwatch()
         releaseWifi()
+        unwatchNetwork()
         events.shutdown()
     }
 
@@ -201,6 +217,7 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
 
     private fun connected(session: CastSession) {
         acquireWifi()
+        watchNetwork()
         watch(session.remoteMediaClient)
         post(stateJson())
         val body = pending ?: return
@@ -212,6 +229,7 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
         pending = null
         unwatch()
         releaseWifi()
+        unwatchNetwork()
         post(stateJson())
         post(JSONObject().put("type", "ended"))
     }
@@ -259,11 +277,12 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
             .setPlaybackRate(body.optDouble("rate", 1.0).coerceIn(0.5, 2.0))
             .apply { if (subtitle?.optBoolean("enabled", true) == true) setActiveTrackIds(longArrayOf(SUBTITLE_TRACK)) }
             .build()
+        castHost = Uri.parse(body.optString("url")).host?.trim('[', ']')
         Log.i(TAG, "load ${body.optString("contentType")} ${body.optString("url")}")
         client.load(request).setResultCallback { result ->
             val ok = result.status.isSuccess
             Log.i(TAG, "load result: ${result.status.statusCode} ${result.mediaError?.detailedErrorCode ?: ""}")
-            post(JSONObject().put("type", "loaded").put("ok", ok).put("src", body.optString("src")).put("code", result.status.statusCode).put("refresh", body.optBoolean("refresh")))
+            post(JSONObject().put("type", "loaded").put("ok", ok).put("src", body.optString("src")).put("url", body.optString("url")).put("code", result.status.statusCode).put("refresh", body.optBoolean("refresh")))
             if (!ok) toast("TV 전송 실패 (코드 ${result.status.statusCode})")
         }
     }
@@ -345,6 +364,37 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
     private fun releaseWifi() {
         wifiLock?.takeIf { it.isHeld }?.release()
         wifiLock = null
+    }
+
+    /** The TV reads from this phone's LAN address: once no network has it (Wi-Fi changed, a new address), the cast ends. */
+    @Suppress("DEPRECATION")
+    private fun watchNetwork() {
+        if (networkWatch != null) return
+        val connectivity = activity.applicationContext.getSystemService(ConnectivityManager::class.java) ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = check()
+            override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = check()
+            override fun onLost(network: Network) = check()
+            private fun check() {
+                val host = castHost ?: return
+                val addresses = connectivity.allNetworks.flatMap { connectivity.getLinkProperties(it)?.linkAddresses.orEmpty() }
+                if (addresses.any { it.address.hostAddress?.substringBefore('%') == host }) return
+                Log.w(TAG, "LAN address $host is gone: ending the cast")
+                castHost = null
+                activity.runOnUiThread {
+                    toast("Wi-Fi가 바뀌어 TV 전송을 끝냈습니다")
+                    context?.sessionManager?.endCurrentSession(true)
+                }
+            }
+        }
+        runCatching { connectivity.registerDefaultNetworkCallback(callback) }.onSuccess { networkWatch = callback }
+    }
+
+    private fun unwatchNetwork() {
+        val callback = networkWatch ?: return
+        networkWatch = null
+        castHost = null
+        runCatching { activity.applicationContext.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback) }
     }
 
     private fun post(payload: JSONObject) {
