@@ -281,6 +281,7 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
         Log.i(TAG, "load ${body.optString("contentType")} ${body.optString("url")}")
         client.load(request).setResultCallback { result ->
             val ok = result.status.isSuccess
+            if (ok && subtitle != null) client.setTextTrackStyle(subtitleStyle(subtitle.optJSONObject("style") ?: JSONObject()))
             Log.i(TAG, "load result: ${result.status.statusCode} ${result.mediaError?.detailedErrorCode ?: ""}")
             post(JSONObject().put("type", "loaded").put("ok", ok).put("src", body.optString("src")).put("url", body.optString("url")).put("code", result.status.statusCode).put("refresh", body.optBoolean("refresh")))
             if (!ok) toast("TV 전송 실패 (코드 ${result.status.statusCode})")
@@ -303,7 +304,9 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
         fontGenericFamily = TextTrackStyle.FONT_FAMILY_SANS_SERIF
         fontStyle = if (style.optBoolean("bold", true)) TextTrackStyle.FONT_STYLE_BOLD else TextTrackStyle.FONT_STYLE_NORMAL
         foregroundColor = 0xFFFFFFFF.toInt()
-        backgroundColor = 0x00000000
+        // 0 means "not set" to the receiver (its default is a black box): a transparent color that is not 0.
+        backgroundColor = 0x00FFFFFF
+        windowColor = 0x00FFFFFF
         windowType = TextTrackStyle.WINDOW_TYPE_NONE
         edgeType = if (style.optDouble("outline", 2.0) > 0) TextTrackStyle.EDGE_TYPE_OUTLINE else TextTrackStyle.EDGE_TYPE_NONE
         edgeColor = 0xFF000000.toInt()
