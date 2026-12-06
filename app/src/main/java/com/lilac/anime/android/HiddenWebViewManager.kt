@@ -221,6 +221,15 @@ class HiddenWebViewManager(
                         }
                     }
                     webViewClient = object : WebViewClient() {
+                        // Unhandled, a killed renderer takes the whole app process with it (see MainActivity).
+                        override fun onRenderProcessGone(view: WebView?, detail: android.webkit.RenderProcessGoneDetail?): Boolean {
+                            view?.let {
+                                (it.parent as? ViewGroup)?.removeView(it)
+                                it.destroy()
+                            }
+                            return true
+                        }
+
                         override fun shouldOverrideUrlLoading(
                             view: WebView?,
                             request: WebResourceRequest?

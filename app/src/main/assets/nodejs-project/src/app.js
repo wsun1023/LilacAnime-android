@@ -668,7 +668,9 @@ function play(src,name='직접 재생',context={}) {
     hlsPlayer.on(Hls.Events.FRAG_CHANGED,(_,{frag})=>{recovery.network=0;recovery.media=0;if(recovery.anchor!==null&&frag.sn>recovery.anchor){recovery.anchor=null;recovery.back=0}});
     hlsPlayer.on(Hls.Events.FRAG_BUFFERED,(_,{frag})=>{if(frag.type==='main'&&frag.sn!==recovery.lastSn)recovery.lastSn=null});
     hlsPlayer.on(Hls.Events.ERROR,(_,data)=>{
-      if(!hlsPlayer)return;
+      // While the TV plays the episode the phone's player is stopped: its recovery would seek the TV (currentTime) or
+      // load here again.
+      if(!hlsPlayer||(typeof castFollowing==='function'&&castFollowing()))return;
       if(data.details===Hls.ErrorDetails.FRAG_PARSING_ERROR&&data.frag?.type==='main'){
         // hls.js asks for a failed fragment again by itself before the restart takes effect; those are not counted.
         if(recovery.lastSn===data.frag.sn&&!data.fatal)return;
@@ -684,6 +686,8 @@ function play(src,name='직접 재생',context={}) {
         return;
       }
       if(!data.fatal)return;
+      // The local FlixCloud proxy answers 429 while the CDN blocks this device: asking again only prolongs it.
+      if(data.type===Hls.ErrorTypes.NETWORK_ERROR&&data.response?.code===429&&/\/__flix\//.test(data.frag?.url||data.url||'')){hlsPlayer.stopLoad();const message='영상 서버(FlixCloud)가 이 기기의 요청을 일시적으로 막았습니다. 10~20분 뒤 다시 시도하거나 다른 콘텐츠 소스로 재생해 주세요.';$('#downloadStatus').textContent=message;toast(message);return}
       if(data.type===Hls.ErrorTypes.NETWORK_ERROR&&recovery.network<3){recovery.network++;$('#downloadStatus').textContent='영상 서버에 다시 연결하는 중...';hlsPlayer.startLoad();return}
       if(data.type===Hls.ErrorTypes.MEDIA_ERROR&&recovery.media<3){recovery.media++;if(recovery.media===2)hlsPlayer.swapAudioCodec();$('#downloadStatus').textContent='재생 오류를 복구하는 중...';hlsPlayer.recoverMediaError();return}
       {const detail=data.details||data.type||'unknown',status=data.response?.code||data.response?.status||'',reason=data.reason||data.error?.message||'';const message=[detail,status&&`HTTP ${status}`,reason].filter(Boolean).join(' · ');$('#downloadStatus').textContent=`HLS 오류: ${message}`;toast(`HLS 재생 오류: ${message}`)}});
@@ -1348,7 +1352,9 @@ async function selectSubtitleTrack(track,{auto=false,notice=''}={}){
 }
 function formatTime(value){if(!Number.isFinite(value))return '00:00';const seconds=Math.max(0,Math.floor(value)),h=Math.floor(seconds/3600),m=Math.floor(seconds%3600/60),s=seconds%60;return h?`${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`:`${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`}
 function syncVolumeUI(){const video=$('#video'),control=$('.volume-control'),slider=$('#playerVolume'),muted=video.muted||video.volume===0;control.classList.toggle('muted',muted);slider.value=String(Math.round(video.volume*100));$('#mutePlayer').setAttribute('aria-label',muted?'음소거 해제':'음소거')}
-function playbackDuration(){const video=$('#video');if(Number.isFinite(video.duration)&&video.duration>0)return video.duration;const details=hlsPlayer?.latestLevelDetails||hlsPlayer?.levels?.[hlsPlayer.currentLevel]?.details||hlsPlayer?.levels?.find(level=>level.details)?.details,duration=Number(details?.totalduration);return Number.isFinite(duration)&&duration>0?duration:0}
+// While the episode plays on the TV its length is the TV's: the phone's own player stops loading (or, taken back after
+// the app was reopened, never loaded its playlists), so it may not know it.
+function playbackDuration(){if(typeof castingThis==='function'&&castingThis()&&cast.duration>0)return cast.duration;const video=$('#video');if(Number.isFinite(video.duration)&&video.duration>0)return video.duration;const details=hlsPlayer?.latestLevelDetails||hlsPlayer?.levels?.[hlsPlayer.currentLevel]?.details||hlsPlayer?.levels?.find(level=>level.details)?.details,duration=Number(details?.totalduration);return Number.isFinite(duration)&&duration>0?duration:0}
 function applyPendingResume(){if(pendingResumeSeconds===null&&!pendingResumeProgress)return false;const video=$('#video'),duration=playbackDuration();if(!duration)return false;const target=pendingResumeSeconds??duration*pendingResumeProgress/100;if(Number.isFinite(target)&&target>=0){video.currentTime=Math.min(target,Math.max(0,duration-.5));pendingResumeProgress=0;pendingResumeSeconds=null;return true}return false}
 function showPlayerControls(){const player=$('#immersivePlayer'),settingsOpen=()=>typeof playerSettingsOpen==='function'&&playerSettingsOpen();if(typeof playerLocked!=='undefined'&&playerLocked)return;player.classList.add('controls-visible');clearTimeout(controlsTimer);
   // The bar stays while a desktop pointer hovers it; on touchscreens ignore sticky :hover so controls auto-hide cleanly.

@@ -691,6 +691,9 @@ function playerAhead() {
 async function fillSeekPreview() {
   const source = seekPreviewSource(), duration = playbackDuration();
   if (seekPreview.filling || !source || !Number.isFinite(duration) || !duration) return;
+  // Not for FlixCloud (Re:Anime): its CDN blocks the device for many minutes after a burst of requests, and the filling
+  // asks for some 200 segments a minute. A hover there still loads the picture it rests on.
+  if (/^http:\/\/127\.0\.0\.1:\d+\/__flix\//i.test(source)) return;
   seekPreview.filling = true;
   // Only this episode, while its player is open (leaving it stops the filling; playing again starts it over).
   const current = () => document.body.classList.contains('player-mode') && seekPreviewSource() === source && (!seekPreview.source || seekPreview.source === source);
@@ -1197,7 +1200,7 @@ function castSeek(value) {
     if (!castFollowing()) return nativePlay.call(video);
     if (castingThis()) {
       if (cast.player === 'idle' && cast.idleReason === 'finished') sendToCast({ position: 0, rate: video.playbackRate || 1 }).catch(() => {});
-      else castControl({ action: 'play' });
+      else if (Date.now() > (cast.restoringUntil || 0)) castControl({ action: 'play' });
     }
     return Promise.resolve();
   };
@@ -1206,6 +1209,43 @@ function castSeek(value) {
     return nativePause.call(video);
   };
 })();
+// The episode on the TV is kept, so a page loaded again while it plays there (the app reopened, its screen recreated)
+// takes it back without sending it to the TV again: the TV's media is told by its address on the LAN gateway.
+const CAST_RESUME_KEY = 'castResume';
+function rememberCast(event) {
+  try {
+    const { resolving, ...context } = currentPlaybackContext || {};
+    // Work in progress (jimakuListing and such: promises) is left out: it would come back as {}.
+    const data = { src: cast.loadedSrc, url: event.url || cast.remoteUrl, name: $('#playerTitle').textContent, context };
+    localStorage.setItem(CAST_RESUME_KEY, JSON.stringify(data, (key, value) => typeof value?.then === 'function' ? undefined : value));
+  } catch {}
+}
+function restoreCast(media) {
+  if (cast.follow || currentPlaybackContext?.currentUrl || currentPlaybackContext?.resolving || !media?.url) return false;
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(CAST_RESUME_KEY) || 'null'); } catch {}
+  if (!saved?.src || saved.url !== media.url) return false;
+  Object.assign(cast, { loadedSrc: saved.src, remoteUrl: saved.url, follow: true, position: media.position || 0, duration: media.duration > 0 ? media.duration : 0, rate: media.rate || 1, player: media.playerState || 'idle', restoringUntil: Date.now() + 8000 });
+  try {
+    closeDetailForPlayer();
+    play(saved.src, saved.name, { ...saved.context, resumeSeconds: undefined });
+  } catch (error) { console.warn('[cast] restore', error?.message); }
+  // play() set the history's resume point: applied now it would send the TV back there.
+  pendingResumeSeconds = null; pendingResumeProgress = 0;
+  cast.native.pause(); hlsPlayer?.stopLoad();
+  hlsPlayer?.once(window.Hls.Events.MANIFEST_PARSED, () => hlsPlayer?.stopLoad());
+  $('#playerTitle').textContent = saved.name;
+  try { updatePlayerTitle(); } catch {}
+  showCastOverlay();
+  // The controls show the TV's state: play() above left them as a fresh episode's (paused).
+  setTimeout(() => {
+    if (!castingThis()) return;
+    const video = $('#video');
+    if (['playing', 'buffering'].includes(cast.player)) { video.dispatchEvent(new Event('play')); video.dispatchEvent(new Event('playing')); }
+    video.dispatchEvent(new Event('timeupdate'));
+  }, 0);
+  return true;
+}
 function applyCastState(next) {
   const state = next?.state || 'unavailable';
   if (state !== 'connected') stopFollowing('TV 연결이 끊겨 폰에서 이어서 재생합니다');
@@ -1217,10 +1257,12 @@ function applyCastState(next) {
   const label = connected ? `TV 연결됨${cast.device ? `: ${cast.device}` : ''}` : 'TV로 보내기';
   button.setAttribute('aria-label', label); button.title = label;
   showCastOverlay();
+  if (connected) restoreCast(next?.media);
 }
 // The TV's player state as the events #video would have sent.
 function applyCastStatus(event) {
   const was = cast.player, now = event.playerState || 'idle', video = $('#video');
+  if (event.duration > 0) cast.duration = event.duration;
   if (event.rate) cast.rate = event.rate;
   if (now !== 'idle' && Number.isFinite(event.position) && Date.now() > cast.seekUntil) cast.position = event.position;
   cast.idleReason = event.idleReason || '';
@@ -1240,19 +1282,27 @@ window.lilac.onCastEvent?.(event => {
     if (cast.loadedSrc && cast.loadedSrc === currentPlaybackContext?.currentUrl) {
       if (!event.refresh) cast.player = 'buffering';
       cast.follow = true; cast.native.pause(); hlsPlayer?.stopLoad();
+      rememberCast(event);
     }
     showCastOverlay();
     if (!event.refresh) toast(`TV에서 재생 중${cast.device ? ` · ${cast.device}` : ''}`);
   } else if (event?.type === 'progress') {
+    if (event.duration > 0) cast.duration = event.duration;
     if (Date.now() > cast.seekUntil) cast.position = event.position || 0;
     if (castingThis()) $('#video').dispatchEvent(new Event('timeupdate'));
   } else if (event?.type === 'status') applyCastStatus(event);
   else if (event?.type === 'ended') {
     if (cast.follow) stopFollowing('TV 전송이 끝나 폰에서 이어서 재생합니다'); else toast('TV 연결이 끊겼습니다');
     cast.loadedSrc = null;
+    localStorage.removeItem(CAST_RESUME_KEY);
+  } else if (event?.type === 'open') {
+    // A Cast notification was tapped: back to the player showing the episode on the TV.
+    if (!castingThis()) return void window.lilac.castState?.().then(next => { if (next?.state === 'connected') restoreCast(next.media); }).catch(() => {});
+    if (!document.body.classList.contains('player-mode')) { closeDetailForPlayer(); enterPlayer(); }
+    showCastOverlay();
   } else if (event?.type === 'error' && !castingThis()) toast(`TV에서 재생하지 못했습니다${event.message ? ` (${event.message})` : ''}`);
 });
-window.lilac.castState?.().then(applyCastState).catch(() => applyCastState(null));
+window.lilac.castState?.().then(applyCastState, () => applyCastState(null));
 // Another episode loaded while following the TV goes to the TV, from the place the player would have resumed at.
 $('#video').addEventListener('loadedmetadata', () => {
   const src = currentPlaybackContext?.currentUrl;

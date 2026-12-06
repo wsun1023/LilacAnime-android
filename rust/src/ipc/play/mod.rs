@@ -95,8 +95,11 @@ pub async fn resolve_provider(app: &Arc<App>, episode: &Value) -> Answer {
                 async move {
                     let stream = resolve_stream_page(&app, &server.url, &format!("{}/", reanime::WEB), 30_000, StreamOptions::default()).await?;
                     let url = js_text(&stream["url"]);
-                    if !flix::readable(&app, &url).await.unwrap_or(true) {
-                        return Err(format!("RE:Anime {} 서버의 영상을 읽을 수 없습니다. 다른 서버도 안 되면 다른 콘텐츠 소스로 재생해 주세요.", server.name));
+                    match flix::readable(&app, &url).await {
+                        Ok(false) => return Err(format!("RE:Anime {} 서버의 영상을 읽을 수 없습니다. 다른 서버도 안 되면 다른 콘텐츠 소스로 재생해 주세요.", server.name)),
+                        // The CDN blocks the whole device, so the other servers would be turned away too.
+                        Err(error) if flix::is_blocked(&error) => return Err(error),
+                        _ => {}
                     }
                     Ok(Value::Object(stream))
                 }

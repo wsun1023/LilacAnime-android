@@ -69,7 +69,7 @@ impl App {
         let web = web_client();
         let bridge = Bridge::new(String::new(), local.clone());
         Arc::new(Self {
-            config: Config { root: dir.clone(), user_data: dir.clone(), downloads: dir, temp: None, bridge: String::new(), version: "0.0.7".into(), ports: None, announce: false },
+            config: Config { root: dir.clone(), user_data: dir.clone(), downloads: dir, temp: None, bridge: String::new(), version: "0.0.8".into(), ports: None, announce: false },
             port,
             bridge: bridge.clone(),
             events: broadcast::channel(16).0,

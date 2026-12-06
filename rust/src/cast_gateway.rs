@@ -217,8 +217,13 @@ fn keep_subtitle(app: &App, origin: &str, subtitle: Option<&Value>) -> Option<Va
     }))
 }
 
+/// text/vnd.trolltech.linguist is what a MIME table that knows .ts as a Qt translation file gives an MPEG-TS segment
+/// (Miruro's CDN): never media's own type, it is always taken as MPEG-TS.
 fn segment_type(app: &App, content_type: String) -> String {
     let lower = content_type.to_ascii_lowercase();
+    if lower.starts_with("text/vnd.trolltech.linguist") {
+        return "video/mp2t".into();
+    }
     if app.ipc.cast.ts_segments.load(std::sync::atomic::Ordering::Relaxed) && (lower.starts_with("video/") || lower.starts_with("image/")) {
         "video/mp2t".into()
     } else {
@@ -259,12 +264,19 @@ async fn relay(gate: &Gate, method: &Method, headers: &HeaderMap, target: &str) 
             Err(_) => return status_only(StatusCode::BAD_GATEWAY),
         };
         let text = String::from_utf8_lossy(&body);
-        let body = if text.trim_start().starts_with("#EXTM3U") {
+        let playlist = text.trim_start().starts_with("#EXTM3U");
+        let body = if playlist {
             Body::from(rewrite_playlist(&text, gate.app.port, &gate.origin))
         } else {
             Body::from(body)
         };
-        let kind = if content_type.is_empty() { "application/octet-stream".to_string() } else { content_type };
+        let kind = if content_type.is_empty() {
+            "application/octet-stream".to_string()
+        } else if playlist {
+            content_type
+        } else {
+            segment_type(&gate.app, content_type)
+        };
         return cors(Response::builder().status(status)).header("Content-Type", kind).header("Cache-Control", "no-cache").body(body).unwrap();
     }
     let mut builder = cors(Response::builder().status(status));
@@ -506,6 +518,7 @@ mod tests {
     fn segment_types_follow_the_probe() {
         let app = App::test_app(38917, std::env::temp_dir());
         assert_eq!(segment_type(&app, "video/mp4".into()), "video/mp4");
+        assert_eq!(segment_type(&app, "text/vnd.trolltech.linguist;charset=utf-8".into()), "video/mp2t");
         app.ipc.cast.ts_segments.store(true, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(segment_type(&app, "video/mp4".into()), "video/mp2t");
         assert_eq!(segment_type(&app, "image/png".into()), "video/mp2t");

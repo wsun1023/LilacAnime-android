@@ -1,14 +1,14 @@
 //! The local FlixCloud proxy (flix-proxy.cjs), served by this server at /__flix/<session>/<base64url address>.
 //! FlixCloud's playlists come XORed with the player's key (window.__pk, base64), its segments wrapped in a fake
 //! RIFF/WEBP or PNG header and XORed with a fixed key. Playlists are rewritten to come back here; segments are fetched
-//! as several ranges at once, hedged, with the next ones fetched ahead (see fetch_hedged).
+//! whole, hedged only when one stalls, with the next few fetched ahead (see fetch_hedged).
 
 use crate::server::App;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Response, StatusCode};
 use bytes::Bytes;
 use futures_util::future::{BoxFuture, FutureExt, Shared};
-use futures_util::stream::{FuturesUnordered, StreamExt, TryStreamExt};
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use indexmap::IndexMap;
 use regex::Regex;
 use serde_json::{Map, Value};
@@ -17,13 +17,19 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-const PROBE: u64 = 256 * 1024;
-const PART: u64 = 512 * 1024;
-const PARTS: usize = 6;
-const AHEAD: usize = 5;
+/// FlixCloud's CDN (Cloudflare) blocks an address for many minutes (error 1015) once it asks too often, so each
+/// segment is one request and only a few are fetched ahead.
+const AHEAD: usize = 2;
 const KEEP: usize = 16;
-const HEDGE: Duration = Duration::from_millis(8000);
 const STALL: Duration = Duration::from_millis(3000);
+/// A Retry-After longer than this is a block: asks fail at once with BLOCKED instead of waiting it out.
+const LONG_LIMIT: Duration = Duration::from_secs(60);
+const BLOCKED: &str = "영상 서버(FlixCloud)가 이 기기의 요청을 일시적으로 막았습니다";
+/// After a 429 (too many requests) no ask goes out until the CDN's Retry-After (else LIMIT_WAIT) has passed, and an
+/// ask turned away so is asked again (at most LIMIT_TRIES times) instead of counting toward the three hedged asks.
+const LIMIT_WAIT: Duration = Duration::from_millis(2000);
+const LIMIT_TRIES: usize = 6;
+static LIMITED_UNTIL: Mutex<Option<tokio::time::Instant>> = Mutex::new(None);
 /// Sessions kept by last use (a request moves its session to the end).
 const MAX_SESSIONS: usize = 64;
 const SEGMENT_KEY: [u8; 16] = [157, 42, 241, 71, 179, 142, 92, 112, 166, 25, 228, 59, 216, 98, 15, 197];
@@ -293,16 +299,62 @@ async fn watched<F: std::future::Future>(future: F, stall: Duration, stalled: &m
     future.await
 }
 
+fn limited_until() -> Option<tokio::time::Instant> {
+    LIMITED_UNTIL.lock().unwrap().filter(|until| *until > tokio::time::Instant::now())
+}
+
+fn note_limited(retry_after: Option<Duration>) {
+    let until = tokio::time::Instant::now() + retry_after.unwrap_or(LIMIT_WAIT).clamp(Duration::from_secs(1), Duration::from_secs(3600));
+    let mut current = LIMITED_UNTIL.lock().unwrap();
+    if current.map_or(true, |current| current < until) {
+        *current = Some(until);
+    }
+}
+
+fn is_limited(error: &str) -> bool {
+    error.ends_with("(429).")
+}
+
+pub fn is_blocked(error: &str) -> bool {
+    error.starts_with(BLOCKED)
+}
+
+fn blocked_error(left: Duration) -> String {
+    format!("{BLOCKED}. 약 {}분 뒤 다시 시도하거나 다른 콘텐츠 소스로 재생해 주세요.", left.as_secs().div_ceil(60).max(1))
+}
+
+/// One request for bytes start..=end of target; end u64::MAX asks for the whole file (no Range header).
 async fn ask(client: reqwest::Client, target: String, headers: Vec<(String, String)>, start: u64, end: u64, stall: Duration, launch: tokio::sync::mpsc::UnboundedSender<()>) -> Result<Fetched, String> {
+    while let Some(until) = limited_until() {
+        let left = until - tokio::time::Instant::now();
+        if left > LONG_LIMIT {
+            return Err(blocked_error(left));
+        }
+        tokio::time::sleep_until(until).await;
+    }
     let mut stalled = false;
     let mut request = client.get(&target);
     for (key, value) in &headers {
         request = request.header(key.as_str(), value.as_str());
     }
-    request = request.header("range", format!("bytes={start}-{end}"));
+    if end != u64::MAX {
+        request = request.header("range", format!("bytes={start}-{end}"));
+    }
     let mut response = watched(request.send(), stall, &mut stalled, &launch).await.map_err(|_| "fetch failed".to_string())?;
     let status = response.status().as_u16();
     let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    if status == 429 {
+        let retry_after = header("retry-after");
+        let wait = retry_after.trim().parse::<u64>().ok().map(Duration::from_secs);
+        note_limited(wait);
+        let host = url::Url::parse(&target).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+        let body = response.bytes().await.map(|b| String::from_utf8_lossy(&b[..b.len().min(200)]).into_owned()).unwrap_or_default();
+        log::warn!("[flix] 429 from CDN {host} retry-after={retry_after:?} body={body:?}");
+        if let Some(wait) = wait.filter(|wait| *wait > LONG_LIMIT) {
+            return Err(blocked_error(wait));
+        }
+        return Err(format!("영상 조각을 받지 못했습니다 ({status})."));
+    }
     let (content_type, content_range) = (header("content-type"), header("content-range"));
     let mut body = Vec::new();
     while let Some(chunk) = watched(response.chunk(), stall, &mut stalled, &launch).await.map_err(|_| "fetch failed".to_string())? {
@@ -316,72 +368,55 @@ async fn ask(client: reqwest::Client, target: String, headers: Vec<(String, Stri
 }
 
 /// One range, asked for up to three times; the first good answer is used and the rest are stopped. Another ask goes
-/// out when one fails, when one has had nothing for STALL, or HEDGE after the last one went out.
+/// out when one fails or when one has had nothing for STALL.
 pub async fn fetch_hedged(client: &reqwest::Client, target: &str, headers: &[(String, String)], start: u64, end: u64) -> Result<Fetched, String> {
     let (launch_tx, mut launch_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
     let mut asks = FuturesUnordered::new();
     let mut launched = 0;
-    let mut deadline = tokio::time::Instant::now() + HEDGE;
     let mut last_error;
-    let launch = |asks: &mut FuturesUnordered<_>, launched: &mut usize, deadline: &mut tokio::time::Instant| {
+    let launch = |asks: &mut FuturesUnordered<_>, launched: &mut usize| {
         if *launched < 3 {
             asks.push(ask(client.clone(), target.to_string(), headers.to_vec(), start, end, STALL, launch_tx.clone()));
             *launched += 1;
-            *deadline = tokio::time::Instant::now() + HEDGE;
         }
     };
-    launch(&mut asks, &mut launched, &mut deadline);
+    let mut limited_tries = 0;
+    launch(&mut asks, &mut launched);
     loop {
         tokio::select! {
             Some(result) = asks.next() => match result {
                 Ok(fetched) => return Ok(fetched),
                 Err(error) => {
+                    if is_blocked(&error) {
+                        return Err(error);
+                    }
+                    if is_limited(&error) && limited_tries < LIMIT_TRIES {
+                        limited_tries += 1;
+                        launched -= 1;
+                    }
                     last_error = error;
                     if asks.is_empty() {
                         if launched >= 3 {
                             return Err(last_error);
                         }
-                        launch(&mut asks, &mut launched, &mut deadline);
+                        launch(&mut asks, &mut launched);
                     }
                 }
             },
-            Some(()) = launch_rx.recv() => launch(&mut asks, &mut launched, &mut deadline),
-            _ = tokio::time::sleep_until(deadline), if launched < 3 => launch(&mut asks, &mut launched, &mut deadline),
+            // No hedging while the CDN turns asks away: it would only add to them.
+            Some(()) = launch_rx.recv() => if limited_until().is_none() { launch(&mut asks, &mut launched) },
         }
     }
 }
 
-/// A segment as a small first range (its size), then half-MB ranges, six at a time.
-async fn fetch_ranges(client: reqwest::Client, target: String, headers: Vec<(String, String)>) -> Result<Fetched, String> {
-    let first = fetch_hedged(&client, &target, &headers, 0, PROBE - 1).await?;
-    let total: f64 = first.content_range.rsplit('/').next().filter(|_| first.content_range.contains('/')).and_then(|t| t.trim().parse().ok()).unwrap_or(f64::NAN);
-    if first.status != 206 || !(total > first.body.len() as f64) {
-        return Ok(first);
-    }
-    let total = total as u64;
-    let mut ranges = Vec::new();
-    let mut start = first.body.len() as u64;
-    while start < total {
-        ranges.push((start, (start + PART).min(total) - 1));
-        start += PART;
-    }
-    let parts: Vec<Fetched> = futures_util::stream::iter(ranges.into_iter().map(|(s, e)| {
-        let (client, target, headers) = (&client, &target, &headers);
-        async move { fetch_hedged(client, target, headers, s, e).await }
-    }))
-    .buffered(PARTS)
-    .try_collect()
-    .await?;
-    let mut body = first.body.to_vec();
-    for part in parts {
-        body.extend_from_slice(&part.body);
-    }
-    Ok(Fetched { body: Bytes::from(body), ..first })
+/// A segment in one request (the CDN counts requests, so it is not split into ranges).
+async fn fetch_whole(client: reqwest::Client, target: String, headers: Vec<(String, String)>) -> Result<Fetched, String> {
+    fetch_hedged(&client, &target, &headers, 0, u64::MAX).await
 }
 
 /// A fetch started now and run to its end whether or not anyone waits for it (as a promise).
 fn spawn_job(client: reqwest::Client, target: String, headers: Vec<(String, String)>) -> Job {
-    let handle = tokio::spawn(fetch_ranges(client, target, headers));
+    let handle = tokio::spawn(fetch_whole(client, target, headers));
     async move { handle.await.unwrap_or_else(|error| Err(error.to_string())) }.boxed().shared()
 }
 
@@ -504,8 +539,10 @@ pub async fn handle(app: &Arc<App>, method: &Method, headers: &HeaderMap, path: 
     match serve(app, method, headers, path, query).await {
         Ok(response) => response,
         Err(error) => {
+            // 429 for a block: the player (hls.js) does not ask again on a 4xx and shows the block instead.
+            let status = if is_blocked(&error) { StatusCode::TOO_MANY_REQUESTS } else { StatusCode::BAD_GATEWAY };
             let body = format!("FLIX_DECODE_FAILED: {error}");
-            Response::builder().status(StatusCode::BAD_GATEWAY).header("content-type", "text/plain; charset=utf-8").header("content-length", body.len()).body(Body::from(body)).unwrap()
+            Response::builder().status(status).header("content-type", "text/plain; charset=utf-8").header("content-length", body.len()).body(Body::from(body)).unwrap()
         }
     }
 }
@@ -570,7 +607,7 @@ async fn serve(app: &Arc<App>, method: &Method, request: &HeaderMap, path: &str,
     static OTHER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.(ts|m4s|mp4|webp|png|jpe?g|gif|ico|js|css|html?)$").unwrap());
     for attempt in 0..3 {
         let fetched = if kind == "segment" {
-            if attempt > 0 { fetch_ranges(app.web.clone(), target.clone(), headers.clone()).await? } else { fetch_segment(app, &target, &headers).await? }
+            if attempt > 0 { fetch_whole(app.web.clone(), target.clone(), headers.clone()).await? } else { fetch_segment(app, &target, &headers).await? }
         } else {
             let hold = request.contains_key("x-lilac-hold");
             let held = if attempt == 0 && kind == "m3u8" { st.held.lock().unwrap().get(&target).map(|(_, f)| f.clone()) } else { None };
@@ -748,7 +785,7 @@ mod tests {
         use base64::Engine;
         use std::sync::atomic::AtomicUsize;
 
-        // Build a 300KB fake TS segment (> PROBE 256KB) wrapped in WEBP + XOR to exercise multi-range 206 fetching.
+        // Build a 300KB fake TS segment wrapped in WEBP + XOR.
         let mut clear_ts = vec![0x22u8; 188 * 1600]; // 300,800 bytes
         for i in 0..1600 {
             clear_ts[i * 188] = 0x47;

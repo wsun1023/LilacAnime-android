@@ -44,7 +44,7 @@ import java.util.concurrent.TimeUnit
 class CastOptionsProvider : OptionsProvider {
     override fun getCastOptions(context: Context): CastOptions {
         val notification = NotificationOptions.Builder()
-            .setTargetActivityClassName(MainActivity::class.java.name)
+            .setTargetActivityClassName(CastNotificationActivity::class.java.name)
             .build()
         val media = CastMediaOptions.Builder()
             .setNotificationOptions(notification)
@@ -179,6 +179,42 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
 
     private fun session(): CastSession? = context?.sessionManager?.currentCastSession?.takeIf { it.isConnected }
 
+    /** Phone volume keys while casting: step the TV's volume instead. False when not casting. Main thread. */
+    fun adjustVolume(up: Boolean): Boolean {
+        val session = session() ?: return false
+        try {
+            session.volume = (session.volume + if (up) 0.05 else -0.05).coerceIn(0.0, 1.0)
+        } catch (e: Exception) {
+            Log.w(TAG, "volume failed: ${e.message}")
+        }
+        return true
+    }
+
+    fun isCasting(): Boolean = session() != null
+
+    /** A Cast notification was tapped: the page goes back to the episode playing on the TV. */
+    fun openFromNotification() {
+        if (session() != null) post(JSONObject().put("type", "open"))
+    }
+
+    /** The player's volume gesture while casting: read (null/negative) or set the TV's volume. Null when not casting. */
+    fun gestureVolume(value: Float?): Float? {
+        val answer = onMain {
+            val session = session() ?: return@onMain JSONObject()
+            if (value != null && value >= 0f) {
+                try {
+                    session.volume = value.coerceIn(0f, 1f).toDouble()
+                } catch (e: Exception) {
+                    Log.w(TAG, "volume failed: ${e.message}")
+                }
+                JSONObject().put("volume", value.coerceIn(0f, 1f).toDouble())
+            } else {
+                JSONObject().put("volume", session.volume)
+            }
+        }
+        return if (answer.has("volume")) answer.optDouble("volume").toFloat() else null
+    }
+
     private fun choose(cast: CastContext) {
         if (session() != null) MediaRouteControllerDialog(activity).show()
         else MediaRouteChooserDialog(activity).apply { routeSelector = cast.mergedSelector!! }.show()
@@ -216,6 +252,7 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
     }
 
     private fun connected(session: CastSession) {
+        CastKeepAliveService.start(activity.applicationContext)
         acquireWifi()
         watchNetwork()
         watch(session.remoteMediaClient)
@@ -228,6 +265,7 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
     private fun disconnected() {
         pending = null
         unwatch()
+        CastKeepAliveService.stop(activity.applicationContext)
         releaseWifi()
         unwatchNetwork()
         post(stateJson())

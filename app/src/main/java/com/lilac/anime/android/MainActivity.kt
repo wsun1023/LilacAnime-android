@@ -15,12 +15,14 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.webkit.ConsoleMessage
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -177,6 +179,14 @@ class MainActivity : AppCompatActivity() {
                         return bridgeServer.fetchForWebView(uri.toString(), request.requestHeaders ?: emptyMap())
                     }
                     return null
+                }
+
+                // HyperOS kills the WebView renderer when the app is swiped from recents; unhandled, WebView kills the whole
+                // process with it (and the TV's stream, served from this process). A visible page starts over instead.
+                override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                    Log.w("LilacWeb", "render process gone (crash: ${detail?.didCrash()})")
+                    if (!isFinishing && !isDestroyed) recreate()
+                    return true
                 }
 
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
@@ -365,7 +375,7 @@ class MainActivity : AppCompatActivity() {
                         .put("downloads", downloadsDir.absolutePath)
                         .put("temp", tempDir.absolutePath)
                         .put("bridge", "http://127.0.0.1:${bridgeServer.port}")
-                        .put("version", pInfo.versionName ?: "0.0.7")
+                        .put("version", pInfo.versionName ?: "0.0.8")
                 )
                 if (rustServer == null) {
                     runOnUiThread {
@@ -507,6 +517,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleVolume(value: Float?): Float {
+        castManager.gestureVolume(value)?.let { return it }
         val audio = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return 0.5f
         val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         if (value == null || value < 0f) {
@@ -554,6 +565,26 @@ class MainActivity : AppCompatActivity() {
         // Only the root's colour: swapping the window's own background while playing redid its surface (flicker, black video).
         val bg = if (isPlayerFullscreen) Color.BLACK else themeBackground
         if (::rootLayout.isInitialized) rootLayout.setBackgroundColor(bg)
+    }
+
+    // The Cast SDK's media notification (through CastNotificationActivity) and CastKeepAliveService's (no action) open
+    // this activity; the launcher and recents send MAIN.
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action != Intent.ACTION_MAIN) castManager.openFromNotification()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val code = event.keyCode
+        if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                if (castManager.adjustVolume(code == KeyEvent.KEYCODE_VOLUME_UP)) return true
+            } else if (castManager.isCasting()) {
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onDestroy() {
