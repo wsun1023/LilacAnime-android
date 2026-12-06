@@ -166,7 +166,7 @@ function setSubtitleSync(value) {
   if (String(value).trim() === '' || !Number.isFinite(Number(value))) return false;
   const milliseconds = Math.round(Number(value));
   setSubtitleSetting('subtitleSync', milliseconds);
-  window.LilacAss?.setOffset(milliseconds); applyVttLayout();
+  window.LilacAss?.setOffset(milliseconds); applyVttLayout(); scheduleCastSubtitleRefresh(true);
   return true;
 }
 
@@ -235,6 +235,7 @@ function applyVttLayout() {
     // shifting a 90% cue 4.5% to the left. Keep the box full-width; CSS supplies safe text margins.
     cue.size = 100; cue.position = 50; cue.positionAlign = 'center'; cue.align = 'center';
   }
+  scheduleCastSubtitleRefresh(false);
 }
 
 // Android subtitle source chips: switch to that source's subtitle for this episode. A chip whose subtitle was not found
@@ -1076,9 +1077,48 @@ makeRemoteFocusable();
 $('#video').addEventListener('pause', pauseAutoSkipClock);
 $('#video').addEventListener('play', resumeAutoSkipClock);
 $('#playerSettingsButton').onclick = () => openPlayerSettings(!playerSettingsOpen());
-// Chromecast 전송: the Cast layer's state (CastManager.kt through cast:event) and the episode sent from its position.
-// Subtitles and the remote-control UI come in later stages.
-const cast = { state: 'unavailable', device: '', loadedSrc: null };
+// Chromecast 전송: the Cast layer's state (CastManager.kt through cast:event) and the episode sent from its position,
+// with the subtitle as it is on screen: the track's cues (synced, flattened, translated so far) as WebVTT. The receiver
+// reads a text track once, so a changed subtitle is sent by loading the episode again where the TV is (at most once a
+// minute while a translation comes in; soon after a sync fix or another subtitle). The remote UI comes in stage 4.
+// var: applyVttLayout (above) may run before this line does.
+var cast = { state: 'unavailable', device: '', loadedSrc: null, position: 0, rate: 1, sentVtt: '', refreshTimer: null, refreshedAt: 0 };
+const castTime = seconds => {
+  const ms = Math.max(0, Math.round(seconds * 1000)), pad = (n, w = 2) => String(n).padStart(w, '0');
+  return `${pad(Math.floor(ms / 3600000))}:${pad(Math.floor(ms / 60000) % 60)}:${pad(Math.floor(ms / 1000) % 60)}.${pad(ms % 1000, 3)}`;
+};
+function castSubtitle() {
+  const track = $('#video').textTracks[0];
+  if (!currentSubtitle || !track?.cues?.length) return null;
+  const cues = [...track.cues].filter(cue => cue.text.trim() && cue.endTime > cue.startTime).sort((a, b) => a.startTime - b.startTime);
+  const vtt = `WEBVTT\n\n${cues.map(cue => `${castTime(cue.startTime)} --> ${castTime(cue.endTime)}${cue.lilacTop ? ' line:5% align:center' : ''}\n${cue.text.replace(/\n{2,}/g, '\n').replace(/-->/g, '→')}`).join('\n\n')}\n`;
+  return {
+    vtt, label: currentSubtitle.label || '자막', enabled: $('#subtitleEnabled').checked,
+    style: { size: Number(localStorage.getItem('subtitleSize') || 100), bold: localStorage.getItem('vttBold') !== 'false', outline: Number(localStorage.getItem('vttOutline') ?? 2) },
+  };
+}
+function castingThis() {
+  return cast?.state === 'connected' && cast.loadedSrc && cast.loadedSrc === currentPlaybackContext?.currentUrl;
+}
+function scheduleCastSubtitleRefresh(soon) {
+  if (!castingThis()) return;
+  const wait = soon ? 1500 : Math.max(15000, 60000 - (Date.now() - cast.refreshedAt));
+  if (cast.refreshTimer && !soon) return;
+  clearTimeout(cast.refreshTimer);
+  cast.refreshTimer = setTimeout(refreshCastSubtitle, wait);
+}
+async function refreshCastSubtitle() {
+  cast.refreshTimer = null;
+  const subtitle = castSubtitle();
+  if (!castingThis() || !subtitle || subtitle.vtt === cast.sentVtt) return;
+  cast.refreshedAt = Date.now();
+  await sendToCast({ position: cast.position, rate: cast.rate, refresh: true }, subtitle).catch(() => {});
+}
+async function sendToCast(request, subtitle = castSubtitle()) {
+  const src = currentPlaybackContext?.currentUrl;
+  if (subtitle) cast.sentVtt = subtitle.vtt;
+  return window.lilac.castLoad({ src, hls: Boolean(hlsPlayer), title: $('#playerTitle').textContent, subtitle, ...request });
+}
 function applyCastState(next) {
   Object.assign(cast, { state: next?.state || 'unavailable', device: next?.device || '' });
   if (cast.state !== 'connected') cast.loadedSrc = null;
@@ -1094,8 +1134,10 @@ window.lilac.onCastEvent?.(event => {
     if (!event.ok) return;
     cast.loadedSrc = event.src || null;
     if (cast.loadedSrc && cast.loadedSrc === currentPlaybackContext?.currentUrl) $('#video').pause();
-    toast(`TV에서 재생 중${cast.device ? ` · ${cast.device}` : ''}`);
-  } else if (event?.type === 'ended') { cast.loadedSrc = null; toast('TV 연결이 끊겼습니다'); }
+    if (!event.refresh) toast(`TV에서 재생 중${cast.device ? ` · ${cast.device}` : ''}`);
+  } else if (event?.type === 'progress') cast.position = event.position || 0;
+  else if (event?.type === 'status') { if (event.rate) cast.rate = event.rate; if (Number.isFinite(event.position)) cast.position = event.position; }
+  else if (event?.type === 'ended') { cast.loadedSrc = null; toast('TV 연결이 끊겼습니다'); }
   else if (event?.type === 'error') toast(`TV에서 재생하지 못했습니다${event.message ? ` (${event.message})` : ''}`);
 });
 window.lilac.castState?.().then(applyCastState).catch(() => applyCastState(null));
@@ -1104,9 +1146,12 @@ $('#castButton').onclick = async () => {
   try {
     if (cast.state === 'connected' && (!src || cast.loadedSrc === src)) return void await window.lilac.castChoose();
     if (!src) return toast('재생 중인 영상이 없습니다.');
-    await window.lilac.castLoad({ src, hls: Boolean(hlsPlayer), title: $('#playerTitle').textContent, position: video.currentTime || 0, rate: video.playbackRate || 1 });
+    await sendToCast({ position: video.currentTime || 0, rate: video.playbackRate || 1 });
   } catch (error) { toast(`TV 전송 실패: ${error?.message || error}`); }
 };
+$('#subtitleEnabled').addEventListener('change', event => {
+  if (castingThis()) window.lilac.castControl({ action: 'subtitles', enabled: event.target.checked }).catch(() => {});
+});
 $('#closePlayerSettings').onclick = () => { openPlayerSettings(false); $('#playerSettingsButton').focus(); };
 $('#psAutoPlay').onchange = event => localStorage.setItem('playerAutoPlay', String(event.target.checked));
 $('#psSkipButton').onchange = event => { localStorage.setItem('playerSkipButton', String(event.target.checked)); updateSkipState($('#video')); };

@@ -15,6 +15,8 @@ import com.google.android.gms.cast.MediaLoadRequestData
 import com.google.android.gms.cast.MediaMetadata
 import com.google.android.gms.cast.MediaSeekOptions
 import com.google.android.gms.cast.MediaStatus
+import com.google.android.gms.cast.MediaTrack
+import com.google.android.gms.cast.TextTrackStyle
 import com.google.android.gms.cast.framework.CastContext
 import com.google.android.gms.cast.framework.CastOptions
 import com.google.android.gms.cast.framework.CastSession
@@ -62,6 +64,7 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
     companion object {
         private const val TAG = "CastManager"
         private const val PROGRESS_MS = 1000L
+        private const val SUBTITLE_TRACK = 1L
     }
 
     private var context: CastContext? = null
@@ -190,6 +193,7 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
             "seek" -> client.seek(MediaSeekOptions.Builder().setPosition((body.optDouble("position", 0.0) * 1000).toLong()).build())
             "rate" -> client.setPlaybackRate(body.optDouble("rate", 1.0).coerceIn(0.5, 2.0))
             "stop" -> client.stop()
+            "subtitles" -> client.setActiveMediaTracks(if (body.optBoolean("enabled", true)) longArrayOf(SUBTITLE_TRACK) else longArrayOf())
             else -> return JSONObject().put("error", "unknown action $action")
         }
         return JSONObject().put("ok", true)
@@ -234,6 +238,7 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
             body.optString("subtitle").takeIf { it.isNotBlank() }?.let { putString(MediaMetadata.KEY_SUBTITLE, it) }
             body.optString("poster").takeIf { it.startsWith("http") }?.let { addImage(WebImage(Uri.parse(it))) }
         }
+        val subtitle = body.optJSONObject("subtitle")?.takeIf { it.optString("url").isNotEmpty() }
         val info = MediaInfo.Builder(body.optString("url"))
             .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
             .setContentType(body.optString("contentType", "video/mp4"))
@@ -241,6 +246,10 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
             .apply {
                 body.optString("hlsSegmentFormat").takeIf { it.isNotEmpty() }?.let { setHlsSegmentFormat(it) }
                 body.optString("hlsVideoSegmentFormat").takeIf { it.isNotEmpty() }?.let { setHlsVideoSegmentFormat(it) }
+                if (subtitle != null) {
+                    setMediaTracks(listOf(subtitleTrack(subtitle)))
+                    setTextTrackStyle(subtitleStyle(subtitle.optJSONObject("style") ?: JSONObject()))
+                }
             }
             .build()
         val request = MediaLoadRequestData.Builder()
@@ -248,14 +257,37 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
             .setAutoplay(true)
             .setCurrentTime((body.optDouble("position", 0.0) * 1000).toLong())
             .setPlaybackRate(body.optDouble("rate", 1.0).coerceIn(0.5, 2.0))
+            .apply { if (subtitle?.optBoolean("enabled", true) == true) setActiveTrackIds(longArrayOf(SUBTITLE_TRACK)) }
             .build()
         Log.i(TAG, "load ${body.optString("contentType")} ${body.optString("url")}")
         client.load(request).setResultCallback { result ->
             val ok = result.status.isSuccess
             Log.i(TAG, "load result: ${result.status.statusCode} ${result.mediaError?.detailedErrorCode ?: ""}")
-            post(JSONObject().put("type", "loaded").put("ok", ok).put("src", body.optString("src")).put("code", result.status.statusCode))
+            post(JSONObject().put("type", "loaded").put("ok", ok).put("src", body.optString("src")).put("code", result.status.statusCode).put("refresh", body.optBoolean("refresh")))
             if (!ok) toast("TV 전송 실패 (코드 ${result.status.statusCode})")
         }
+    }
+
+    /** The page's subtitle as the receiver's one text track (WebVTT from the gateway). */
+    private fun subtitleTrack(subtitle: JSONObject): MediaTrack =
+        MediaTrack.Builder(SUBTITLE_TRACK, MediaTrack.TYPE_TEXT)
+            .setName(subtitle.optString("label", "자막"))
+            .setSubtype(MediaTrack.SUBTYPE_SUBTITLES)
+            .setContentId(subtitle.optString("url"))
+            .setContentType("text/vtt")
+            .setLanguage("ko")
+            .build()
+
+    /** The app's VTT settings (자막 크기, 굵게, 테두리) as the receiver draws them: white text, black outline, no box. */
+    private fun subtitleStyle(style: JSONObject): TextTrackStyle = TextTrackStyle().apply {
+        fontScale = (style.optDouble("size", 100.0) / 100.0).toFloat().coerceIn(0.5f, 3f)
+        fontGenericFamily = TextTrackStyle.FONT_FAMILY_SANS_SERIF
+        fontStyle = if (style.optBoolean("bold", true)) TextTrackStyle.FONT_STYLE_BOLD else TextTrackStyle.FONT_STYLE_NORMAL
+        foregroundColor = 0xFFFFFFFF.toInt()
+        backgroundColor = 0x00000000
+        windowType = TextTrackStyle.WINDOW_TYPE_NONE
+        edgeType = if (style.optDouble("outline", 2.0) > 0) TextTrackStyle.EDGE_TYPE_OUTLINE else TextTrackStyle.EDGE_TYPE_NONE
+        edgeColor = 0xFF000000.toInt()
     }
 
     private fun stateJson(): JSONObject {

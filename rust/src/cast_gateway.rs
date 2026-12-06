@@ -27,6 +27,8 @@ pub struct CastState {
     /// receiver's player asks the first segment's type with HEAD and takes video/mp4 for fMP4.
     ts_segments: std::sync::atomic::AtomicBool,
     recent: Mutex<std::collections::VecDeque<String>>,
+    /// The subtitle sent with the episode (its revision, in its address, and its WebVTT), served as sub/<rev>.vtt.
+    subtitle: Mutex<(u64, String)>,
 }
 
 struct Running {
@@ -149,6 +151,9 @@ async fn handle(State(gate): State<Arc<Gate>>, request: Request) -> Response<Bod
     let Some(rest) = uri.path().strip_prefix(&format!("/c/{}/", gate.token)) else {
         return status_only(StatusCode::FORBIDDEN);
     };
+    if let Some(name) = rest.strip_prefix("sub/") {
+        return subtitle_file(&gate.app, name);
+    }
     if !allowed(&gate.app, rest, query) {
         return status_only(StatusCode::FORBIDDEN);
     }
@@ -183,6 +188,33 @@ pub fn stats(app: &App) -> Answer {
     let state = &app.ipc.cast;
     let recent: Vec<String> = state.recent.lock().unwrap().iter().cloned().collect();
     Ok(json!({ "hits": state.hits.load(std::sync::atomic::Ordering::Relaxed), "recent": recent }))
+}
+
+fn subtitle_file(app: &App, name: &str) -> Response<Body> {
+    let (rev, vtt) = app.ipc.cast.subtitle.lock().unwrap().clone();
+    if rev == 0 || name != format!("{rev}.vtt") {
+        return status_only(StatusCode::NOT_FOUND);
+    }
+    cors(Response::builder().status(StatusCode::OK))
+        .header("Content-Type", "text/vtt; charset=utf-8")
+        .header("Cache-Control", "no-cache")
+        .body(Body::from(vtt))
+        .unwrap()
+}
+
+/// The page's subtitle kept for the receiver: its address and how it is shown, or None when there is none.
+fn keep_subtitle(app: &App, origin: &str, subtitle: Option<&Value>) -> Option<Value> {
+    let subtitle = subtitle?.as_object()?;
+    let vtt = subtitle.get("vtt").and_then(Value::as_str).filter(|v| v.trim_start_matches('\u{feff}').starts_with("WEBVTT"))?;
+    let mut kept = app.ipc.cast.subtitle.lock().unwrap();
+    kept.0 += 1;
+    kept.1 = vtt.to_string();
+    Some(json!({
+        "url": format!("{origin}/sub/{}.vtt", kept.0),
+        "label": subtitle.get("label").and_then(Value::as_str).unwrap_or("자막"),
+        "enabled": subtitle.get("enabled").map_or(true, truthy),
+        "style": subtitle.get("style").cloned().unwrap_or_else(|| json!({})),
+    }))
 }
 
 fn segment_type(app: &App, content_type: String) -> String {
@@ -361,7 +393,11 @@ pub async fn load(app: &Arc<App>, request: Option<&Value>) -> Answer {
         "poster": text("poster"),
         "position": request.get("position").and_then(Value::as_f64).unwrap_or(0.0).max(0.0),
         "rate": request.get("rate").and_then(Value::as_f64).unwrap_or(1.0),
+        "refresh": request.get("refresh").is_some_and(truthy),
     });
+    if let Some(subtitle) = keep_subtitle(app, &origin, request.get("subtitle")) {
+        payload["subtitle"] = subtitle;
+    }
     if hls {
         let local = receiver_url(app, &format!("http://127.0.0.1:{}", app.port), &src).unwrap_or_default();
         let (audio, video) = probe_hls(&local).await;
@@ -417,6 +453,25 @@ mod tests {
         assert!(!allowed(&app, "__lilac_storage.js", ""));
         assert!(!allowed(&app, "index.html", ""));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn subtitle_is_served_by_revision() {
+        let app = App::test_app(38917, std::env::temp_dir());
+        let origin = "http://192.168.0.5:4000/c/ab";
+        assert!(keep_subtitle(&app, origin, Some(&json!({ "vtt": "not a subtitle" }))).is_none());
+        let first = keep_subtitle(&app, origin, Some(&json!({ "vtt": "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n하나\n", "label": "Kairan" }))).unwrap();
+        assert_eq!(first["url"], format!("{origin}/sub/1.vtt"));
+        assert_eq!(first["enabled"], true);
+        let second = keep_subtitle(&app, origin, Some(&json!({ "vtt": "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n둘\n", "enabled": false }))).unwrap();
+        assert_eq!(second["url"], format!("{origin}/sub/2.vtt"));
+        assert_eq!(second["enabled"], false);
+        assert_eq!(handle(gate(app.clone()), request("GET", "/c/ab/sub/1.vtt")).await.status(), StatusCode::NOT_FOUND);
+        let served = handle(gate(app.clone()), request("GET", "/c/ab/sub/2.vtt")).await;
+        assert_eq!(served.headers().get("content-type").unwrap(), "text/vtt; charset=utf-8");
+        let body = axum::body::to_bytes(served.into_body(), 1024).await.unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("둘"));
+        assert_eq!(handle(gate(app.clone()), request("GET", "/c/zz/sub/2.vtt")).await.status(), StatusCode::FORBIDDEN);
     }
 
     #[test]
