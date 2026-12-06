@@ -3,6 +3,9 @@
 .player-top:has(#episodeListButton:not(.hidden)) { grid-template-columns: 48px 1fr auto 48px 48px 48px; }
 #castButton.connected { color: #c9a7ff; }
 #castButton.connecting { opacity: .6; }
+.cast-overlay { display: none; position: absolute; inset: 0; align-items: center; justify-content: center; background: #000; color: #c9a7ff; font-size: 15px; pointer-events: none; }
+.immersive-player.casting .cast-overlay { display: flex; }
+.immersive-player.casting .video-stage { visibility: hidden; }
 /* In a window the Windows caption buttons cover the top-right corner. */
 .immersive-player.windowed .player-top { padding-right: 158px; }
 .player-heading { min-width: 0; }

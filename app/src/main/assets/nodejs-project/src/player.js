@@ -1080,9 +1080,13 @@ $('#playerSettingsButton').onclick = () => openPlayerSettings(!playerSettingsOpe
 // Chromecast 전송: the Cast layer's state (CastManager.kt through cast:event) and the episode sent from its position,
 // with the subtitle as it is on screen: the track's cues (synced, flattened, translated so far) as WebVTT. The receiver
 // reads a text track once, so a changed subtitle is sent by loading the episode again where the TV is (at most once a
-// minute while a translation comes in; soon after a sync fix or another subtitle). The remote UI comes in stage 4.
+// minute while a translation comes in; soon after a sync fix or another subtitle).
+// While an episode plays on the TV the player follows it: #video keeps its src but stays paused and stops loading, and
+// its currentTime / paused / play() / pause() are the TV's, so the controls, the seek bar, OP/ED skip and the history
+// work unchanged (timeupdate, play, pause and ended are sent from the TV's status). The next episode the player loads
+// goes to the TV too; when casting ends the phone plays on from where the TV was.
 // var: applyVttLayout (above) may run before this line does.
-var cast = { state: 'unavailable', device: '', loadedSrc: null, position: 0, rate: 1, sentVtt: '', refreshTimer: null, refreshedAt: 0 };
+var cast = { state: 'unavailable', device: '', loadedSrc: null, remoteUrl: '', position: 0, rate: 1, sentVtt: '', refreshTimer: null, refreshedAt: 0, follow: false, player: 'idle', idleReason: '', pendingPosition: null, seekTimer: null, seekUntil: 0, sendingSrc: null, native: null };
 const castTime = seconds => {
   const ms = Math.max(0, Math.round(seconds * 1000)), pad = (n, w = 2) => String(n).padStart(w, '0');
   return `${pad(Math.floor(ms / 3600000))}:${pad(Math.floor(ms / 60000) % 60)}:${pad(Math.floor(ms / 1000) % 60)}.${pad(ms % 1000, 3)}`;
@@ -1097,11 +1101,16 @@ function castSubtitle() {
     style: { size: Number(localStorage.getItem('subtitleSize') || 100), bold: localStorage.getItem('vttBold') !== 'false', outline: Number(localStorage.getItem('vttOutline') ?? 2) },
   };
 }
-function castingThis() {
-  return cast?.state === 'connected' && cast.loadedSrc && cast.loadedSrc === currentPlaybackContext?.currentUrl;
+function castFollowing() {
+  return cast?.state === 'connected' && cast.follow;
 }
+function castingThis() {
+  return castFollowing() && cast.loadedSrc && cast.loadedSrc === currentPlaybackContext?.currentUrl;
+}
+const castControl = request => window.lilac.castControl(request).catch(() => {});
 function scheduleCastSubtitleRefresh(soon) {
   if (!castingThis()) return;
+  soon = soon || !cast.sentVtt;
   const wait = soon ? 1500 : Math.max(15000, 60000 - (Date.now() - cast.refreshedAt));
   if (cast.refreshTimer && !soon) return;
   clearTimeout(cast.refreshTimer);
@@ -1116,31 +1125,122 @@ async function refreshCastSubtitle() {
 }
 async function sendToCast(request, subtitle = castSubtitle()) {
   const src = currentPlaybackContext?.currentUrl;
-  if (subtitle) cast.sentVtt = subtitle.vtt;
-  return window.lilac.castLoad({ src, hls: Boolean(hlsPlayer), title: $('#playerTitle').textContent, subtitle, ...request });
+  cast.sentVtt = subtitle?.vtt || '';
+  const result = await window.lilac.castLoad({ src, hls: Boolean(hlsPlayer), title: $('#playerTitle').textContent, subtitle, ...request });
+  if (result?.url) cast.remoteUrl = result.url;
+  return result;
 }
+function showCastOverlay() {
+  const following = castFollowing();
+  $('#immersivePlayer').classList.toggle('casting', following);
+  $('#castOverlay p').textContent = `TV에서 재생 중${cast.device ? ` · ${cast.device}` : ''}`;
+  if (following) $('#playerEmpty').classList.add('hidden');
+}
+// The phone takes the episode back where the TV was (casting stopped, the TV disconnected).
+function stopFollowing(message) {
+  if (!cast.follow) return;
+  const mine = cast.loadedSrc && cast.loadedSrc === currentPlaybackContext?.currentUrl, position = cast.position;
+  Object.assign(cast, { follow: false, player: 'idle', pendingPosition: null, sendingSrc: null });
+  clearTimeout(cast.refreshTimer); cast.refreshTimer = null; clearTimeout(cast.seekTimer);
+  showCastOverlay();
+  if (!mine) return;
+  cast.native.setTime(position);
+  hlsPlayer?.startLoad(position);
+  if (document.body.classList.contains('player-mode')) cast.native.play().catch(() => {});
+  toast(message);
+}
+function castSeek(value) {
+  const time = Math.max(0, Number(value) || 0);
+  cast.position = time; cast.seekUntil = Date.now() + 2500;
+  clearTimeout(cast.seekTimer);
+  cast.seekTimer = setTimeout(() => castControl({ action: 'seek', position: time }), 200);
+  setTimeout(() => $('#video').dispatchEvent(new Event('timeupdate')), 0);
+}
+(() => {
+  const video = $('#video'), proto = HTMLMediaElement.prototype;
+  const time = Object.getOwnPropertyDescriptor(proto, 'currentTime'), paused = Object.getOwnPropertyDescriptor(proto, 'paused');
+  const nativePlay = proto.play, nativePause = proto.pause;
+  cast.native = { setTime: t => time.set.call(video, t), play: () => nativePlay.call(video), pause: () => nativePause.call(video) };
+  Object.defineProperty(video, 'currentTime', {
+    configurable: true,
+    get() { return castingThis() ? cast.position : time.get.call(video); },
+    set(value) {
+      if (castingThis()) return castSeek(value);
+      if (castFollowing()) cast.pendingPosition = Number(value) || 0;
+      time.set.call(video, value);
+    },
+  });
+  Object.defineProperty(video, 'paused', { configurable: true, get() { return castingThis() ? !['playing', 'buffering'].includes(cast.player) : paused.get.call(video); } });
+  video.play = function () {
+    if (!castFollowing()) return nativePlay.call(video);
+    if (castingThis()) {
+      if (cast.player === 'idle' && cast.idleReason === 'finished') sendToCast({ position: 0, rate: video.playbackRate || 1 }).catch(() => {});
+      else castControl({ action: 'play' });
+    }
+    return Promise.resolve();
+  };
+  video.pause = function () {
+    if (castingThis()) castControl({ action: 'pause' });
+    return nativePause.call(video);
+  };
+})();
 function applyCastState(next) {
-  Object.assign(cast, { state: next?.state || 'unavailable', device: next?.device || '' });
+  const state = next?.state || 'unavailable';
+  if (state !== 'connected') stopFollowing('TV 연결이 끊겨 폰에서 이어서 재생합니다');
+  Object.assign(cast, { state, device: next?.device || '' });
   if (cast.state !== 'connected') cast.loadedSrc = null;
   const button = $('#castButton'), connected = cast.state === 'connected';
   button.classList.toggle('connected', connected);
   button.classList.toggle('connecting', cast.state === 'connecting');
   const label = connected ? `TV 연결됨${cast.device ? `: ${cast.device}` : ''}` : 'TV로 보내기';
   button.setAttribute('aria-label', label); button.title = label;
+  showCastOverlay();
+}
+// The TV's player state as the events #video would have sent.
+function applyCastStatus(event) {
+  if (event.rate) cast.rate = event.rate;
+  if (Number.isFinite(event.position) && Date.now() > cast.seekUntil) cast.position = event.position;
+  const was = cast.player, now = event.playerState || 'idle', video = $('#video');
+  cast.idleReason = event.idleReason || '';
+  if (!castingThis() || (event.url && cast.remoteUrl && event.url !== cast.remoteUrl)) return;
+  cast.player = now;
+  if (now === 'playing' && was !== 'playing') { video.dispatchEvent(new Event('play')); video.dispatchEvent(new Event('playing')); }
+  else if (now === 'paused' && was !== 'paused') video.dispatchEvent(new Event('pause'));
+  else if (now === 'idle' && was !== 'idle' && cast.idleReason === 'finished') video.dispatchEvent(new Event('ended'));
 }
 window.lilac.onCastEvent?.(event => {
   if (event?.type === 'state') applyCastState(event);
   else if (event?.type === 'loaded') {
     if (!event.ok) return;
-    cast.loadedSrc = event.src || null;
-    if (cast.loadedSrc && cast.loadedSrc === currentPlaybackContext?.currentUrl) $('#video').pause();
+    cast.loadedSrc = event.src || null; cast.sendingSrc = null;
+    if (cast.loadedSrc && cast.loadedSrc === currentPlaybackContext?.currentUrl) {
+      if (!event.refresh) cast.player = 'buffering';
+      cast.follow = true; cast.native.pause(); hlsPlayer?.stopLoad();
+    }
+    showCastOverlay();
     if (!event.refresh) toast(`TV에서 재생 중${cast.device ? ` · ${cast.device}` : ''}`);
-  } else if (event?.type === 'progress') cast.position = event.position || 0;
-  else if (event?.type === 'status') { if (event.rate) cast.rate = event.rate; if (Number.isFinite(event.position)) cast.position = event.position; }
-  else if (event?.type === 'ended') { cast.loadedSrc = null; toast('TV 연결이 끊겼습니다'); }
-  else if (event?.type === 'error') toast(`TV에서 재생하지 못했습니다${event.message ? ` (${event.message})` : ''}`);
+  } else if (event?.type === 'progress') {
+    if (Date.now() > cast.seekUntil) cast.position = event.position || 0;
+    if (castingThis()) $('#video').dispatchEvent(new Event('timeupdate'));
+  } else if (event?.type === 'status') applyCastStatus(event);
+  else if (event?.type === 'ended') {
+    if (cast.follow) stopFollowing('TV 전송이 끝나 폰에서 이어서 재생합니다'); else toast('TV 연결이 끊겼습니다');
+    cast.loadedSrc = null;
+  } else if (event?.type === 'error') toast(`TV에서 재생하지 못했습니다${event.message ? ` (${event.message})` : ''}`);
 });
 window.lilac.castState?.().then(applyCastState).catch(() => applyCastState(null));
+// Another episode loaded while following the TV goes to the TV, from the place the player would have resumed at.
+$('#video').addEventListener('loadedmetadata', () => {
+  const src = currentPlaybackContext?.currentUrl;
+  if (!castFollowing() || castingThis() || !src || cast.sendingSrc === src) return;
+  cast.sendingSrc = src; cast.native.pause(); hlsPlayer?.stopLoad(); showCastOverlay();
+  setTimeout(() => {
+    const position = cast.pendingPosition ?? 0; cast.pendingPosition = null;
+    sendToCast({ position, rate: $('#video').playbackRate || 1 }).catch(error => { cast.sendingSrc = null; toast(`TV 전송 실패: ${error?.message || error}`); });
+  }, 0);
+});
+$('#video').addEventListener('waiting', () => { if (castFollowing()) $('#playerEmpty').classList.add('hidden'); });
+$('#video').addEventListener('ratechange', () => { if (castingThis()) castControl({ action: 'rate', rate: $('#video').playbackRate || 1 }); });
 $('#castButton').onclick = async () => {
   const video = $('#video'), src = currentPlaybackContext?.currentUrl;
   try {
@@ -1150,7 +1250,7 @@ $('#castButton').onclick = async () => {
   } catch (error) { toast(`TV 전송 실패: ${error?.message || error}`); }
 };
 $('#subtitleEnabled').addEventListener('change', event => {
-  if (castingThis()) window.lilac.castControl({ action: 'subtitles', enabled: event.target.checked }).catch(() => {});
+  if (castingThis()) castControl({ action: 'subtitles', enabled: event.target.checked });
 });
 $('#closePlayerSettings').onclick = () => { openPlayerSettings(false); $('#playerSettingsButton').focus(); };
 $('#psAutoPlay').onchange = event => localStorage.setItem('playerAutoPlay', String(event.target.checked));
