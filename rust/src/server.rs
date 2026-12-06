@@ -251,6 +251,10 @@ async fn handle(State(app): State<Arc<App>>, request: Request) -> Response<Body>
             }
             return cors_json(StatusCode::OK, "{\"ok\":true}".into());
         }
+        "/__lilac_cast_event" if method == Method::POST => {
+            crate::cast_gateway::native_event(&app, &body().await);
+            return status_only(StatusCode::NO_CONTENT);
+        }
         "/__lilac_file" => {
             let file = url::form_urlencoded::parse(query.as_bytes()).find(|(k, _)| k == "path").map(|(_, v)| v.into_owned()).unwrap_or_default();
             return serve_file(&headers, &file).await;

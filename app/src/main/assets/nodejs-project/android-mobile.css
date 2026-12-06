@@ -1038,11 +1038,11 @@ html.android .rail-arrow {
   html.android .player-top {
     padding: calc(10px + env(safe-area-inset-top, 0px)) 10px 10px !important;
     gap: 6px !important;
-    grid-template-columns: 40px minmax(0, 1fr) 40px !important;
+    grid-template-columns: 40px minmax(0, 1fr) 40px 40px !important;
   }
 
   html.android .player-top:has(#episodeListButton:not(.hidden)) {
-    grid-template-columns: 40px minmax(0, 1fr) 40px 40px !important;
+    grid-template-columns: 40px minmax(0, 1fr) 40px 40px 40px !important;
   }
 
   html.android .player-top h1 {

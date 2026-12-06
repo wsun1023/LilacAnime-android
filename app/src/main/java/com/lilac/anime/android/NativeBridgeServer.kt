@@ -30,6 +30,7 @@ class NativeBridgeServer private constructor() {
         fun onBrightness(value: Float?): Float
         fun onVolume(value: Float?): Float
         fun onKeepScreenOn(enabled: Boolean)
+        fun onCast(path: String, body: JSONObject): JSONObject
     }
 
     companion object {
@@ -292,6 +293,8 @@ class NativeBridgeServer private constructor() {
                     delegate?.onKeepScreenOn(body.optBoolean("enabled", false))
                     JSONObject().put("ok", true)
                 }
+                "/cast/state", "/cast/choose", "/cast/load", "/cast/control" ->
+                    delegate?.onCast(path, body) ?: JSONObject().put("error", "앱 화면이 준비되지 않았습니다.")
                 "/media/speech/start" -> speechDetector.start(body)
                 "/media/speech/status" -> speechDetector.status(body)
                 "/media/speech/cancel" -> speechDetector.cancel(body)

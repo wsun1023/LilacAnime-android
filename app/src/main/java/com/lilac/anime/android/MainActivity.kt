@@ -59,6 +59,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var hiddenWebViews: HiddenWebViewManager
     private lateinit var bridgeServer: NativeBridgeServer
     private lateinit var bridgeDelegate: NativeBridgeServer.Delegate
+    private val castManager by lazy { CastManager(this) { hiddenWebViews.appPort } }
 
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
@@ -299,6 +300,7 @@ class MainActivity : AppCompatActivity() {
             override fun onServerReady(port: Int, url: String) {
                 runOnUiThread {
                     mainWebView.loadUrl(url)
+                    castManager.init()
                 }
             }
 
@@ -331,6 +333,7 @@ class MainActivity : AppCompatActivity() {
             override fun onKeepScreenOn(enabled: Boolean) {
                 runOnUiThread { applyKeepScreenOn(enabled) }
             }
+            override fun onCast(path: String, body: JSONObject): JSONObject = castManager.handle(path, body)
         }
         bridgeServer.attach(bridgeDelegate)
 
@@ -555,6 +558,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        castManager.release()
         if (isFinishing) {
             try { bridgeServer.localAiManager?.stop() } catch (_: Exception) {}
         }

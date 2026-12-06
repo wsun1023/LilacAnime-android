@@ -1076,6 +1076,37 @@ makeRemoteFocusable();
 $('#video').addEventListener('pause', pauseAutoSkipClock);
 $('#video').addEventListener('play', resumeAutoSkipClock);
 $('#playerSettingsButton').onclick = () => openPlayerSettings(!playerSettingsOpen());
+// Chromecast 전송: the Cast layer's state (CastManager.kt through cast:event) and the episode sent from its position.
+// Subtitles and the remote-control UI come in later stages.
+const cast = { state: 'unavailable', device: '', loadedSrc: null };
+function applyCastState(next) {
+  Object.assign(cast, { state: next?.state || 'unavailable', device: next?.device || '' });
+  if (cast.state !== 'connected') cast.loadedSrc = null;
+  const button = $('#castButton'), connected = cast.state === 'connected';
+  button.classList.toggle('connected', connected);
+  button.classList.toggle('connecting', cast.state === 'connecting');
+  const label = connected ? `TV 연결됨${cast.device ? `: ${cast.device}` : ''}` : 'TV로 보내기';
+  button.setAttribute('aria-label', label); button.title = label;
+}
+window.lilac.onCastEvent?.(event => {
+  if (event?.type === 'state') applyCastState(event);
+  else if (event?.type === 'loaded') {
+    if (!event.ok) return;
+    cast.loadedSrc = event.src || null;
+    if (cast.loadedSrc && cast.loadedSrc === currentPlaybackContext?.currentUrl) $('#video').pause();
+    toast(`TV에서 재생 중${cast.device ? ` · ${cast.device}` : ''}`);
+  } else if (event?.type === 'ended') { cast.loadedSrc = null; toast('TV 연결이 끊겼습니다'); }
+  else if (event?.type === 'error') toast(`TV에서 재생하지 못했습니다${event.message ? ` (${event.message})` : ''}`);
+});
+window.lilac.castState?.().then(applyCastState).catch(() => applyCastState(null));
+$('#castButton').onclick = async () => {
+  const video = $('#video'), src = currentPlaybackContext?.currentUrl;
+  try {
+    if (cast.state === 'connected' && (!src || cast.loadedSrc === src)) return void await window.lilac.castChoose();
+    if (!src) return toast('재생 중인 영상이 없습니다.');
+    await window.lilac.castLoad({ src, hls: Boolean(hlsPlayer), title: $('#playerTitle').textContent, position: video.currentTime || 0, rate: video.playbackRate || 1 });
+  } catch (error) { toast(`TV 전송 실패: ${error?.message || error}`); }
+};
 $('#closePlayerSettings').onclick = () => { openPlayerSettings(false); $('#playerSettingsButton').focus(); };
 $('#psAutoPlay').onchange = event => localStorage.setItem('playerAutoPlay', String(event.target.checked));
 $('#psSkipButton').onchange = event => { localStorage.setItem('playerSkipButton', String(event.target.checked)); updateSkipState($('#video')); };

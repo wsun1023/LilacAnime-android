@@ -7,6 +7,7 @@
 //! Each `Java_com_lilac_anime_android_RustNative_<name>` here is `external fun <name>` in RustNative.kt.
 
 pub mod bridge;
+pub mod cast_gateway;
 pub mod ech;
 pub mod files;
 pub mod ipc;

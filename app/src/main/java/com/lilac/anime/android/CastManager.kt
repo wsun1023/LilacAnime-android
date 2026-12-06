@@ -1,0 +1,342 @@
+package com.lilac.anime.android
+
+import android.content.Context
+import android.net.Uri
+import android.net.wifi.WifiManager
+import android.util.Log
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import androidx.mediarouter.app.MediaRouteChooserDialog
+import androidx.mediarouter.app.MediaRouteControllerDialog
+import com.google.android.gms.cast.CastMediaControlIntent
+import com.google.android.gms.cast.MediaError
+import com.google.android.gms.cast.MediaInfo
+import com.google.android.gms.cast.MediaLoadRequestData
+import com.google.android.gms.cast.MediaMetadata
+import com.google.android.gms.cast.MediaSeekOptions
+import com.google.android.gms.cast.MediaStatus
+import com.google.android.gms.cast.framework.CastContext
+import com.google.android.gms.cast.framework.CastOptions
+import com.google.android.gms.cast.framework.CastSession
+import com.google.android.gms.cast.framework.CastState
+import com.google.android.gms.cast.framework.CastStateListener
+import com.google.android.gms.cast.framework.OptionsProvider
+import com.google.android.gms.cast.framework.SessionManagerListener
+import com.google.android.gms.cast.framework.SessionProvider
+import com.google.android.gms.cast.framework.media.CastMediaOptions
+import com.google.android.gms.cast.framework.media.NotificationOptions
+import com.google.android.gms.cast.framework.media.RemoteMediaClient
+import com.google.android.gms.common.images.WebImage
+import org.json.JSONObject
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/** Chromecast 전송: the Default Media Receiver, with the SDK's notification and lock-screen controls. */
+class CastOptionsProvider : OptionsProvider {
+    override fun getCastOptions(context: Context): CastOptions {
+        val notification = NotificationOptions.Builder()
+            .setTargetActivityClassName(MainActivity::class.java.name)
+            .build()
+        val media = CastMediaOptions.Builder()
+            .setNotificationOptions(notification)
+            .build()
+        return CastOptions.Builder()
+            .setReceiverApplicationId(CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID)
+            .setCastMediaOptions(media)
+            .build()
+    }
+
+    override fun getAdditionalSessionProviders(context: Context): List<SessionProvider>? = null
+}
+
+/**
+ * The Cast layer the page drives through the bridge (/cast/state, /cast/choose, /cast/load, /cast/control). Its state,
+ * the receiver's playback and its progress go to the app server as /__lilac_cast_event, which the page gets as
+ * `cast:event`. The media URL is the LAN gateway's (rust/src/cast_gateway.rs).
+ */
+class CastManager(private val activity: AppCompatActivity, private val appPort: () -> Int) {
+    companion object {
+        private const val TAG = "CastManager"
+        private const val PROGRESS_MS = 1000L
+    }
+
+    private var context: CastContext? = null
+    private var pending: JSONObject? = null
+    private var watched: RemoteMediaClient? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private val events = Executors.newSingleThreadExecutor()
+
+    private val sessionListener = object : SessionManagerListener<CastSession> {
+        override fun onSessionStarted(session: CastSession, sessionId: String) = connected(session)
+        override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) = connected(session)
+        override fun onSessionStartFailed(session: CastSession, error: Int) {
+            pending = null
+            toast("TV 연결 실패 (코드 $error)")
+        }
+        override fun onSessionEnded(session: CastSession, error: Int) = disconnected()
+        override fun onSessionStarting(session: CastSession) {}
+        override fun onSessionEnding(session: CastSession) {}
+        override fun onSessionResuming(session: CastSession, sessionId: String) {}
+        override fun onSessionResumeFailed(session: CastSession, error: Int) {}
+        override fun onSessionSuspended(session: CastSession, reason: Int) {}
+    }
+
+    private val stateListener = CastStateListener { post(stateJson()) }
+
+    private val mediaCallback = object : RemoteMediaClient.Callback() {
+        override fun onStatusUpdated() {
+            post(mediaJson().put("type", "status"))
+        }
+
+        override fun onMediaError(error: MediaError) {
+            Log.w(TAG, "receiver error: reason=${error.reason} detailed=${error.detailedErrorCode} type=${error.type}")
+            post(JSONObject().put("type", "error").put("message", error.reason ?: error.type ?: "").put("code", error.detailedErrorCode ?: 0))
+        }
+    }
+
+    private val progressListener = RemoteMediaClient.ProgressListener { position, duration ->
+        post(JSONObject().put("type", "progress").put("position", position / 1000.0).put("duration", duration / 1000.0))
+    }
+
+    /** Main thread (Cast SDK). Null context: no Google Play services, or the SDK failed. */
+    fun init() {
+        if (context != null) return
+        context = try {
+            CastContext.getSharedInstance(activity).also {
+                it.sessionManager.addSessionManagerListener(sessionListener, CastSession::class.java)
+                it.addCastStateListener(stateListener)
+                it.sessionManager.currentCastSession?.takeIf { s -> s.isConnected }?.let(::connected)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Cast unavailable: ${e.message}")
+            null
+        }
+    }
+
+    fun release() {
+        context?.sessionManager?.removeSessionManagerListener(sessionListener, CastSession::class.java)
+        context?.removeCastStateListener(stateListener)
+        unwatch()
+        releaseWifi()
+        events.shutdown()
+    }
+
+    /** A bridge call, answered from the main thread. */
+    fun handle(path: String, body: JSONObject): JSONObject = onMain {
+        init()
+        val cast = context
+        when {
+            path == "/cast/state" -> stateJson()
+            cast == null -> JSONObject().put("error", "이 기기에서는 Chromecast를 쓸 수 없습니다 (Google Play 서비스 필요).")
+            path == "/cast/choose" -> {
+                choose(cast)
+                JSONObject().put("ok", true)
+            }
+            path == "/cast/load" -> load(cast, body)
+            path == "/cast/control" -> control(cast, body)
+            else -> JSONObject().put("error", "unknown $path")
+        }
+    }
+
+    private fun onMain(block: () -> JSONObject): JSONObject {
+        val latch = CountDownLatch(1)
+        var answer = JSONObject().put("error", "Cast 응답 시간 초과")
+        activity.runOnUiThread {
+            answer = try {
+                block()
+            } catch (e: Exception) {
+                Log.w(TAG, "cast call failed", e)
+                JSONObject().put("error", e.message ?: e.toString())
+            }
+            latch.countDown()
+        }
+        latch.await(10, TimeUnit.SECONDS)
+        return answer
+    }
+
+    private fun session(): CastSession? = context?.sessionManager?.currentCastSession?.takeIf { it.isConnected }
+
+    private fun choose(cast: CastContext) {
+        if (session() != null) MediaRouteControllerDialog(activity).show()
+        else MediaRouteChooserDialog(activity).apply { routeSelector = cast.mergedSelector!! }.show()
+    }
+
+    private fun load(cast: CastContext, body: JSONObject): JSONObject {
+        val session = session()
+        if (session != null) {
+            loadInto(session, body)
+            return JSONObject().put("ok", true).put("state", "loading")
+        }
+        pending = body
+        choose(cast)
+        return JSONObject().put("ok", true).put("state", "choosing")
+    }
+
+    private fun control(cast: CastContext, body: JSONObject): JSONObject {
+        val action = body.optString("action")
+        if (action == "disconnect") {
+            cast.sessionManager.endCurrentSession(true)
+            return JSONObject().put("ok", true)
+        }
+        val client = session()?.remoteMediaClient ?: return JSONObject().put("error", "TV에 연결돼 있지 않습니다.")
+        when (action) {
+            "play" -> client.play()
+            "pause" -> client.pause()
+            "toggle" -> client.togglePlayback()
+            "seek" -> client.seek(MediaSeekOptions.Builder().setPosition((body.optDouble("position", 0.0) * 1000).toLong()).build())
+            "rate" -> client.setPlaybackRate(body.optDouble("rate", 1.0).coerceIn(0.5, 2.0))
+            "stop" -> client.stop()
+            else -> return JSONObject().put("error", "unknown action $action")
+        }
+        return JSONObject().put("ok", true)
+    }
+
+    private fun connected(session: CastSession) {
+        acquireWifi()
+        watch(session.remoteMediaClient)
+        post(stateJson())
+        val body = pending ?: return
+        pending = null
+        loadInto(session, body)
+    }
+
+    private fun disconnected() {
+        pending = null
+        unwatch()
+        releaseWifi()
+        post(stateJson())
+        post(JSONObject().put("type", "ended"))
+    }
+
+    private fun watch(client: RemoteMediaClient?) {
+        if (client == null || watched === client) return
+        unwatch()
+        client.registerCallback(mediaCallback)
+        client.addProgressListener(progressListener, PROGRESS_MS)
+        watched = client
+    }
+
+    private fun unwatch() {
+        watched?.unregisterCallback(mediaCallback)
+        watched?.removeProgressListener(progressListener)
+        watched = null
+    }
+
+    private fun loadInto(session: CastSession, body: JSONObject) {
+        val client = session.remoteMediaClient ?: return toast("TV 미디어 채널이 없습니다")
+        watch(client)
+        val metadata = MediaMetadata(MediaMetadata.MEDIA_TYPE_MOVIE).apply {
+            putString(MediaMetadata.KEY_TITLE, body.optString("title").ifBlank { "Lilac Anime" })
+            body.optString("subtitle").takeIf { it.isNotBlank() }?.let { putString(MediaMetadata.KEY_SUBTITLE, it) }
+            body.optString("poster").takeIf { it.startsWith("http") }?.let { addImage(WebImage(Uri.parse(it))) }
+        }
+        val info = MediaInfo.Builder(body.optString("url"))
+            .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
+            .setContentType(body.optString("contentType", "video/mp4"))
+            .setMetadata(metadata)
+            .apply {
+                body.optString("hlsSegmentFormat").takeIf { it.isNotEmpty() }?.let { setHlsSegmentFormat(it) }
+                body.optString("hlsVideoSegmentFormat").takeIf { it.isNotEmpty() }?.let { setHlsVideoSegmentFormat(it) }
+            }
+            .build()
+        val request = MediaLoadRequestData.Builder()
+            .setMediaInfo(info)
+            .setAutoplay(true)
+            .setCurrentTime((body.optDouble("position", 0.0) * 1000).toLong())
+            .setPlaybackRate(body.optDouble("rate", 1.0).coerceIn(0.5, 2.0))
+            .build()
+        Log.i(TAG, "load ${body.optString("contentType")} ${body.optString("url")}")
+        client.load(request).setResultCallback { result ->
+            val ok = result.status.isSuccess
+            Log.i(TAG, "load result: ${result.status.statusCode} ${result.mediaError?.detailedErrorCode ?: ""}")
+            post(JSONObject().put("type", "loaded").put("ok", ok).put("src", body.optString("src")).put("code", result.status.statusCode))
+            if (!ok) toast("TV 전송 실패 (코드 ${result.status.statusCode})")
+        }
+    }
+
+    private fun stateJson(): JSONObject {
+        val cast = context
+        val state = when (cast?.castState) {
+            null -> "unavailable"
+            CastState.NO_DEVICES_AVAILABLE -> "no-devices"
+            CastState.NOT_CONNECTED -> "idle"
+            CastState.CONNECTING -> "connecting"
+            CastState.CONNECTED -> "connected"
+            else -> "idle"
+        }
+        val out = JSONObject().put("type", "state").put("available", cast != null).put("state", state)
+        session()?.castDevice?.friendlyName?.let { out.put("device", it) }
+        if (state == "connected") out.put("media", mediaJson())
+        return out
+    }
+
+    private fun mediaJson(): JSONObject {
+        val client = watched ?: return JSONObject()
+        val status = client.mediaStatus ?: return JSONObject().put("playerState", "idle")
+        val player = when (status.playerState) {
+            MediaStatus.PLAYER_STATE_PLAYING -> "playing"
+            MediaStatus.PLAYER_STATE_PAUSED -> "paused"
+            MediaStatus.PLAYER_STATE_BUFFERING, MediaStatus.PLAYER_STATE_LOADING -> "buffering"
+            else -> "idle"
+        }
+        val idle = when (status.idleReason) {
+            MediaStatus.IDLE_REASON_FINISHED -> "finished"
+            MediaStatus.IDLE_REASON_ERROR -> "error"
+            MediaStatus.IDLE_REASON_INTERRUPTED -> "interrupted"
+            MediaStatus.IDLE_REASON_CANCELED -> "canceled"
+            else -> ""
+        }
+        return JSONObject()
+            .put("playerState", player)
+            .put("idleReason", idle)
+            .put("position", client.approximateStreamPosition / 1000.0)
+            .put("duration", client.streamDuration / 1000.0)
+            .put("rate", status.playbackRate)
+            .put("url", status.mediaInfo?.contentId ?: "")
+    }
+
+    /** Keeps Wi-Fi up while the screen is off: the TV reads every segment through this phone. */
+    @Suppress("DEPRECATION")
+    private fun acquireWifi() {
+        if (wifiLock?.isHeld == true) return
+        val wifi = activity.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+        wifiLock = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "LilacCast").apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+    }
+
+    private fun releaseWifi() {
+        wifiLock?.takeIf { it.isHeld }?.release()
+        wifiLock = null
+    }
+
+    private fun post(payload: JSONObject) {
+        val port = appPort()
+        if (port <= 0 || events.isShutdown) return
+        events.execute {
+            try {
+                val conn = (URL("http://127.0.0.1:$port/__lilac_cast_event").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 3000
+                    readTimeout = 3000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
+                conn.responseCode
+                conn.disconnect()
+            } catch (e: Exception) {
+                Log.w(TAG, "event post failed: ${e.message}")
+            }
+        }
+    }
+
+    private fun toast(text: String) {
+        activity.runOnUiThread { Toast.makeText(activity, text, Toast.LENGTH_LONG).show() }
+    }
+}

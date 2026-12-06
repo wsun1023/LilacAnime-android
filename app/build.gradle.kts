@@ -96,6 +96,8 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("com.google.android.gms:play-services-cast-framework:22.0.0")
+    implementation("androidx.mediarouter:mediarouter:1.7.0")
 }
 
 // Rust (../rust, the backend the page is served by): `cargo ndk` builds liblilac_rust.so for each ABI into build/rustJniLibs, packaged with the other

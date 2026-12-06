@@ -1,6 +1,8 @@
 /* Android PlayerScreen port: episode buttons, screen lock and the in-player settings menu. */
-.player-top { grid-template-columns: 48px 1fr auto 48px; }
-.player-top:has(#episodeListButton:not(.hidden)) { grid-template-columns: 48px 1fr auto 48px 48px; }
+.player-top { grid-template-columns: 48px 1fr auto 48px 48px; }
+.player-top:has(#episodeListButton:not(.hidden)) { grid-template-columns: 48px 1fr auto 48px 48px 48px; }
+#castButton.connected { color: #c9a7ff; }
+#castButton.connecting { opacity: .6; }
 /* In a window the Windows caption buttons cover the top-right corner. */
 .immersive-player.windowed .player-top { padding-right: 158px; }
 .player-heading { min-width: 0; }

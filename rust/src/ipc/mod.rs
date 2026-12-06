@@ -52,6 +52,8 @@ pub struct State {
     pub update: update::State,
     /// Subtitle discovery: cross-site/Korean-site tracks, Jimaku, Kairan/Csora/Anissia.
     pub subfind: subfind::State,
+    /// Chromecast 전송: the LAN gateway while casting.
+    pub cast: crate::cast_gateway::CastState,
 }
 
 pub type Answer = Result<Value, String>;
@@ -106,6 +108,12 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
         "player:fullscreen" => window::fullscreen(app, truthy(arg(0))),
         "mpv:status" => Ok(serde_json::json!({ "available": false, "path": null })),
         "stream:use" => window::stream_use(app, arg(0), arg(1)),
+        "cast:load" => crate::cast_gateway::load(app, opt(0)).await,
+        "cast:state" => crate::cast_gateway::native(app, "/cast/state", None).await,
+        "cast:choose" => crate::cast_gateway::native(app, "/cast/choose", None).await,
+        "cast:control" => crate::cast_gateway::native(app, "/cast/control", opt(0)).await,
+        "cast:stop" => crate::cast_gateway::stop(app),
+        "cast:stats" => crate::cast_gateway::stats(app),
         "file:video" => files::pick_video(app).await,
         "file:subtitle" => files::pick_subtitle(app).await,
         "file:font" => files::pick_font(app).await,
