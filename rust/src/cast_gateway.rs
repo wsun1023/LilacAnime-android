@@ -200,7 +200,10 @@ fn rewrite_playlist(text: &str, port: u16, origin: &str) -> String {
 }
 
 async fn relay(gate: &Gate, method: &Method, headers: &HeaderMap, target: &str) -> Response<Body> {
-    let mut request = gate.client.request(if method == Method::HEAD { reqwest::Method::HEAD } else { reqwest::Method::GET }, target);
+    let mut request = gate
+        .client
+        .request(if method == Method::HEAD { reqwest::Method::HEAD } else { reqwest::Method::GET }, target)
+        .header(crate::stream::CAST_HEADER, "1");
     if let Some(range) = headers.get("range").and_then(|v| v.to_str().ok()) {
         request = request.header("Range", range);
     }
@@ -300,6 +303,18 @@ async fn probe_hls(local: &str) -> (&'static str, &'static str) {
     segment_formats(&master, &variant)
 }
 
+/// A progressive file's type by its extension (a downloaded episode may be .mkv or .ts as well as .mp4).
+fn file_type(decoded_url: &str) -> &'static str {
+    let path = match decoded_url.split_once("path=") {
+        Some((_, file)) => file.split('&').next().unwrap_or(file),
+        None => decoded_url.split(['?', '#']).next().unwrap_or(""),
+    };
+    match crate::files::mime_for(path) {
+        kind if kind.starts_with("video/") => kind,
+        _ => "video/mp4",
+    }
+}
+
 /// cast:state, cast:choose, cast:control: the Kotlin Cast layer's answer as it is.
 pub async fn native(app: &App, endpoint: &str, request: Option<&Value>) -> Answer {
     let payload = request.cloned().filter(Value::is_object).unwrap_or_else(|| json!({}));
@@ -335,10 +350,12 @@ pub async fn load(app: &Arc<App>, request: Option<&Value>) -> Answer {
     let url = receiver_url(app, &origin, &src).ok_or_else(|| "이 영상은 TV로 보낼 수 없습니다.".to_string())?;
     let decoded = percent_encoding::percent_decode_str(&url).decode_utf8_lossy().to_ascii_lowercase();
     let hls = request.get("hls").is_some_and(truthy) || decoded.contains(".m3u8") || decoded.contains("/__flix/");
+    let hid = url::Url::parse(&url).ok().and_then(|u| u.query_pairs().find(|(k, _)| k == "h").map(|(_, v)| v.into_owned()));
+    app.streams.headers.lock().unwrap().set_cast(Some(hid.unwrap_or_default()));
     let mut payload = json!({
         "url": url,
         "src": src,
-        "contentType": if hls { "application/x-mpegurl" } else { "video/mp4" },
+        "contentType": if hls { "application/x-mpegurl" } else { file_type(&decoded) },
         "title": text("title"),
         "subtitle": text("subtitle"),
         "poster": text("poster"),
@@ -365,6 +382,7 @@ pub fn stop(app: &App) -> Answer {
     if let Some(running) = app.ipc.cast.running.lock().unwrap().take() {
         let _ = running.stop.send(());
     }
+    app.streams.headers.lock().unwrap().set_cast(None);
     Ok(Value::Bool(true))
 }
 
@@ -399,6 +417,44 @@ mod tests {
         assert!(!allowed(&app, "__lilac_storage.js", ""));
         assert!(!allowed(&app, "index.html", ""));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_types() {
+        assert_eq!(file_type("http://x/c/t/__lilac_file?path=/sdcard/downloads/ep 1.mkv"), "video/x-matroska");
+        assert_eq!(file_type("http://x/c/t/__lilac_fs/sdcard/downloads/ep.ts"), "video/mp2t");
+        assert_eq!(file_type("http://x/c/t/__lilac_stream?url=https://cdn/v.mp4&h=3"), "video/mp4");
+        assert_eq!(file_type("http://x/c/t/__lilac_stream?url=https://cdn/video&h=3"), "video/mp4");
+    }
+
+    fn gate(app: Arc<App>) -> State<Arc<Gate>> {
+        State(Arc::new(Gate { app, token: "ab".into(), origin: "http://192.168.0.5:4000/c/ab".into(), client: crate::server::local_client() }))
+    }
+
+    fn request(method: &str, uri: &str) -> Request {
+        axum::http::Request::builder().method(method).uri(uri).body(Body::empty()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn gateway_refuses_other_paths_and_tokens() {
+        let app = App::test_app(38917, std::env::temp_dir());
+        for uri in ["/c/zz/__lilac_stream?url=x", "/__lilac_stream?url=x", "/c/ab/index.html", "/c/ab/__lilac_ipc/cast:load", "/c/ab/__lilac_storage.js"] {
+            assert_eq!(handle(gate(app.clone()), request("GET", uri)).await.status(), StatusCode::FORBIDDEN, "{uri}");
+        }
+        assert_eq!(handle(gate(app.clone()), request("POST", "/c/ab/__lilac_stream?url=x")).await.status(), StatusCode::METHOD_NOT_ALLOWED);
+        let preflight = handle(gate(app.clone()), request("OPTIONS", "/c/ab/__lilac_stream")).await;
+        assert_eq!(preflight.status(), StatusCode::NO_CONTENT);
+        assert_eq!(preflight.headers().get("access-control-allow-origin").unwrap(), "*");
+    }
+
+    #[test]
+    fn segment_types_follow_the_probe() {
+        let app = App::test_app(38917, std::env::temp_dir());
+        assert_eq!(segment_type(&app, "video/mp4".into()), "video/mp4");
+        app.ipc.cast.ts_segments.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(segment_type(&app, "video/mp4".into()), "video/mp2t");
+        assert_eq!(segment_type(&app, "image/png".into()), "video/mp2t");
+        assert_eq!(segment_type(&app, "application/octet-stream".into()), "application/octet-stream");
     }
 
     #[test]

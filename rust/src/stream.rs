@@ -14,6 +14,8 @@ use std::time::Duration;
 const DEFAULT_UA: &str =
     "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 const MIRURO_WEB: &str = "https://www.miruro.to";
+/// Marks a request the cast gateway relays (cast_gateway.rs).
+pub const CAST_HEADER: &str = "x-lilac-cast";
 
 /// The headers each wrapped address is fetched with, by the `h` of its address (at most 200 kept), and the player's
 /// headers (main.cjs' playerStreamHeaders: those of the episode playing, for Miruro and 애니24, set by
@@ -24,6 +26,10 @@ pub struct StreamHeaders {
     order: VecDeque<String>,
     next_id: u64,
     player: Option<Map<String, Value>>,
+    /// Chromecast 전송: the cast stream's `h`, never dropped while casting, and the player's headers as they were when
+    /// it was sent (the phone may play another episode meanwhile). Used for requests the cast gateway relays.
+    cast_hid: Option<String>,
+    cast_player: Option<Map<String, Value>>,
 }
 
 impl StreamHeaders {
@@ -37,7 +43,14 @@ impl StreamHeaders {
         self.order.push_back(id.clone());
         if self.order.len() > 200 {
             if let Some(oldest) = self.order.pop_front() {
-                self.by_id.remove(&oldest);
+                if self.cast_hid.as_deref() == Some(oldest.as_str()) {
+                    self.order.push_back(oldest);
+                    if let Some(next) = self.order.pop_front() {
+                        self.by_id.remove(&next);
+                    }
+                } else {
+                    self.by_id.remove(&oldest);
+                }
             }
         }
         id
@@ -45,6 +58,12 @@ impl StreamHeaders {
 
     pub fn set_player(&mut self, headers: Option<Map<String, Value>>) {
         self.player = headers.filter(|h| !h.is_empty());
+    }
+
+    /// Casting starts (Some) or ends (None).
+    pub fn set_cast(&mut self, hid: Option<String>) {
+        self.cast_player = if hid.is_some() { self.player.clone() } else { None };
+        self.cast_hid = hid.filter(|h| !h.is_empty());
     }
 }
 
@@ -196,7 +215,7 @@ impl StreamProxy {
 
     /// The request's headers: those kept for its `h`, its Range, then main.cjs' onBeforeSendHeaders hook (the player's
     /// headers over Referer, Origin, User-Agent, Cookie and Authorization), less the hop-by-hop ones.
-    fn request_headers(&self, target: &str, hid: &str, range: Option<&str>) -> Vec<(String, String)> {
+    fn request_headers(&self, target: &str, hid: &str, range: Option<&str>, cast: bool) -> Vec<(String, String)> {
         let state = self.headers.lock().unwrap();
         let mut headers: Vec<(String, String)> = Vec::new();
         let set = |headers: &mut Vec<(String, String)>, key: &str, value: String| {
@@ -213,7 +232,8 @@ impl StreamProxy {
         if let Some(range) = range {
             set(&mut headers, "Range", range.to_string());
         }
-        if let Some(player) = &state.player {
+        let player = if cast { &state.cast_player } else { &state.player };
+        if let Some(player) = player {
             if !target.starts_with(MIRURO_WEB) {
                 for (key, value) in player {
                     let lower = key.to_ascii_lowercase();
@@ -260,7 +280,8 @@ impl StreamProxy {
             return text_response(StatusCode::BAD_REQUEST, "Invalid url".into());
         }
         let range = request_headers.get("range").and_then(|v| v.to_str().ok());
-        let headers = self.request_headers(&target, &hid, range);
+        let cast = request_headers.contains_key(CAST_HEADER);
+        let headers = self.request_headers(&target, &hid, range, cast);
         let upstream = match self.fetch(method, &target, &headers).await {
             Ok(upstream) => upstream,
             Err(error) => return text_response(StatusCode::BAD_GATEWAY, format!("Proxy error: {error}")),
@@ -353,10 +374,34 @@ mod tests {
         player.insert("referer".into(), "https://player.example/".into());
         player.insert("X-Other".into(), "no".into());
         proxy.headers.lock().unwrap().set_player(Some(player));
-        let headers = proxy.request_headers("https://cdn.example/a.ts", &hid, Some("bytes=0-"));
+        let headers = proxy.request_headers("https://cdn.example/a.ts", &hid, Some("bytes=0-"), false);
         assert!(headers.contains(&("referer".into(), "https://player.example/".into())));
         assert!(!headers.iter().any(|(k, _)| k == "Referer" || k == "X-Other" || k == "Accept-Encoding"));
         assert!(headers.contains(&("Range".into(), "bytes=0-".into())));
         assert!(headers.iter().any(|(k, _)| k == "User-Agent"));
+    }
+
+    #[test]
+    fn cast_keeps_its_headers() {
+        let proxy = StreamProxy::new(reqwest::Client::new());
+        let referer = |url: &str| Map::from_iter([("referer".to_string(), Value::from(url))]);
+        let hid = proxy.headers.lock().unwrap().remember(referer("https://cast.example/"));
+        proxy.headers.lock().unwrap().set_player(Some(referer("https://first.example/")));
+        proxy.headers.lock().unwrap().set_cast(Some(hid.clone()));
+        // The phone plays another episode, and 300 more streams are resolved.
+        proxy.headers.lock().unwrap().set_player(Some(referer("https://second.example/")));
+        for _ in 0..300 {
+            proxy.headers.lock().unwrap().remember(referer("https://other.example/"));
+        }
+        let state = proxy.headers.lock().unwrap();
+        assert!(state.by_id.contains_key(&hid));
+        assert!(state.by_id.len() <= 201);
+        drop(state);
+        let cast = proxy.request_headers("https://cdn.example/a.ts", &hid, None, true);
+        assert!(cast.contains(&("referer".into(), "https://first.example/".into())));
+        let phone = proxy.request_headers("https://cdn.example/a.ts", &hid, None, false);
+        assert!(phone.contains(&("referer".into(), "https://second.example/".into())));
+        proxy.headers.lock().unwrap().set_cast(None);
+        assert!(proxy.request_headers("https://cdn.example/a.ts", &hid, None, true).contains(&("referer".into(), "https://cast.example/".into())));
     }
 }
