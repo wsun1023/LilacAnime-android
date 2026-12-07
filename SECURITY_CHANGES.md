@@ -108,11 +108,11 @@
    - 인증 대상에 포함, CORS `*` 제거, 프록시 전용 클라이언트(사설 IP를 거르는 DNS 리졸버, 리다이렉트 검사)와 ECH 재시도에서 루프백·사설·CGNAT 대역 차단. LAN 직접 스트림은 프록시 없이 재생.
    - 함께 고친 것: 캐스트 HLS 형식 확인 요청에 토큰 추가, 사이트 `Origin`을 단 내부 요청이 cross-site로 막히던 문제(토큰 헤더가 맞으면 Origin 검사 생략), 거부 로그에 요청 출처 기록.
    - 기기 확인: Miruro 재생·TV 전송 시 인증 거부 0건.
-2. **[중간] `/__flix/*` 인증 미적용 및 CORS `*` 유지 (`rust/src/ipc/play/flix.rs`)**
-   - **조치:** `needs_auth`에 포함하고 응답의 `access-control-allow-origin: *` 제거(Cast 게이트웨이는 자체 CORS와 토큰 헤더 사용).
-3. **[중간] 숨김 WebView 브릿지·혼합 콘텐츠 (`HiddenWebViewManager.kt`)**
-   - `MIXED_CONTENT_ALWAYS_ALLOW`, `addWebMessageListener(..., setOf("*"))`, 순차 ID 기반 `EvalBridge` 노출.
-   - **조치:** `MIXED_CONTENT_COMPATIBILITY_MODE`로 하향 검토, `EvalBridge` 호출 ID를 랜덤 토큰으로 변경.
+2. ~~**[중간] `/__flix/*` 인증 미적용 및 CORS `*` 유지 (`rust/src/ipc/play/flix.rs`)**~~ **완료 (2026-12-07, `FLIX_WEBVIEW_HARDENING_PLAN.md`)**
+   - `needs_auth`에 포함, 응답의 `access-control-allow-origin: *` 제거. 내부 요청(warm, `readable`, 다운로드)은 `LocalToken`으로 앱 포트에만 토큰 헤더 전달.
+   - 기기 확인: RE:Anime 재생·TV 전송 시 `/__flix/` 인증 거부 0건.
+3. ~~**[중간] 숨김 WebView 브릿지·혼합 콘텐츠 (`HiddenWebViewManager.kt`)**~~ **완료 (2026-12-07, `FLIX_WEBVIEW_HARDENING_PLAN.md`)**
+   - `MIXED_CONTENT_COMPATIBILITY_MODE`로 하향, eval 호출 ID를 128비트 랜덤 토큰으로 변경, 프레임 `eval-result`는 보낸 프레임 출처만 수락, `frame-register`는 실제 출처와 다른 URL 주장 불가(`EvalSecurity.kt`, JVM 테스트 `EvalSecurityTest`).
 4. **[중간] 전역 평문 통신(HTTP) 허용 (`AndroidManifest.xml`, `network_security_config.xml`)**
    - **조치:** `127.0.0.1`·`localhost` 등 필요한 도메인만 `<domain-config cleartextTrafficPermitted="true">`로 제한하고 기본값을 `false`로 전환(HTTP-only 스트림 CDN 호환성 확인 필요).
 5. **[중간] 민감 정보의 평문 저장 및 `user_data` 전체 서빙 허용 (`server.rs`, `files.rs`)**

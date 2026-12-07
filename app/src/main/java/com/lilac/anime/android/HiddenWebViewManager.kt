@@ -27,7 +27,6 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 
 class HiddenWebViewManager(
     private val container: FrameLayout
@@ -132,8 +131,13 @@ class HiddenWebViewManager(
         val frameId: String,
         @Volatile var url: String,
         val isMain: Boolean,
-        @Volatile var replyProxy: JavaScriptReplyProxy?
+        @Volatile var replyProxy: JavaScriptReplyProxy?,
+        /** The origin the frame's messages come from (WebMessageListener's sourceOrigin). */
+        val origin: String
     )
+
+    /** An eval waiting for its result: [origin] is the frame's for a frame eval, null for the top frame's. */
+    private class PendingEval(val future: CompletableFuture<JSONObject>, val origin: String?)
 
     private data class ManagedWebView(
         val id: Int,
@@ -144,20 +148,22 @@ class HiddenWebViewManager(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val eventExecutor = Executors.newCachedThreadPool()
     private val webViews = ConcurrentHashMap<Int, ManagedWebView>()
-    private val pendingEvals = ConcurrentHashMap<Int, CompletableFuture<JSONObject>>()
-    private val evalSeq = AtomicInteger(1)
+    // Keyed by random call ids (EvalSecurity.newCallId): a frame cannot guess another frame's pending eval.
+    private val pendingEvals = ConcurrentHashMap<String, PendingEval>()
 
     @Volatile
     var appPort: Int = 0
 
     private inner class EvalBridge {
         @JavascriptInterface
-        fun onResult(callId: Int, jsonStr: String) {
-            val future = pendingEvals.remove(callId) ?: return
+        fun onResult(callId: String, jsonStr: String) {
+            // Only top-frame evals answer here; a frame's answer comes through __lilacFrameBridge with its origin.
+            val pending = pendingEvals[callId]?.takeIf { it.origin == null } ?: return
+            pendingEvals.remove(callId)
             try {
-                future.complete(JSONObject(jsonStr))
+                pending.future.complete(JSONObject(jsonStr))
             } catch (e: Exception) {
-                future.complete(JSONObject().put("error", e.message ?: "Invalid JSON"))
+                pending.future.complete(JSONObject().put("error", e.message ?: "Invalid JSON"))
             }
         }
     }
@@ -202,7 +208,8 @@ class HiddenWebViewManager(
                         domStorageEnabled = true
                         databaseEnabled = true
                         mediaPlaybackRequiresUserGesture = false
-                        mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                        // Images and media over http still load; http scripts, XHR and frames on https pages do not.
+                        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                         allowFileAccess = false
                         javaScriptCanOpenWindowsAutomatically = false
                         setSupportMultipleWindows(false)
@@ -307,19 +314,25 @@ class HiddenWebViewManager(
                         setOf("*")
                     ) { _, message, sourceOrigin, isMainFrame, replyProxy ->
                         val raw = message.data ?: return@addWebMessageListener
+                        val origin = sourceOrigin.toString()
                         try {
                             val obj = JSONObject(raw)
                             when (obj.optString("type")) {
                                 "frame-register" -> {
                                     val fid = obj.optString("frameId")
-                                    val url = obj.optString("url").ifEmpty { sourceOrigin.toString() }
+                                    // A frame may only claim a page on its own origin.
+                                    val url = EvalSecurity.registeredUrl(obj.optString("url"), origin)
                                     if (fid.isNotEmpty()) {
                                         val existing = managed.frames[fid]
                                         if (existing != null) {
+                                            if (existing.origin != origin) {
+                                                Log.w(TAG, "Frame $fid re-registered from another origin: ignored")
+                                                return@addWebMessageListener
+                                            }
                                             existing.url = url
                                             existing.replyProxy = replyProxy
                                         } else {
-                                            managed.frames[fid] = FrameRecord(fid, url, isMainFrame, replyProxy)
+                                            managed.frames[fid] = FrameRecord(fid, url, isMainFrame, replyProxy, origin)
                                         }
                                         postEventToApp(
                                             JSONObject()
@@ -332,17 +345,21 @@ class HiddenWebViewManager(
                                     }
                                 }
                                 "eval-result" -> {
-                                    val callId = obj.optInt("callId", 0)
-                                    val future = pendingEvals.remove(callId)
-                                    if (future != null) {
-                                        val resObj = JSONObject()
-                                        if (obj.has("error")) {
-                                            resObj.put("error", obj.optString("error"))
-                                        } else {
-                                            resObj.put("result", obj.opt("result"))
-                                        }
-                                        future.complete(resObj)
+                                    val callId = obj.optString("callId")
+                                    val pending = pendingEvals[callId] ?: return@addWebMessageListener
+                                    // The answer must come from the frame the eval was sent to.
+                                    if (pending.origin == null || pending.origin != origin) {
+                                        Log.w(TAG, "Eval result from an unexpected origin: ignored")
+                                        return@addWebMessageListener
                                     }
+                                    pendingEvals.remove(callId)
+                                    val resObj = JSONObject()
+                                    if (obj.has("error")) {
+                                        resObj.put("error", obj.optString("error"))
+                                    } else {
+                                        resObj.put("result", obj.opt("result"))
+                                    }
+                                    pending.future.complete(resObj)
                                 }
                             }
                         } catch (e: Exception) {
@@ -409,18 +426,18 @@ class HiddenWebViewManager(
 
     fun eval(id: Int, code: String, frameId: String = ""): JSONObject {
         val managed = webViews[id] ?: return JSONObject().put("error", "WebView $id not found")
-        val callId = evalSeq.getAndIncrement()
+        val callId = EvalSecurity.newCallId()
         val future = CompletableFuture<JSONObject>()
-        pendingEvals[callId] = future
 
         // If targeting a specific child/cross-origin frame, dispatch via its WebMessage replyProxy
         if (frameId.isNotEmpty()) {
             val frame = managed.frames[frameId]
             val proxy = frame?.replyProxy
-            if (proxy == null) {
-                pendingEvals.remove(callId)
+            if (frame == null || proxy == null) {
                 return JSONObject().put("error", "Frame $frameId not available")
             }
+            // Only that frame's origin may answer (checked in the eval-result handler).
+            pendingEvals[callId] = PendingEval(future, frame.origin)
             val msg = JSONObject()
                 .put("type", "eval")
                 .put("callId", callId)
@@ -429,12 +446,12 @@ class HiddenWebViewManager(
             mainHandler.post {
                 try {
                     if (webViews[id] == null) {
-                        pendingEvals.remove(callId)?.complete(JSONObject().put("error", "WebView destroyed"))
+                        pendingEvals.remove(callId)?.future?.complete(JSONObject().put("error", "WebView destroyed"))
                     } else {
                         proxy.postMessage(msg)
                     }
                 } catch (e: Exception) {
-                    pendingEvals.remove(callId)?.complete(JSONObject().put("error", e.message ?: "Frame post failed"))
+                    pendingEvals.remove(callId)?.future?.complete(JSONObject().put("error", e.message ?: "Frame post failed"))
                 }
             }
             return try {
@@ -446,14 +463,16 @@ class HiddenWebViewManager(
         }
 
         // Top-frame eval via WebView.evaluateJavascript (bypasses page CSP)
+        pendingEvals[callId] = PendingEval(future, null)
         val quotedCode = JSONObject.quote(code)
+        val quotedId = JSONObject.quote(callId)
         val wrapped = """
             (async () => {
               try {
                 const __res = await (0, eval)($quotedCode);
-                __lilacHiddenBridge.onResult($callId, JSON.stringify({ result: __res === undefined ? null : __res }));
+                __lilacHiddenBridge.onResult($quotedId, JSON.stringify({ result: __res === undefined ? null : __res }));
               } catch (__e) {
-                __lilacHiddenBridge.onResult($callId, JSON.stringify({ error: String(__e && __e.message ? __e.message : __e) }));
+                __lilacHiddenBridge.onResult($quotedId, JSON.stringify({ error: String(__e && __e.message ? __e.message : __e) }));
               }
             })();
         """.trimIndent()
@@ -461,7 +480,7 @@ class HiddenWebViewManager(
         mainHandler.post {
             val current = webViews[id]?.webView
             if (current == null) {
-                pendingEvals.remove(callId)?.complete(JSONObject().put("error", "WebView destroyed"))
+                pendingEvals.remove(callId)?.future?.complete(JSONObject().put("error", "WebView destroyed"))
             } else {
                 current.evaluateJavascript(wrapped, null)
             }
