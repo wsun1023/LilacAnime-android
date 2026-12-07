@@ -209,7 +209,7 @@ pub fn aes128_cbc_decrypt(key: &[u8], iv: &[u8; 16], data: &[u8]) -> Result<Vec<
 async fn fetch_with(app: &App, url: &str, headers: &Map<String, Value>, abort: &Abort, range: Option<&str>) -> Result<reqwest::Response, String> {
     let mut attempt = 0;
     loop {
-        let mut request = app.web.get(url);
+        let mut request = app.local_auth(app.web.get(url), url);
         for (key, value) in headers {
             if let Some(text) = crate::stream::value_text(value) {
                 request = request.header(key.as_str(), text);

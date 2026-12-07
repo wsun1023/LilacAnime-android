@@ -434,7 +434,7 @@ struct Probe {
 async fn hls_probe(app: &App, url: &str, headers: &Map<String, Value>) -> Result<Probe, String> {
     let get = |target: String| async move {
         let actual = crate::ipc::sites::test_target(&target);
-        let mut request = app.web.get(&actual);
+        let mut request = app.local_auth(app.web.get(&actual), &actual);
         if !headers.keys().any(|k| k.eq_ignore_ascii_case("user-agent")) {
             request = request.header("User-Agent", LINKKF_UA);
         }

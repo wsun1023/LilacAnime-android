@@ -17,6 +17,8 @@ use tokio::sync::broadcast;
 const APP_PORTS: [u16; 6] = [38917, 38918, 38919, 38920, 38921, 0];
 /// The largest request body read (a screenshot's PNG as a data URL is the largest the page sends).
 const BODY_LIMIT: usize = 64 * 1024 * 1024;
+pub const TOKEN_HEADER: &str = "x-lilac-token";
+pub const TOKEN_COOKIE: &str = "lilac_auth";
 
 #[derive(Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -38,6 +40,9 @@ pub struct Config {
     /// Tell the Kotlin side to load the page once the server listens (false on a PC).
     #[serde(default = "yes")]
     pub announce: bool,
+    /// Per-process authentication token shared with Kotlin; empty disables auth (PC testing).
+    #[serde(default)]
+    pub token: String,
 }
 
 fn yes() -> bool {
@@ -63,13 +68,28 @@ impl App {
         let _ = self.events.send(event_frame(channel, value));
     }
 
+    /// Attaches the local auth token when `url` targets this server on loopback.
+    pub fn local_auth(&self, req: reqwest::RequestBuilder, url: &str) -> reqwest::RequestBuilder {
+        if self.config.token.is_empty() {
+            return req;
+        }
+        if let Ok(parsed) = url::Url::parse(url) {
+            if matches!(parsed.host_str(), Some("127.0.0.1" | "localhost"))
+                && parsed.port_or_known_default() == Some(self.port)
+            {
+                return req.header(TOKEN_HEADER, &self.config.token);
+            }
+        }
+        req
+    }
+
     #[cfg(test)]
     pub(crate) fn test_app(port: u16, dir: PathBuf) -> Arc<Self> {
         let local = local_client();
         let web = web_client();
-        let bridge = Bridge::new(String::new(), local.clone());
+        let bridge = Bridge::new(String::new(), local.clone(), String::new());
         Arc::new(Self {
-            config: Config { root: dir.clone(), user_data: dir.clone(), downloads: dir, temp: None, bridge: String::new(), version: "0.0.8".into(), ports: None, announce: false },
+            config: Config { root: dir.clone(), user_data: dir.clone(), downloads: dir, temp: None, bridge: String::new(), version: "0.0.8".into(), ports: None, announce: false, token: String::new() },
             port,
             bridge: bridge.clone(),
             events: broadcast::channel(16).0,
@@ -140,7 +160,7 @@ pub fn start(config: Config) -> Result<Started, String> {
 async fn serve(config: Config, listener: std::net::TcpListener, port: u16) {
     let local = local_client();
     let web = web_client();
-    let bridge = Bridge::new(config.bridge.clone(), local.clone());
+    let bridge = Bridge::new(config.bridge.clone(), local.clone(), config.token.clone());
     let app = Arc::new(App {
         port,
         bridge: bridge.clone(),
@@ -180,9 +200,70 @@ fn cors_json(status: StatusCode, body: String) -> Response<Body> {
     Response::builder()
         .status(status)
         .header("Content-Type", "application/json; charset=utf-8")
-        .header("Access-Control-Allow-Origin", "*")
         .body(Body::from(body))
         .unwrap()
+}
+
+fn needs_auth(path: &str) -> bool {
+    path.starts_with("/__lilac_")
+        && !matches!(
+            path,
+            "/__lilac_preload.js"
+                | "/__lilac_android.css"
+                | "/__lilac_snapdragon.js"
+                | "/__lilac_gestures.js"
+                | "/__lilac_stream"
+        )
+}
+
+pub(crate) fn authorized(token: &str, headers: &axum::http::HeaderMap) -> bool {
+    if token.is_empty() {
+        return true;
+    }
+    let expected = token.as_bytes();
+    if let Some(val) = headers.get(TOKEN_HEADER).and_then(|v| v.to_str().ok()) {
+        if ring::constant_time::verify_slices_are_equal(val.as_bytes(), expected).is_ok() {
+            return true;
+        }
+    }
+    for cookie_hdr in headers.get_all(axum::http::header::COOKIE) {
+        let Ok(raw) = cookie_hdr.to_str() else { continue };
+        for part in raw.split(';') {
+            if let Some(val) = part.trim().strip_prefix(&format!("{TOKEN_COOKIE}=")) {
+                if ring::constant_time::verify_slices_are_equal(val.as_bytes(), expected).is_ok() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn cross_site(port: u16, headers: &axum::http::HeaderMap) -> bool {
+    if let Some(origin) = headers.get(axum::http::header::ORIGIN) {
+        let expected = format!("http://127.0.0.1:{port}");
+        if origin.to_str().ok() != Some(expected.as_str()) {
+            return true;
+        }
+    }
+    if let Some(sfs) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+        if sfs.eq_ignore_ascii_case("cross-site") {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn ech_allowed(url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url) else { return false };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = parsed.host_str().map(str::to_ascii_lowercase) else { return false };
+    let host = host.trim_end_matches('.');
+    ["ohli24.com", "linkani.tv", "reanime.cz"]
+        .iter()
+        .any(|allowed| host == *allowed || host.ends_with(&format!(".{allowed}")))
 }
 
 fn status_only(status: StatusCode) -> Response<Body> {
@@ -208,13 +289,18 @@ async fn handle(State(app): State<Arc<App>>, request: Request) -> Response<Body>
     let root = app.config.root.clone();
 
     if method == Method::OPTIONS {
-        return Response::builder()
-            .status(StatusCode::NO_CONTENT)
-            .header("Access-Control-Allow-Origin", "*")
-            .header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            .header("Access-Control-Allow-Headers", "Content-Type, Range")
-            .body(Body::empty())
-            .unwrap();
+        return status_only(StatusCode::NO_CONTENT);
+    }
+
+    if needs_auth(&path) {
+        if cross_site(app.port, &headers) {
+            log::warn!("[auth] denied {method} {path}");
+            return status_only(StatusCode::FORBIDDEN);
+        }
+        if !authorized(&app.config.token, &headers) {
+            log::warn!("[auth] denied {method} {path}");
+            return status_only(StatusCode::UNAUTHORIZED);
+        }
     }
 
     let body = || async { axum::body::to_bytes(request.into_body(), BODY_LIMIT).await.unwrap_or_default() };
@@ -257,6 +343,10 @@ async fn handle(State(app): State<Arc<App>>, request: Request) -> Response<Body>
         }
         "/__lilac_file" => {
             let file = url::form_urlencoded::parse(query.as_bytes()).find(|(k, _)| k == "path").map(|(_, v)| v.into_owned()).unwrap_or_default();
+            if !files::allowed_file(&app, &file) {
+                log::warn!("[auth] denied {method} {path} (file)");
+                return status_only(StatusCode::FORBIDDEN);
+            }
             return serve_file(&headers, &file).await;
         }
         "/__lilac_stream" => return app.streams.handle(&method, &headers, &query, app.port).await,
@@ -269,7 +359,12 @@ async fn handle(State(app): State<Arc<App>>, request: Request) -> Response<Body>
         return crate::ipc::play::flix::handle(&app, &method, &headers, &raw_path, &query).await;
     }
     if let Some(rest) = raw_path.strip_prefix("/__lilac_fs/") {
-        return serve_file(&headers, &files::local_fs_path(rest)).await;
+        let file = files::local_fs_path(rest);
+        if !files::allowed_file(&app, &file) {
+            log::warn!("[auth] denied {method} {path} (fs)");
+            return status_only(StatusCode::FORBIDDEN);
+        }
+        return serve_file(&headers, &file).await;
     }
     if let Some(channel) = path.strip_prefix("/__lilac_ipc/") {
         if method == Method::POST {
@@ -406,6 +501,10 @@ async fn ech_proxy(app: &App, req_headers: &axum::http::HeaderMap, query: &str) 
     if !(target.starts_with("http://") || target.starts_with("https://")) {
         return status_only(StatusCode::BAD_REQUEST);
     }
+    if !ech_allowed(&target) {
+        log::warn!("[auth] denied ECH {target}");
+        return status_only(StatusCode::FORBIDDEN);
+    }
     let mut hdrs: Vec<(String, String)> = Vec::new();
     for (k, v) in req_headers {
         let name = k.as_str();
@@ -424,7 +523,6 @@ async fn ech_proxy(app: &App, req_headers: &axum::http::HeaderMap, query: &str) 
         return Response::builder()
             .status(StatusCode::from_u16(resp.status).unwrap_or(StatusCode::OK))
             .header("Content-Type", ct)
-            .header("Access-Control-Allow-Origin", "*")
             .body(Body::from(resp.body))
             .unwrap();
     }
@@ -440,7 +538,6 @@ async fn ech_proxy(app: &App, req_headers: &axum::http::HeaderMap, query: &str) 
             Response::builder()
                 .status(status)
                 .header("Content-Type", ct)
-                .header("Access-Control-Allow-Origin", "*")
                 .body(Body::from(body))
                 .unwrap()
         }
@@ -490,7 +587,6 @@ fn events(app: &App) -> Response<Body> {
         .header("Content-Type", "text/event-stream; charset=utf-8")
         .header("Cache-Control", "no-cache")
         .header("Connection", "keep-alive")
-        .header("Access-Control-Allow-Origin", "*")
         .body(Body::from_stream(first.chain(rest)))
         .unwrap()
 }
@@ -575,7 +671,76 @@ const STORAGE_SCRIPT: &str = r#"(() => {
 
 /// An event for the page, as main.cjs' webContents.send(channel, value).
 pub fn event_frame(channel: &str, value: &Value) -> String {
-    format!("data: {}
+    format!("data: {}\n\n", serde_json::json!({ "channel": channel, "value": value }))
+}
 
-", serde_json::json!({ "channel": channel, "value": value }))
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::{HeaderMap, HeaderValue};
+
+    #[test]
+    fn auth_token_and_cookie() {
+        let mut h = HeaderMap::new();
+        assert!(!authorized("secret", &h));
+        assert!(authorized("", &h));
+
+        h.insert(TOKEN_HEADER, HeaderValue::from_static("secret"));
+        assert!(authorized("secret", &h));
+
+        h.insert(TOKEN_HEADER, HeaderValue::from_static("wrong"));
+        assert!(!authorized("secret", &h));
+
+        let mut h_cookie = HeaderMap::new();
+        h_cookie.insert("cookie", HeaderValue::from_static("a=b; lilac_auth=secret"));
+        assert!(authorized("secret", &h_cookie));
+
+        h_cookie.insert("cookie", HeaderValue::from_static("a=b; lilac_auth=wrong"));
+        assert!(!authorized("secret", &h_cookie));
+    }
+
+    #[test]
+    fn auth_required_paths() {
+        assert!(needs_auth("/__lilac_ipc/x"));
+        assert!(needs_auth("/__lilac_storage.js"));
+        assert!(needs_auth("/__lilac_fs/a"));
+        assert!(!needs_auth("/__lilac_preload.js"));
+        assert!(!needs_auth("/__lilac_stream"));
+        assert!(!needs_auth("/index.html"));
+        assert!(!needs_auth("/__flix/a"));
+    }
+
+    #[test]
+    fn cross_site_check() {
+        let h_empty = HeaderMap::new();
+        assert!(!cross_site(38917, &h_empty));
+
+        let mut h_same = HeaderMap::new();
+        h_same.insert("origin", HeaderValue::from_static("http://127.0.0.1:38917"));
+        h_same.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        assert!(!cross_site(38917, &h_same));
+
+        let mut h_other = HeaderMap::new();
+        h_other.insert("origin", HeaderValue::from_static("https://evil.com"));
+        assert!(cross_site(38917, &h_other));
+
+        let mut h_null = HeaderMap::new();
+        h_null.insert("origin", HeaderValue::from_static("null"));
+        assert!(cross_site(38917, &h_null));
+
+        let mut h_sfs = HeaderMap::new();
+        h_sfs.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert!(cross_site(38917, &h_sfs));
+    }
+
+    #[test]
+    fn ech_host_allowlist() {
+        assert!(ech_allowed("https://img.ohli24.com/a.jpg"));
+        assert!(ech_allowed("https://ohli24.com/a.jpg"));
+        assert!(ech_allowed("https://linkani.tv/x"));
+        assert!(ech_allowed("https://cdn.reanime.cz/p.png"));
+        assert!(!ech_allowed("https://evil.com"));
+        assert!(!ech_allowed("https://ohli24.com.evil.com"));
+        assert!(!ech_allowed("file:///x"));
+    }
 }

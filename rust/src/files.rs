@@ -5,7 +5,7 @@ use axum::http::{HeaderMap, Response, StatusCode};
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::Value;
 use std::io::SeekFrom;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 
@@ -39,11 +39,32 @@ pub fn mime_for(path: &str) -> &'static str {
 }
 
 fn plain(status: StatusCode, text: &str) -> Response<Body> {
-    Response::builder()
-        .status(status)
-        .header("Access-Control-Allow-Origin", "*")
-        .body(Body::from(text.to_string()))
-        .unwrap()
+    Response::builder().status(status).body(Body::from(text.to_string())).unwrap()
+}
+
+/// Checks whether `path` resolves inside any of `roots` (symlinks and `..` resolved).
+pub(crate) fn allowed_in(path: &str, roots: &[PathBuf]) -> bool {
+    let Ok(file) = Path::new(path).canonicalize() else {
+        return false;
+    };
+    roots.iter().filter_map(|r| r.canonicalize().ok()).any(|root| file.starts_with(root))
+}
+
+/// Local files readable via /__lilac_file and /__lilac_fs/: app directories, current download root, and shared storage.
+pub fn allowed_file(app: &crate::server::App, path: &str) -> bool {
+    let mut roots = vec![app.config.root.clone(), app.config.user_data.clone(), app.config.downloads.clone()];
+    if let Some(temp) = &app.config.temp {
+        roots.push(temp.clone());
+        if let Some(cache_dir) = temp.parent() {
+            roots.push(cache_dir.to_path_buf());
+        }
+    }
+    if let Some(dl_root) = crate::ipc::downloads::current_root(app) {
+        roots.push(PathBuf::from(dl_root));
+    }
+    roots.push(PathBuf::from("/storage"));
+    roots.push(PathBuf::from("/sdcard"));
+    allowed_in(path, &roots)
 }
 
 /// `bytes=a-b` of a file `total` long: Some(Ok((start, end))), Some(Err(())) when it cannot be served (416), None when
@@ -78,7 +99,6 @@ pub async fn serve_file(headers: &HeaderMap, path: &str) -> Response<Body> {
     let builder = Response::builder()
         .header("Content-Type", mime_for(path))
         .header("Accept-Ranges", "bytes")
-        .header("Access-Control-Allow-Origin", "*")
         .header("Cache-Control", "no-cache");
     if let Some(range) = headers.get("range").and_then(|v| v.to_str().ok()) {
         match parse_range(range, total) {
@@ -98,7 +118,6 @@ pub async fn serve_file(headers: &HeaderMap, path: &str) -> Response<Body> {
                 return Response::builder()
                     .status(StatusCode::RANGE_NOT_SATISFIABLE)
                     .header("Content-Range", format!("bytes */{total}"))
-                    .header("Access-Control-Allow-Origin", "*")
                     .body(Body::empty())
                     .unwrap();
             }
@@ -194,5 +213,27 @@ mod tests {
         let rest = "data/a%20b/%EC%9E%90%EB%A7%89.vtt";
         let path = local_fs_path(rest);
         assert!(path.ends_with("data/a b/자막.vtt"));
+    }
+
+    #[test]
+    fn file_path_restrictions() {
+        let base = std::env::temp_dir().join(format!("lilac-files-test-{}", std::process::id()));
+        let allowed_dir = base.join("allowed");
+        let outside_dir = base.join("outside");
+        let _ = std::fs::create_dir_all(&allowed_dir);
+        let _ = std::fs::create_dir_all(&outside_dir);
+        let good = allowed_dir.join("ep1.mp4");
+        let bad = outside_dir.join("secret.json");
+        let _ = std::fs::write(&good, b"ok");
+        let _ = std::fs::write(&bad, b"no");
+
+        let roots = vec![allowed_dir.clone()];
+        assert!(allowed_in(&good.to_string_lossy(), &roots));
+        assert!(!allowed_in(&bad.to_string_lossy(), &roots));
+        let traversal = allowed_dir.join("..").join("outside").join("secret.json");
+        assert!(!allowed_in(&traversal.to_string_lossy(), &roots));
+        assert!(!allowed_in(&allowed_dir.join("missing.mp4").to_string_lossy(), &roots));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

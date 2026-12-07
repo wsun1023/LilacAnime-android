@@ -309,8 +309,12 @@ class MainActivity : AppCompatActivity() {
 
             override fun onServerReady(port: Int, url: String) {
                 runOnUiThread {
-                    mainWebView.loadUrl(url)
-                    castManager.init()
+                    val cm = CookieManager.getInstance()
+                    cm.setCookie("http://127.0.0.1:$port", "${LocalAuth.COOKIE}=${LocalAuth.token}; Path=/; HttpOnly; SameSite=Strict") {
+                        cm.flush()
+                        mainWebView.loadUrl(url)
+                        castManager.init()
+                    }
                 }
             }
 
@@ -376,6 +380,7 @@ class MainActivity : AppCompatActivity() {
                         .put("temp", tempDir.absolutePath)
                         .put("bridge", "http://127.0.0.1:${bridgeServer.port}")
                         .put("version", pInfo.versionName ?: "0.0.8")
+                        .put("token", LocalAuth.token)
                 )
                 if (rustServer == null) {
                     runOnUiThread {

@@ -307,7 +307,7 @@ pub async fn save_remote(app: &App, url: &str, options: &TrackOptions) -> Result
     set("User-Agent", options.user_agent.clone());
     set("Referer", referer);
     let target = crate::ipc::sites::test_target(url);
-    let mut request = app.web.get(&target).timeout(Duration::from_secs(20));
+    let mut request = app.local_auth(app.web.get(&target).timeout(Duration::from_secs(20)), &target);
     for (key, value) in &headers {
         request = request.header(key.as_str(), value.as_str());
     }

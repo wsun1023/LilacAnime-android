@@ -132,6 +132,7 @@ class NativeBridgeServer private constructor() {
                 val b = input.read()
                 if (b == -1) return
                 headerBytes.write(b)
+                if (headerBytes.size() > 65536) return
                 if (b == '\r'.code && (state == 0 || state == 2)) state++
                 else if (b == '\n'.code && (state == 1 || state == 3)) state++
                 else state = 0
@@ -143,17 +144,33 @@ class NativeBridgeServer private constructor() {
             val parts = lines[0].split(" ")
             if (parts.size < 2) return
             val path = parts[1].substringBefore("?")
-            var contentLength = 0
+            var contentLength = 0L
+            var authToken: String? = null
             for (i in 1 until lines.size) {
                 val idx = lines[i].indexOf(':')
-                if (idx > 0 && lines[i].substring(0, idx).trim().equals("Content-Length", ignoreCase = true)) {
-                    contentLength = lines[i].substring(idx + 1).trim().toIntOrNull() ?: 0
+                if (idx > 0) {
+                    val hName = lines[i].substring(0, idx).trim()
+                    val hVal = lines[i].substring(idx + 1).trim()
+                    if (hName.equals("Content-Length", ignoreCase = true)) {
+                        contentLength = hVal.toLongOrNull() ?: -1L
+                    } else if (hName.equals(LocalAuth.HEADER, ignoreCase = true)) {
+                        authToken = hVal
+                    }
                 }
             }
-            val bodyBuf = ByteArray(contentLength)
+            if (!LocalAuth.matches(authToken)) {
+                respond(sock, 403, "Forbidden", JSONObject().put("error", "forbidden"))
+                return
+            }
+            if (contentLength < 0 || contentLength > 32L * 1024 * 1024) {
+                respond(sock, 413, "Payload Too Large", JSONObject().put("error", "payload too large"))
+                return
+            }
+            val len = contentLength.toInt()
+            val bodyBuf = ByteArray(len)
             var readTotal = 0
-            while (readTotal < contentLength) {
-                val r = input.read(bodyBuf, readTotal, contentLength - readTotal)
+            while (readTotal < len) {
+                val r = input.read(bodyBuf, readTotal, len - readTotal)
                 if (r <= 0) break
                 readTotal += r
             }
@@ -164,13 +181,17 @@ class NativeBridgeServer private constructor() {
             }
 
             val responseJson = dispatch(path, bodyJson)
-            val respBytes = responseJson.toString().toByteArray(Charsets.UTF_8)
-            val out = sock.getOutputStream()
-            val respHead = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${respBytes.size}\r\nConnection: close\r\n\r\n"
-            out.write(respHead.toByteArray(Charsets.UTF_8))
-            out.write(respBytes)
-            out.flush()
+            respond(sock, 200, "OK", responseJson)
         }
+    }
+
+    private fun respond(sock: Socket, code: Int, reason: String, json: JSONObject) {
+        val respBytes = json.toString().toByteArray(Charsets.UTF_8)
+        val out = sock.getOutputStream()
+        val respHead = "HTTP/1.1 $code $reason\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${respBytes.size}\r\nConnection: close\r\n\r\n"
+        out.write(respHead.toByteArray(Charsets.UTF_8))
+        out.write(respBytes)
+        out.flush()
     }
 
     private fun dispatch(path: String, body: JSONObject): JSONObject {
@@ -349,11 +370,14 @@ class NativeBridgeServer private constructor() {
                     if (v.isNotEmpty() &&
                         !k.equals("accept-encoding", ignoreCase = true) &&
                         !k.equals("host", ignoreCase = true) &&
-                        !k.equals("content-length", ignoreCase = true)
+                        !k.equals("content-length", ignoreCase = true) &&
+                        !k.equals(LocalAuth.HEADER, ignoreCase = true) &&
+                        !k.equals("cookie", ignoreCase = true)
                     ) {
                         setRequestProperty(k, v)
                     }
                 }
+                setRequestProperty(LocalAuth.HEADER, LocalAuth.token)
             }
             val code = conn.responseCode
             val rawCt = conn.contentType ?: "application/octet-stream"

@@ -86,7 +86,7 @@ pub async fn stream_alive(app: &App, url: &Value, headers: Option<&Value>) -> An
     if !(lower.starts_with("http:") || lower.starts_with("https:")) {
         return Ok(json!(false));
     }
-    let mut request = app.web.get(&url).timeout(Duration::from_secs(8));
+    let mut request = app.local_auth(app.web.get(&url).timeout(Duration::from_secs(8)), &url);
     if let Some(map) = headers.and_then(Value::as_object) {
         for (name, value) in map {
             let Ok(name) = reqwest::header::HeaderName::from_bytes(name.as_bytes()) else { return Ok(json!(false)) };

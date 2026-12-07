@@ -173,6 +173,7 @@ class HiddenWebViewManager(
                     readTimeout = 5000
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    setRequestProperty(LocalAuth.HEADER, LocalAuth.token)
                 }
                 OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
                     it.write(payload.toString())
@@ -202,7 +203,7 @@ class HiddenWebViewManager(
                         databaseEnabled = true
                         mediaPlaybackRequiresUserGesture = false
                         mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                        allowFileAccess = true
+                        allowFileAccess = false
                         javaScriptCanOpenWindowsAutomatically = false
                         setSupportMultipleWindows(false)
                     }

@@ -14,6 +14,7 @@ fn main() {
         version: env!("CARGO_PKG_VERSION").into(),
         ports: Some(vec![port]),
         announce: false,
+        token: std::env::var("LILAC_TOKEN").unwrap_or_default(),
     };
     let started = lilac_rust::server::start(config).expect("server");
     println!("LILAC_RUST_PORT={}", started.port);

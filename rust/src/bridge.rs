@@ -8,11 +8,12 @@ use std::time::Duration;
 pub struct Bridge {
     base: String,
     client: reqwest::Client,
+    token: String,
 }
 
 impl Bridge {
-    pub fn new(base: String, client: reqwest::Client) -> Self {
-        Self { base: base.trim_end_matches('/').to_string(), client }
+    pub fn new(base: String, client: reqwest::Client, token: String) -> Self {
+        Self { base: base.trim_end_matches('/').to_string(), client, token }
     }
 
     /// Whether there is a Kotlin side (none on a PC).
@@ -24,12 +25,15 @@ impl Bridge {
         if self.base.is_empty() {
             return None;
         }
-        let request = self
+        let mut request = self
             .client
             .post(format!("{}{}", self.base, endpoint))
             .header("Content-Type", "application/json; charset=utf-8")
             .body(payload.to_string())
             .timeout(Duration::from_secs(65));
+        if !self.token.is_empty() {
+            request = request.header(crate::server::TOKEN_HEADER, &self.token);
+        }
         match request.send().await {
             Ok(response) => match response.text().await {
                 Ok(text) if text.is_empty() => None,
@@ -52,7 +56,10 @@ impl Bridge {
         if self.base.is_empty() {
             return Err("안드로이드 네이티브 브리지가 연결되지 않았습니다.".into());
         }
-        let request = self.client.post(format!("{}{}", self.base, endpoint)).header("Content-Type", "application/json").body(payload.to_string());
+        let mut request = self.client.post(format!("{}{}", self.base, endpoint)).header("Content-Type", "application/json").body(payload.to_string());
+        if !self.token.is_empty() {
+            request = request.header(crate::server::TOKEN_HEADER, &self.token);
+        }
         let response = tokio::time::timeout(timeout, request.send())
             .await
             .map_err(|_| "The operation was aborted due to timeout".to_string())?

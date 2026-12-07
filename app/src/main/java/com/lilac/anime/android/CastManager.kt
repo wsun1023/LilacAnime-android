@@ -449,6 +449,7 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
                     readTimeout = 3000
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    setRequestProperty(LocalAuth.HEADER, LocalAuth.token)
                 }
                 OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
                 conn.responseCode

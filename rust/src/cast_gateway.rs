@@ -241,6 +241,9 @@ async fn relay(gate: &Gate, method: &Method, headers: &HeaderMap, target: &str) 
         .client
         .request(if method == Method::HEAD { reqwest::Method::HEAD } else { reqwest::Method::GET }, target)
         .header(crate::stream::CAST_HEADER, "1");
+    if !gate.app.config.token.is_empty() {
+        request = request.header(crate::server::TOKEN_HEADER, &gate.app.config.token);
+    }
     if let Some(range) = headers.get("range").and_then(|v| v.to_str().ok()) {
         request = request.header("Range", range);
     }
