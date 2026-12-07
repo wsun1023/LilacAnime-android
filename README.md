@@ -1,6 +1,8 @@
 # LilacAnime for Android
 
-> 이 프로젝트는 [LilacAnime-desktop](https://github.com/whispelyn-byte/LilacAnime-desktop)을 기반으로 안드로이드 환경에 맞게 포크·개발한 앱입니다.
+> 이 프로젝트는 [LilacAnime](https://github.com/dream150/LilacAnime)와 [LilacAnime-desktop](https://github.com/whispelyn-byte/LilacAnime-desktop)을 기반으로 안드로이드 환경에 맞게 포크·개발한 앱입니다.
+>
+> **안내:** 이 프로젝트는 원 제작자의 허락을 받지 않고 개인적으로 포크·개발한 것입니다. 원 제작자가 요청하면 저장소와 배포 파일(APK)을 포함해 이 프로젝트 전체를 삭제할 수 있습니다.
 
 안드로이드용 애니메이션 스트리밍 · 오프라인 다운로드 · AI 자막 번역 앱입니다.  
 Kotlin(WebView · Android 브리지)과 Rust 네이티브 백엔드(`liblilac_rust.so`)로 구성되어 있습니다.
@@ -13,7 +15,7 @@ Kotlin(WebView · Android 브리지)과 Rust 네이티브 백엔드(`liblilac_ru
   - Rust `rustls` 기반 **DoH + TLS 1.3 ECH(Encrypted Client Hello)** 내장
   - 시스템 라이트/다크 테마 자동 적용
 - **Chromecast(TV) 전송**
-  - 재생 중인 회차를 Chromecast · Google TV로 전송(휴대폰이 같은 Wi-Fi의 TV에 스트림을 중계하는 LAN 게이트웨이)
+  - 재생 중인 회차를 Chromecast · Google TV로 전송(휴대폰이 같은 Wi-Fi의 TV에 스트림을 중계하는 LAN 게이트웨이, VPN 사용 중에도 Wi-Fi 주소로 중계)
   - 화면의 자막(싱크 보정 · 번역 포함)을 TV에 함께 표시, 자막 켜기/끄기
   - 플레이어 컨트롤 · OP/ED 스킵 · 시청 기록이 TV 재생을 따라가고, 다음 화 자동 전송, 전송 종료 시 폰에서 이어보기
   - 알림 · 잠금화면 컨트롤, 같은 Wi-Fi 안내, Wi-Fi 변경 시 자동 종료
@@ -23,11 +25,15 @@ Kotlin(WebView · Android 브리지)과 Rust 네이티브 백엔드(`liblilac_ru
   - Kairan · Csora · Anissia · Jimaku 자막 검색, 교차/한국 사이트 자막 트랙 조회, 로컬 자막/폰트 불러오기
   - ASS/SSA(JASSUB) 렌더링 및 트랙/음성 기반 자막 싱크 자동 보정
 - **AI 자막 번역 및 음성 인식**
-  - 클라우드 번역 API(Gemini · OpenAI · Claude · Qwen · DeepL · Raon · K-EXAONE) 지원
-  - 온디바이스 로컬 AI 번역(`llama.cpp`, Snapdragon Hexagon NPU · Adreno OpenCL · Vulkan GPU(Exynos 등) · ARM64 CPU)
+  - 클라우드 번역 API(Gemini · OpenAI · Claude · Qwen · DeepL · Raon · K-EXAONE) 지원, Gemini 4 Hydrogen · 3.8 Flash 전용 프롬프트
+  - 온디바이스 로컬 AI 번역(`llama.cpp`, Snapdragon Hexagon NPU · Adreno OpenCL · Vulkan GPU(Exynos 등) · ARM64 CPU), Gemma 4 E4B 전용 프롬프트
   - 온디바이스 Whisper AI 일본어 음성 인식 자막 생성(`whisper.cpp`)
 - **기기 동기화 및 인앱 업데이트**
   - 시청 기록 · 내 목록 기기 간 동기화 및 GitHub 릴리스 기반 APK 업데이트
+- **보안**
+  - 로컬 서버(`127.0.0.1`) 토큰 인증, Cross-Site 요청 차단, CORS `*` 제거
+  - 스트림 프록시의 루프백·사설 대역 접근(SSRF) 차단, 로컬 파일 경로 제한
+  - 숨김 WebView eval 채널 랜덤 호출 ID · 프레임 출처 검증 (자세한 내용은 `SECURITY_CHANGES.md`)
 
 ## 기술 스택
 
@@ -43,6 +49,12 @@ Kotlin(WebView · Android 브리지)과 Rust 네이티브 백엔드(`liblilac_ru
 - Android SDK / NDK 27 (`ANDROID_HOME`, `ANDROID_NDK_HOME`)
 - Rust (`aarch64-linux-android`, `armv7-linux-androideabi` 타깃) 및 `cargo-ndk`
 
+### 테스트
+```bash
+cd rust && cargo test --lib          # Rust 단위 테스트
+./.cache/gradle-8.11.1/bin/gradle :app:testReleaseUnitTest  # Kotlin JVM 테스트
+```
+
 ### Debug APK 빌드
 ```bash
 ./.cache/gradle-8.11.1/bin/gradle assembleDebug --no-daemon
@@ -55,4 +67,6 @@ build-apk.bat
 
 ## 출처 및 라이선스
 
-- 원본 프로젝트: [whispelyn-byte/LilacAnime-desktop](https://github.com/whispelyn-byte/LilacAnime-desktop)
+- 원 제작자 프로젝트:
+  - [dream150/LilacAnime](https://github.com/dream150/LilacAnime)
+  - [whispelyn-byte/LilacAnime-desktop](https://github.com/whispelyn-byte/LilacAnime-desktop)
