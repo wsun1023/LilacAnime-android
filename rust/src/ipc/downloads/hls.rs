@@ -232,6 +232,8 @@ fn split_lines(text: &str) -> impl Iterator<Item = &str> {
 
 struct Fetcher<'a> {
     client: &'a reqwest::Client,
+    /// The app server's token, for /__flix/ addresses (never sent to another host).
+    local: &'a crate::server::LocalToken,
     headers: Vec<(String, String)>,
     cancel: Cancel,
 }
@@ -256,7 +258,7 @@ impl Fetcher<'_> {
 
     async fn once(&self, url: &str, range: Option<ByteRange>) -> Result<Vec<u8>, String> {
         let request = async {
-            let mut request = self.client.get(url);
+            let mut request = self.local.apply(self.client.get(url), url);
             for (name, value) in &self.headers {
                 request = request.header(name.as_str(), value.as_str());
             }
@@ -320,11 +322,11 @@ pub fn master_playlist(video_attrs: Option<&str>, audio_attrs: Option<&str>) -> 
 }
 
 /// The local playlists (master.m3u8 when audio is separate, else video.m3u8), with every segment downloaded.
-pub async fn mirror(client: &reqwest::Client, stream: &Value, partial_path: &str, file_path: &str, job_cancel: &Cancel, report: &(dyn Fn(u64) + Sync)) -> Result<String, String> {
+pub async fn mirror(client: &reqwest::Client, local: &crate::server::LocalToken, stream: &Value, partial_path: &str, file_path: &str, job_cancel: &Cancel, report: &(dyn Fn(u64) + Sync)) -> Result<String, String> {
     let dir = format!("{partial_path}.hls");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let cancel = job_cancel.child();
-    let fetcher = Fetcher { client, headers: stream_headers(stream), cancel: cancel.clone() };
+    let fetcher = Fetcher { client, local, headers: stream_headers(stream), cancel: cancel.clone() };
     let stream_url = ftext(stream, "url");
     let master = fetcher.text(&stream_url).await?;
     if !master.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}').starts_with("#EXTM3U") {

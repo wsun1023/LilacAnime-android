@@ -944,7 +944,7 @@ async fn warm(app: &App, url: &str, at: Option<&Value>) -> usize {
         return 0;
     }
     let read = |address: String| async move {
-        let response = app.web.get(&address).header("x-lilac-hold", "1").timeout(Duration::from_secs(15)).send().await.map_err(|_| ())?;
+        let response = app.local_auth(app.web.get(&address), &address).header("x-lilac-hold", "1").timeout(Duration::from_secs(15)).send().await.map_err(|_| ())?;
         if !response.status().is_success() {
             return Ok(String::new());
         }

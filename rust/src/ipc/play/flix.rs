@@ -577,7 +577,6 @@ async fn serve(app: &Arc<App>, method: &Method, request: &HeaderMap, path: &str,
             return Ok(Response::builder()
                 .header("content-type", "application/vnd.apple.mpegurl")
                 .header("content-length", body.len())
-                .header("access-control-allow-origin", "*")
                 .header("cache-control", "no-store")
                 .body(Body::from(body))
                 .unwrap());
@@ -677,7 +676,6 @@ async fn serve(app: &Arc<App>, method: &Method, request: &HeaderMap, path: &str,
     let builder = Response::builder()
         .header("content-type", content_type)
         .header("content-length", length)
-        .header("access-control-allow-origin", "*")
         .header("cache-control", "no-store")
         .header("accept-ranges", "none");
     Ok(builder.body(if method == Method::HEAD { Body::empty() } else { Body::from(body) }).unwrap())
@@ -688,7 +686,7 @@ async fn serve(app: &Arc<App>, method: &Method, request: &HeaderMap, path: &str,
 /// media.
 pub async fn readable(app: &App, url: &str) -> Result<bool, String> {
     let get = |address: String| async move {
-        let response = app.web.get(&address).header("x-lilac-hold", "1").send().await.map_err(|_| "fetch failed".to_string())?;
+        let response = app.local_auth(app.web.get(&address), &address).header("x-lilac-hold", "1").send().await.map_err(|_| "fetch failed".to_string())?;
         if !response.status().is_success() {
             return Err(format!("HTTP {}", response.status().as_u16()));
         }

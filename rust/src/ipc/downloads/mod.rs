@@ -651,10 +651,11 @@ async fn transfer_episode(app: &Arc<App>, id: &str, cancel: &Cancel) -> Result<(
             manager.save(app);
         }
     };
+    let local = app.local_token();
     let first = if is_hls {
-        hls::mirror(manager.client(), &stream, &partial_path, &file_path, cancel, &report).await?
+        hls::mirror(manager.client(), &local, &stream, &partial_path, &file_path, cancel, &report).await?
     } else {
-        transfer::mirror_file(manager.client(), &stream, &partial_path, cancel, &|received, total| {
+        transfer::mirror_file(manager.client(), &local, &stream, &partial_path, cancel, &|received, total| {
             let current = manager.job(id).and_then(|job| field(&job, "progress").cloned());
             let value = if total > 0 {
                 Value::from(((received as f64 / total as f64) * 95.0).floor().min(95.0) as u64)

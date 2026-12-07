@@ -73,17 +73,12 @@ impl App {
 
     /// Attaches the local auth token when `url` targets this server on loopback.
     pub fn local_auth(&self, req: reqwest::RequestBuilder, url: &str) -> reqwest::RequestBuilder {
-        if self.config.token.is_empty() {
-            return req;
-        }
-        if let Ok(parsed) = url::Url::parse(url) {
-            if matches!(parsed.host_str(), Some("127.0.0.1" | "localhost"))
-                && parsed.port_or_known_default() == Some(self.port)
-            {
-                return req.header(TOKEN_HEADER, &self.config.token);
-            }
-        }
-        req
+        self.local_token().apply(req, url)
+    }
+
+    /// The token and port, for code that has no App at hand (downloads).
+    pub fn local_token(&self) -> LocalToken {
+        LocalToken { port: self.port, token: self.config.token.clone() }
     }
 
     #[cfg(test)]
@@ -103,6 +98,28 @@ impl App {
             ipc: crate::ipc::State::default(),
         })
     }
+}
+
+/// The app server's token for internal requests: sent only to this server on loopback, never to another host.
+#[derive(Clone, Default)]
+pub struct LocalToken {
+    port: u16,
+    token: String,
+}
+
+impl LocalToken {
+    pub fn apply(&self, req: reqwest::RequestBuilder, url: &str) -> reqwest::RequestBuilder {
+        if !self.token.is_empty() && targets_app(self.port, url) {
+            req.header(TOKEN_HEADER, &self.token)
+        } else {
+            req
+        }
+    }
+}
+
+/// Whether `url` is this app server (127.0.0.1 or localhost on its port).
+fn targets_app(port: u16, url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|parsed| matches!(parsed.host_str(), Some("127.0.0.1" | "localhost")) && parsed.port_or_known_default() == Some(port))
 }
 
 pub struct Started {
@@ -222,6 +239,9 @@ fn request_source(headers: &axum::http::HeaderMap) -> String {
 }
 
 fn needs_auth(path: &str) -> bool {
+    if path.starts_with("/__flix/") {
+        return true;
+    }
     path.starts_with("/__lilac_")
         && !matches!(
             path,
@@ -738,7 +758,19 @@ mod tests {
         assert!(!needs_auth("/__lilac_preload.js"));
         assert!(needs_auth("/__lilac_stream"));
         assert!(!needs_auth("/index.html"));
-        assert!(!needs_auth("/__flix/a"));
+        assert!(needs_auth("/__flix/a"));
+    }
+
+    #[test]
+    fn local_token_stays_local() {
+        let local = LocalToken { port: 38917, token: "secret".into() };
+        let sent = |url: &str| local.apply(reqwest::Client::new().get(url), url).build().unwrap().headers().get(TOKEN_HEADER).is_some();
+        assert!(sent("http://127.0.0.1:38917/__flix/a/b"));
+        assert!(sent("http://localhost:38917/__lilac_stream?url=x"));
+        assert!(!sent("http://127.0.0.1:38918/__flix/a/b"));
+        assert!(!sent("https://cdn.example/__flix/a/b"));
+        assert!(!sent("http://127.0.0.1.evil.example:38917/x"));
+        assert!(!LocalToken::default().apply(reqwest::Client::new().get("http://127.0.0.1:0/x"), "http://127.0.0.1:0/x").build().unwrap().headers().contains_key(TOKEN_HEADER));
     }
 
     #[test]

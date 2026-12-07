@@ -43,16 +43,18 @@ pub fn fetch_error(error: reqwest::Error) -> String {
 }
 
 /// The stream's file, resumable: its path (the .part.source file).
-pub async fn mirror_file(client: &reqwest::Client, stream: &Value, partial_path: &str, cancel: &Cancel, progress: &(dyn Fn(u64, u64) + Sync)) -> Result<String, String> {
+pub async fn mirror_file(client: &reqwest::Client, local: &crate::server::LocalToken, stream: &Value, partial_path: &str, cancel: &Cancel, progress: &(dyn Fn(u64, u64) + Sync)) -> Result<String, String> {
     let file = format!("{partial_path}.source");
     let url = ftext(stream, "url");
     let identity = super::hls::stable_media_url(&url)?;
-    download_file(client, &url, &file, &identity, &stream_headers(stream), cancel, progress).await?;
+    download_file(client, local, &url, &file, &identity, &stream_headers(stream), cancel, progress).await?;
     Ok(file)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn download_file(
     client: &reqwest::Client,
+    local: &crate::server::LocalToken,
     url: &str,
     file: &str,
     identity: &str,
@@ -81,7 +83,7 @@ async fn download_file(
         if cancel.is() {
             return Err(ABORTED.into());
         }
-        let mut request = client.get(url);
+        let mut request = local.apply(client.get(url), url);
         for (name, value) in headers {
             request = request.header(name.as_str(), value.as_str());
         }
