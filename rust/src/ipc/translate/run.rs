@@ -478,7 +478,8 @@ async fn translate_once(app: &Arc<App>, o: Options, job: &Arc<Job>) -> Result<Va
         let names: Vec<&String> = order.iter().filter(|n| same_side(n)).chain(if o.any_side { order.iter().filter(|n| !same_side(n)).collect() } else { Vec::new() }).collect();
         for name in names {
             let out = cache_dir.join(format!("{}.vtt", hash_of(name)));
-            if !out.exists() {
+            // One made before its ASS was kept is made again (the ASS needs its lines).
+            if !out.exists() || (crate::ipc::subfile::ass_source(&o.file).is_some() && !out.with_extension("ass").exists()) {
                 continue;
             }
             let models = models_in(&out);
@@ -740,6 +741,23 @@ async fn translate_once(app: &Arc<App>, o: Options, job: &Arc<Job>) -> Result<Va
     }
     let left: HashSet<&str> = shared.silent.iter().map(|i| shared.unique[*i].raw.as_str()).collect();
     let mut result = write_result(&cache_dir, &cues, &shared.unique, &translated, &hash_of(&main), &ranked, &left)?;
+    // An ASS source: its translation as ASS too, every line where the source put it (the VTT copy has no positions).
+    if let Some(source_ass) = crate::ipc::subfile::ass_source(&o.file) {
+        use crate::ipc::subfile::AssLine;
+        let by_raw: HashMap<&str, &String> = shared.unique.iter().filter_map(|l| translated.get(&l.i).filter(|t| !t.is_empty()).map(|t| (l.raw.as_str(), t))).collect();
+        let kept: HashSet<String> = cues.iter().map(|c| plain(&c.text)).collect();
+        let out = PathBuf::from(js_string(result.get("path"))).with_extension("ass");
+        crate::ipc::subfile::translated_ass(app, &source_ass, &out, |cue| {
+            let raw = plain(cue);
+            if raw.is_empty() {
+                AssLine::Keep
+            } else if left.contains(raw.as_str()) || !kept.contains(&raw) {
+                AssLine::Drop
+            } else {
+                by_raw.get(raw.as_str()).map_or(AssLine::Keep, |t| AssLine::Text(t.to_string()))
+            }
+        });
+    }
     if result.get("failed") == Some(&json!(0)) {
         for name in &used {
             let _ = std::fs::remove_file(shared.lines_file(name));
@@ -943,7 +961,7 @@ async fn anilist_story(app: &App, id: i64) -> Option<Value> {
 /// translationContext(): the work's original title, characters, genres and story.
 pub async fn translation_context(app: &App, anime: &Value, title: &str) -> Value {
     let map = anime.as_object().cloned().unwrap_or_default();
-    let id = crate::ipc::subfind::jimaku::jimaku_anilist_id(app, &map).await;
+    let id = crate::ipc::subfind::jimaku::jimaku_anilist_id(app, &map).await.map(|(id, _)| id);
     let story = match id {
         Some(id) => anilist_story(app, id).await,
         None => None,
@@ -996,7 +1014,7 @@ async fn subtitle_translate(app: &Arc<App>, request: &Value) -> Answer {
     let title = text(get("title"));
     let context = translation_context(app, get("anime"), &title).await;
     let provider = get("provider").as_str().filter(|p| ["cloud", "gemini", "local"].contains(p)).unwrap_or("").to_string();
-    let mut o = Options::new(resolved, title, provider, context);
+    let mut o = Options::new(resolved.clone(), title, provider, context);
     o.playing = { let n = js_number(Some(get("playing"))); if n.is_nan() { 0.0 } else { n } };
     o.fresh = get("fresh") == &json!(true);
     o.only = get("only") == &json!(true);
@@ -1016,7 +1034,15 @@ async fn subtitle_translate(app: &Arc<App>, request: &Value) -> Answer {
     out.insert("cached".into(), field("cached"));
     out.insert("fallbackNote".into(), json!(text(&field("fallbackNote"))));
     out.insert("fallbackReason".into(), json!(text(&field("fallbackReason"))));
-    out.extend(crate::ipc::subfile::result(app, Path::new(&js_string(result.get("path")))));
+    let path = PathBuf::from(js_string(result.get("path")));
+    out.extend(crate::ipc::subfile::result(app, &path));
+    // The translation of an ASS: drawn as ASS where the source's lines were (fonts the source's).
+    let ass = path.with_extension("ass");
+    if let (true, Some(source_ass)) = (ass.is_file(), crate::ipc::subfile::ass_source(&resolved)) {
+        out.insert("assPath".into(), json!(ass.to_string_lossy()));
+        out.insert("assUrl".into(), json!(crate::files::file_url(&ass.to_string_lossy())));
+        out.insert("fonts".into(), Value::Array(crate::ipc::subfile::ass_fonts(source_ass.parent().unwrap_or(Path::new(".")))));
+    }
     Ok(Value::Object(out))
 }
 

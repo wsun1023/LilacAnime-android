@@ -726,7 +726,9 @@ async function renderAssSubtitle(){
 // A machine translation is shown as plain cues, like any VTT (0.4.25 and 0.4.26 saved one as ASS too, drawn with the
 // source's positions and effects: that copy is not used).
 function attachSubtitle(src,label='자막',options={}){
-  if(options.source==='gemini')options={...options,assUrl:null,assPath:null,fonts:[]};
+  // (Its own ASS, made beside the translation with the source's positions, is drawn.)
+  const ownAss=options.translatedAss||options.assPath&&options.path&&options.assPath.replace(/\.ass$/i,'')===options.path.replace(/\.vtt$/i,'');
+  if(options.source==='gemini'&&!ownAss)options={...options,assUrl:null,assPath:null,fonts:[]};
   const video=$('#video');clearSubtitle();const subtitle={src,label,...options,assRendering:false};currentSubtitle=subtitle;if(KOREAN_SOURCES.includes(options.source))currentPlaybackContext.koreanFound=true;
   const track=document.createElement('track');track.kind='subtitles';track.label=label;track.srclang='ko';track.src=src;track.default=true;video.append(track);
   track.addEventListener('load',()=>{if(currentSubtitle!==subtitle)return;applyVttLayout();setVttVisible();if(translating?.lines&&translating.path===subtitle.path)showTranslatedLines([]);if(!translatingNow())$('#subtitleState').textContent=`${label} 적용됨${subtitle.assUrl&&assEffectsEnabled()?' · ASS 효과':''}`;toast(options.notice||`${label}을 적용했습니다.`);checkSubtitleSync(subtitle)});
@@ -1205,7 +1207,7 @@ async function runTranslation({file,name,button,provider,manual=false,fresh=fals
     // Its source was synced while it ran: the translation is retimed the same way.
     const fix=syncFixes.get(source.path),synced=fix?await window.lilac.retimeSubtitle({subtitlePath:result.path,...fix}).catch(()=>null):null;if(!current())return;
     if(synced)syncChecked.add(synced.path);const done=synced||result;
-    currentSubtitlePath=done.path;attachSubtitle(fresh?`${done.url}?again=${Date.now()}`:done.url,`${translatedLabel(result,name)}${synced?SYNCED:''}`,{path:done.path,source:'gemini',from:source.path,fromName:name,...(synced?{notice:'번역을 마치고 맞춰 둔 자막 싱크를 적용했습니다.'}:{})});
+    currentSubtitlePath=done.path;attachSubtitle(fresh?`${done.url}?again=${Date.now()}`:done.url,`${translatedLabel(result,name)}${synced?SYNCED:''}`,{path:done.path,source:'gemini',from:source.path,fromName:name,...(!synced&&result.assUrl?{translatedAss:true,assUrl:fresh?`${result.assUrl}?again=${Date.now()}`:result.assUrl,assPath:result.assPath,fonts:result.fonts||[]}:{}),...(synced?{notice:'번역을 마치고 맞춰 둔 자막 싱크를 적용했습니다.'}:{})});
     // A button pressed: its side goes on for the series (one made by itself that another side finished does not move it).
     if(manual)rememberSeriesPick({provider:engineSide(result)});
     // The local AI translated this episode (or the API, with 번역 API로도 다음 화 미리 번역 on): the next one is made ready
@@ -1266,13 +1268,14 @@ function renderJimaku(){
   const context=currentPlaybackContext,files=context.jimakuFiles||[];
   $('#jimakuBox').classList.toggle('hidden',!subtitleSearchAnime()||openSheet()!=='jimaku');
   $('#jimakuState').textContent=!subtitleSearchAnime()?'작품 정보가 없어 찾을 수 없습니다.':context.jimakuError?context.jimakuError:!context.jimakuFiles?'Jimaku에서 찾는 중…':files.length?`${files.length}개 파일`:'이 회차의 파일이 없습니다.';
+  const picked=context.jimakuFile&&context.jimakuSubtitle?.inner||'';$('#jimakuPicked').textContent=picked?`압축 파일에서 선택: ${picked}`:'';$('#jimakuPicked').title=picked;
   $('#jimakuList').replaceChildren(...files.map(file=>{const button=document.createElement('button'),selected=context.jimakuFile===file.url;button.type='button';button.className=`track-option${selected?' selected':''}`;button.setAttribute('aria-pressed',String(selected));button.innerHTML=`<span>${escapeHtml(file.name)}</span><small>${escapeHtml(file.name.split('.').pop().toUpperCase())}${file.size?` · ${Math.max(1,Math.round(file.size/1024))}KB`:''}</small>`;button.onclick=()=>applyJimaku(file,true);return button}));
 }
 async function applyJimaku(file,manual=false,askedProvider=null){
   const context=currentPlaybackContext,requestId=playbackRequestId,episode=Number($('#skipEpisode').value)||Number(context.episode?.number)||1;$('#subtitleState').textContent='Jimaku 자막을 받는 중...';
   try{
     const result=await window.lilac.jimakuDownload(file,subtitleSearchAnime(),episode);if(requestId!==playbackRequestId)return;
-    context.jimakuFile=file.url;context.jimakuSubtitle={path:result.path,name:file.name};context.selectedSubtitleTrack=null;currentSubtitlePath=result.path;if(manual)rememberSeriesPick({jimaku:file.name});
+    context.jimakuFile=file.url;context.jimakuSubtitle={path:result.path,name:file.name,inner:result.innerName||''};context.selectedSubtitleTrack=null;currentSubtitlePath=result.path;if(manual)rememberSeriesPick({jimaku:file.name});
     const provider=askedProvider||await jimakuAutoProvider();if(requestId!==playbackRequestId)return false;
     attachSubtitle(result.url,'Jimaku 자막',{path:result.path,assUrl:result.assUrl,assPath:result.assPath,fonts:result.fonts,source:'jimaku',notice:provider?JIMAKU_TRANSLATING:''});renderJimaku();renderSubtitleTracks();
     if(provider)translateJimaku(provider,manual);

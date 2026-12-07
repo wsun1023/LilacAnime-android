@@ -43,6 +43,7 @@ hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http = "1"
 http-body-util = "0.1"
+sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["bzip2", "ppmd"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.14"

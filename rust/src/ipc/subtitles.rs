@@ -88,8 +88,20 @@ fn with_urls(entry: &Value) -> Value {
     let mut out = entry.as_object().cloned().unwrap_or_default();
     let path = entry.get("path").map(|p| js_string(Some(p))).unwrap_or_default();
     out.insert("url".into(), Value::String(file_url(&path)));
-    let ass = entry.get("assPath").filter(|p| truthy(p) && exists(p));
-    out.insert("assUrl".into(), ass.map(|p| Value::String(file_url(&js_string(Some(p))))).unwrap_or(Value::Null));
+    let mut ass = entry.get("assPath").filter(|p| truthy(p) && exists(p)).cloned();
+    // A translation saved before its ASS was kept: the ASS made beside it (fonts the source's).
+    if ass.is_none() && entry.get("source").and_then(Value::as_str) == Some("gemini") {
+        let made = std::path::Path::new(&path).with_extension("ass");
+        if made.is_file() {
+            ass = Some(json!(made.to_string_lossy()));
+            out.insert("assPath".into(), ass.clone().unwrap());
+            let from = entry.get("from").map(|p| js_string(Some(p))).unwrap_or_default();
+            if let Some(source) = crate::ipc::subfile::ass_source(std::path::Path::new(&from)) {
+                out.insert("fonts".into(), Value::Array(crate::ipc::subfile::ass_fonts(source.parent().unwrap_or(std::path::Path::new(".")))));
+            }
+        }
+    }
+    out.insert("assUrl".into(), ass.map(|p| Value::String(file_url(&js_string(Some(&p))))).unwrap_or(Value::Null));
     let from = entry.get("from").filter(|p| truthy(p) && exists(p)).cloned().unwrap_or(Value::Null);
     out.insert("from".into(), from);
     Value::Object(out)

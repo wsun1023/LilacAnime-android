@@ -146,13 +146,110 @@ fn ass_text(app: &App, file: &Path) -> String {
     text
 }
 
+/// A Dialogue line's text as its VTT cue: override tags and drawings off, \N a line break.
+pub fn ass_cue_text(body: &str) -> String {
+    if is_ruby(body) {
+        return String::new();
+    }
+    static DRAWING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{[^}]*\\p[1-9][^}]*\}[^{]*").unwrap());
+    static OVERRIDE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{[^}]*\}").unwrap());
+    static NEWLINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\[Nn]").unwrap());
+    let body = DRAWING.replace_all(body, "");
+    let body = OVERRIDE.replace_all(&body, "");
+    let body = NEWLINE.replace_all(&body, "\n");
+    cue_text(&body.replace("\\h", " "))
+}
+
+/// A TV caption's furigana (ARIB captions, e.g. Jimaku's NanakoRaws): kana alone in a line shrunk to half height
+/// ({\pos(..)\fscx50\fscy50}とつじょ) above the line it reads. It is not a line of its own.
+fn is_ruby(body: &str) -> bool {
+    static LEAD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\{[^}]*\\fscy(\d+(?:\.\d+)?)[^}]*\}").unwrap());
+    static OVERRIDE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{[^}]*\}").unwrap());
+    let Some(scale) = LEAD.captures(body).and_then(|c| c[1].parse::<f64>().ok()) else { return false };
+    let text = OVERRIDE.replace_all(body, "");
+    let text = text.trim();
+    scale <= 60.0 && !text.is_empty() && text.chars().all(|c| ('\u{3041}'..='\u{30ff}').contains(&c) || c == '　' || c == ' ')
+}
+
+/// What a translation does to one Dialogue line of the source ASS.
+pub enum AssLine {
+    Keep,
+    Drop,
+    Text(String),
+}
+
+/// The source ASS with its Dialogue lines' text translated: each line's position, alignment, movement and fade (its
+/// leading override tags, and \pos \move \an \org \clip \fad wherever they are) kept, so signs stay where they were.
+/// pick gets the line's cue text (as assToVtt writes it). A line with a drawing is left as it is.
+pub fn translated_ass(app: &App, source: &Path, out: &Path, pick: impl Fn(&str) -> AssLine) -> bool {
+    rewrite_ass(&ass_text(app, source), pick).is_some_and(|body| std::fs::write(out, format!("\u{feff}{body}")).is_ok())
+}
+
+fn rewrite_ass(text: &str, pick: impl Fn(&str) -> AssLine) -> Option<String> {
+    static LINES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\r?\n").unwrap());
+    static LEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:\{[^}]*\})+").unwrap());
+    static BLOCK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{[^}]*\}").unwrap());
+    static WIDE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\(?:pos|move|an\d|a\d|org|i?clip|fade?)").unwrap());
+    static DRAWING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{[^}]*\\p[1-9]").unwrap());
+    let (lines, leading, block, wide, drawing) = (&*LINES, &*LEADING, &*BLOCK, &*WIDE, &*DRAWING);
+    let (mut in_events, mut fields, mut changed) = (false, 0usize, false);
+    let mut out = Vec::new();
+    for line in lines.split(text.strip_prefix('\u{feff}').unwrap_or(text)) {
+        let lower = line.to_ascii_lowercase();
+        if line.starts_with('[') {
+            in_events = lower.starts_with("[events]");
+        } else if in_events && lower.starts_with("format:") {
+            let names: Vec<String> = line[7..].split(',').map(|x| x.trim().to_lowercase()).collect();
+            // Only the usual layout, Text the last field, is rewritten.
+            fields = if names.len() > 1 && names.last().map(String::as_str) == Some("text") { names.len() } else { 0 };
+        } else if in_events && fields > 0 && lower.starts_with("dialogue:") {
+            if let Some(at) = line.match_indices(',').nth(fields - 2).map(|(i, _)| i + 1) {
+                let body = &line[at..];
+                if is_ruby(body) {
+                    changed = true;
+                    continue;
+                }
+                if !drawing.is_match(body) {
+                    match pick(&ass_cue_text(body)) {
+                        AssLine::Keep => {}
+                        AssLine::Drop => {
+                            changed = true;
+                            continue;
+                        }
+                        AssLine::Text(t) => {
+                            let lead = leading.find(body).map(|m| m.as_str()).unwrap_or("");
+                            let kept: String = block.find_iter(&body[lead.len()..]).filter(|m| wide.is_match(m.as_str())).map(|m| m.as_str()).collect();
+                            let t = t.replace('{', "｛").replace('}', "｝").replace("\r\n", "\n").replace('\n', "\\N");
+                            out.push(format!("{}{lead}{kept}{t}", &line[..at]));
+                            changed = true;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        out.push(line.to_string());
+    }
+    changed.then(|| out.join("\r\n"))
+}
+
+/// The ASS beside a subtitle's VTT copy (assToVtt's source), if there is one.
+pub fn ass_source(vtt: &Path) -> Option<PathBuf> {
+    ["ass", "ssa", "ASS", "SSA"].iter().map(|ext| vtt.with_extension(ext)).find(|p| p.is_file())
+}
+
+/// The font files beside an ASS, as file URLs.
+pub fn ass_fonts(dir: &Path) -> Vec<Value> {
+    static FONT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.(ttf|otf|ttc|woff2?)$").unwrap());
+    std::fs::read_dir(dir)
+        .map(|entries| entries.flatten().filter(|e| FONT.is_match(&e.file_name().to_string_lossy())).map(|e| json!(file_url(&e.path().to_string_lossy()))).collect())
+        .unwrap_or_default()
+}
+
 /// assToVtt: the Dialogue lines of [Events] as cues, without override tags and drawings.
 pub fn ass_to_vtt(app: &App, file: &Path) -> PathBuf {
     static STAMP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+):(\d{2}):(\d{2})[.](\d{1,3})").unwrap());
     static LINES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\r?\n").unwrap());
-    static DRAWING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{[^}]*\\p[1-9][^}]*\}[^{]*").unwrap());
-    static OVERRIDE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{[^}]*\}").unwrap());
-    static NEWLINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\[Nn]").unwrap());
     static EVENTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^\[Events]").unwrap());
     static FORMAT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^Format:").unwrap());
     static DIALOGUE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^Dialogue:").unwrap());
@@ -196,11 +293,7 @@ pub fn ass_to_vtt(app: &App, file: &Path) -> PathBuf {
         values.push(parts.get(fields.len() - 1..).map(|rest| rest.join(",")).unwrap_or_default());
         let get = |name: &str| fields.iter().rposition(|f| f == name).and_then(|i| values.get(i)).cloned().unwrap_or_default();
         let (Some(start), Some(end)) = (stamp(&get("start")), stamp(&get("end"))) else { continue };
-        let body = get("text");
-        let body = DRAWING.replace_all(&body, "");
-        let body = OVERRIDE.replace_all(&body, "");
-        let body = NEWLINE.replace_all(&body, "\n");
-        let body = cue_text(&body.replace("\\h", " "));
+        let body = ass_cue_text(&get("text"));
         if !body.is_empty() {
             cues.push(format!("{start} --> {end}\n{body}"));
         }
@@ -215,7 +308,6 @@ pub fn result(app: &App, file: &Path) -> Map<String, Value> {
     static SRT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.srt$").unwrap());
     static SMI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.(smi|sami)$").unwrap());
     static ASS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.(ass|ssa)$").unwrap());
-    static FONT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.(ttf|otf|ttc|woff2?)$").unwrap());
     let name = file.to_string_lossy();
     let is_ass = ASS.is_match(&name);
     let vtt = if SRT.is_match(&name) {
@@ -228,10 +320,7 @@ pub fn result(app: &App, file: &Path) -> Map<String, Value> {
         file.to_path_buf()
     };
     let fonts: Vec<Value> = if is_ass {
-        let dir = file.parent().unwrap_or(Path::new("."));
-        std::fs::read_dir(dir)
-            .map(|entries| entries.flatten().filter(|e| FONT.is_match(&e.file_name().to_string_lossy())).map(|e| json!(file_url(&e.path().to_string_lossy()))).collect())
-            .unwrap_or_default()
+        ass_fonts(file.parent().unwrap_or(Path::new(".")))
     } else {
         Vec::new()
     };
@@ -451,5 +540,35 @@ mod tests {
         assert_eq!(tracks[1]["format"], "srt");
         assert_eq!(tracks[1]["language"], "und");
         assert!(is_korean(&tracks[0]));
+    }
+
+    #[test]
+    fn translated_ass_keeps_positions() {
+        let source = "[Script Info]\r\nPlayResX: 1920\r\n\r\n[Events]\r\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\nDialogue: 0,0:00:01.00,0:00:02.00,Sign,,0,0,0,,{\\an7\\pos(100,200)\\fs40}看板, です\r\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\i1}こんにちは{\\i0}\\N元気？\r\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\p1}m 0 0 l 10 10{\\p0}\r\nDialogue: 0,0:00:03.00,0:00:04.00,CN,,0,0,0,,你好\r\nComment: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,メモ";
+        let out = rewrite_ass(source, |cue| match cue {
+            "看板, です" => AssLine::Text("간판이다".into()),
+            "こんにちは\n元気？" => AssLine::Text("안녕\n잘 지내?".into()),
+            "你好" => AssLine::Drop,
+            _ => AssLine::Keep,
+        })
+        .unwrap();
+        let lines: Vec<&str> = out.split("\r\n").collect();
+        assert_eq!(lines[5], "Dialogue: 0,0:00:01.00,0:00:02.00,Sign,,0,0,0,,{\\an7\\pos(100,200)\\fs40}간판이다");
+        assert_eq!(lines[6], "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\i1}안녕\\N잘 지내?");
+        assert_eq!(lines[7], "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\p1}m 0 0 l 10 10{\\p0}");
+        assert_eq!(lines[8], "Comment: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,メモ");
+        assert_eq!(lines.len(), 9);
+    }
+
+    #[test]
+    fn tv_caption_furigana_is_not_a_line() {
+        assert!(is_ruby("{\\pos(212,353)\\fscx50\\fscy50}とつじょ"));
+        assert_eq!(ass_cue_text("{\\pos(352,443)\\fscx50\\fscy50}ちきゅうがいせいめいたい"), "");
+        assert!(!is_ruby("{\\pos(172,407)}＜突如{\\fscx50}　{\\fscx100}飛来した"));
+        assert!(!is_ruby("{\\pos(252,377)\\fscy50}へぇ～。"));
+        assert!(!is_ruby("{\\fscy50}今日"));
+        let source = "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:05.37,0:00:10.91,Default,,0000,0000,0000,,{\\pos(212,353)\\fscx50\\fscy50}とつじょ\nDialogue: 0,0:00:05.37,0:00:10.91,Default,,0000,0000,0000,,{\\pos(172,407)}＜突如飛来した";
+        let out = rewrite_ass(source, |_| AssLine::Text("갑자기 날아온".into())).unwrap();
+        assert_eq!(out.split("\r\n").collect::<Vec<_>>(), ["[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text", "Dialogue: 0,0:00:05.37,0:00:10.91,Default,,0000,0000,0000,,{\\pos(172,407)}갑자기 날아온"]);
     }
 }

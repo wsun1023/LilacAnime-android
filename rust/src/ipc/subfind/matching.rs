@@ -134,7 +134,28 @@ pub fn community_score(target: &str, candidate: &str) -> f64 {
     if sim >= 0.75 && dist <= 1.5 {
         best = best.max(sim);
     }
+    if spin_off(target, candidate) {
+        best = best.min(0.5);
+    }
     best
+}
+
+/// `candidate` is `target` followed by two or more Hangul letters of its own, and matches it only by that start
+/// ("주술회전 사멸회유 전편" for "주술회전").
+pub fn extends_title(target: &str, candidate: &str) -> bool {
+    let (kt, kc) = (title_key(target), title_key(candidate));
+    js_len(&kt) >= 2 && kc.starts_with(kt.as_str()) && kc[kt.len()..].chars().filter(|&c| is_hangul(c)).count() >= 2 && title_score(target, candidate) < 0.52
+}
+
+/// One title holds the other after two or more Hangul letters of its own ("비질랜티~나의 히어로 아카데미아 ILLEGALS~"
+/// holds "나의 히어로 아카데미아"): another work of the series, not the same one.
+fn spin_off(a: &str, b: &str) -> bool {
+    let (ka, kb) = (title_key(a), title_key(b));
+    let (short, long) = if js_len(&ka) < js_len(&kb) { (&ka, &kb) } else { (&kb, &ka) };
+    if js_len(short) < 4 || !short.chars().all(is_hangul) {
+        return false;
+    }
+    long.find(short.as_str()).is_some_and(|at| long[..at].chars().filter(|&c| is_hangul(c)).count() >= 2)
 }
 
 pub fn community_seasons(text: &str) -> HashSet<u32> {
@@ -586,6 +607,12 @@ fn is_community_extra(name: &str) -> bool {
     false
 }
 
+/// OAD/OVA, specials and side stories: after a regular episode of the same number ("OAD 01화" after "01화 자막").
+fn is_community_special(name: &str) -> bool {
+    static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z])(?:oad|ova|sp|special|specials)(?:[^a-z]|$)|스페셜|특별편|번외").unwrap());
+    RE.is_match(&nfkc(name))
+}
+
 fn series_episodes(items: &[(usize, &CandidateFile)]) -> HashMap<usize, f64> {
     static EXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.[a-z0-9]+$").unwrap());
     static NUM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+(?:\.\d+)?").unwrap());
@@ -677,7 +704,11 @@ pub fn select_community_file(files: &[CandidateFile], episode: f64, strict: bool
                     None => -i32::from(p.season.unwrap_or(1) > 1),
                 }
             };
-            marked(bp).cmp(&marked(ap)).then_with(|| file_quality(&bf.name).cmp(&file_quality(&af.name))).then_with(|| bf.size.cmp(&af.size))
+            marked(bp)
+                .cmp(&marked(ap))
+                .then_with(|| is_community_special(&af.name).cmp(&is_community_special(&bf.name)))
+                .then_with(|| file_quality(&bf.name).cmp(&file_quality(&af.name)))
+                .then_with(|| bf.size.cmp(&af.size))
         });
         list.into_iter().next().map(|(f, _)| f)
     };
@@ -734,5 +765,30 @@ mod tests {
         assert_eq!(community_file_episode("Show - 01SubsPlease.ass"), FileEpisode { episode: Some(1.0), season: None });
         assert_eq!(community_post_episodes("히로아카7 20").list, vec![20.0]);
         assert!(community_score("카구야 님은 고백받고 싶어", "가구야 님은 고백받고 싶어") >= 0.75);
+    }
+
+    #[test]
+    fn spin_offs_are_other_works() {
+        let wanted = community_title("나의 히어로 아카데미아");
+        assert!(community_score(&wanted, &community_post_title("비질랜티~나의 히어로 아카데미아 ILLEGALS~ 2화 자막")) < 0.52);
+        assert!(community_score(&wanted, &community_post_title("나의 히어로 아카데미아 2기 3화 자막")) >= 0.52);
+        assert!(community_score(&wanted, &community_post_title("[자막] 나의 히어로 아카데미아 3화")) >= 0.52);
+    }
+
+    #[test]
+    fn named_later_parts_extend_the_title() {
+        let wanted = community_title("주술회전");
+        assert!(extends_title(&wanted, &community_post_title("주술회전 사멸회유 전편 1, 2화 자막")));
+        assert!(!extends_title(&wanted, &community_post_title("주술회전 3화 자막")));
+        assert!(!extends_title(&community_title("나의 히어로 아카데미아"), &community_post_title("나의 히어로 아카데미아 2기 3화 자막")));
+        let eps = community_post_episodes("주술회전 사멸회유 전편 12화(끝) 자막");
+        assert!(eps.any() && !eps.has(1.0));
+    }
+
+    #[test]
+    fn regular_episode_before_oad() {
+        let f = |name: &str, size: u64| CandidateFile { file: name.into(), name: name.into(), size };
+        let files = vec![f("나의 히어로 아카데미아 01화 자막.smi", 100), f("나의 히어로 아카데미아 OAD 01화.smi", 500), f("나의 히어로 아카데미아 02화 자막.smi", 100)];
+        assert_eq!(pick_community_file(&files, 1.0, false, true, true, Some(1)).unwrap().name, "나의 히어로 아카데미아 01화 자막.smi");
     }
 }

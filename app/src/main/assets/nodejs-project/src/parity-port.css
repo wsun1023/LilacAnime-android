@@ -59,6 +59,11 @@ dialog { max-height: calc(100vh - 48px); }
 .sheet-tracks { margin-top: 14px; padding: 12px; border: 1px solid #ffffff1a; border-radius: 12px; background: #ffffff08; }
 .sheet-tracks-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; color: #fff; font-size: 13px; }
 .sheet-tracks-head span { color: #ffffff8c; font-size: 11px; }
+.sheet-tracks-head b, .sheet-tracks-head span { white-space: nowrap; }
+.jimaku-picked { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #ffffff8c; font-size: 10px; }
+.jimaku-picked:empty { display: none; }
+#jimakuList .track-option span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+#jimakuList .track-option small { flex: 0 0 auto; white-space: nowrap; }
 .track-list { display: grid; gap: 6px; max-height: 180px; margin-top: 8px; overflow-y: auto; }
 .track-option { display: flex; align-items: center; justify-content: space-between; gap: 10px; border: 1px solid #ffffff1f; border-radius: 10px; background: transparent; color: #fff; padding: 9px 11px; text-align: left; cursor: pointer; }
 .track-option small { color: #ffffff80; font-size: 10px; }

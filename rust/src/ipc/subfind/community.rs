@@ -47,6 +47,7 @@ pub struct CommunityState {
     prequels: Mutex<HashMap<i64, (f64, Vec<f64>)>>,
     prequel_requests: Mutex<HashMap<i64, SharedOffsets>>,
     search_titles: Mutex<HashMap<String, (f64, SharedTitles)>>,
+    drive_listings: Mutex<HashMap<String, (f64, Vec<DriveEntry>)>>,
 }
 
 fn state(app: &App) -> &CommunityState {
@@ -268,6 +269,10 @@ fn community_links(post: &Post, episode: f64, offsets: &[f64], allow_offset: boo
     if found.tiers.is_empty() {
         return None;
     }
+    // A post titled with other episodes ("12화(끝)") is not this episode's, whatever its unnamed links hold.
+    if title_episodes.any() && !title_episodes.has(number) {
+        return None;
+    }
     let mut link_info: Vec<PlannedLink> = Vec::new();
     for (idx, tier) in found.tiers.iter().enumerate() {
         for link in tier {
@@ -292,6 +297,7 @@ fn community_links(post: &Post, episode: f64, offsets: &[f64], allow_offset: boo
 
 fn rank_community_posts(posts: &[Post], title: &str, episode: f64, original_title: &str, offsets: &[f64], asked_season: Option<u32>) -> Vec<RankedMatch> {
     static SKIP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"작업[\s\u{feff}]*중|하차").unwrap());
+    static MOVIE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)극장판|劇場版|(?-u:\b)(?:the[\s\u{feff}]+)?movie(?-u:\b)").unwrap());
     static STRIP_SEASON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[\s\u{feff}]*(?:\d+[\s\u{feff}]*기|season[\s\u{feff}]*\d+|시즌[\s\u{feff}]*\d+|\d+(?:st|nd|rd|th)[\s\u{feff}]*season)").unwrap());
 
     let file_season = asked_season.or_else(|| search_season(title, original_title));
@@ -301,8 +307,13 @@ fn rank_community_posts(posts: &[Post], title: &str, episode: f64, original_titl
         let mut out: Vec<RankedMatch> = list
             .into_iter()
             .filter_map(|post| {
-                let score = community_score(name, &community_post_title(&post.title));
+                let post_title = community_post_title(&post.title);
+                let score = community_score(name, &post_title);
                 if score < 0.52 {
+                    return None;
+                }
+                // Asked for the first season, a post naming more of the work ("주술회전 사멸회유 전편") is a later part.
+                if season == 1 && super::matching::extends_title(name, &post_title) {
                     return None;
                 }
                 let (links, link_info, ep, strict, bundle) = community_links(post, number, offsets, season > 1, Some(season))?;
@@ -312,7 +323,9 @@ fn rank_community_posts(posts: &[Post], title: &str, episode: f64, original_titl
         out.sort_by(|a, b| round_score_diff(b.score, a.score).then_with(|| a.strict.cmp(&b.strict)));
         out
     };
-    let usable: Vec<&Post> = posts.iter().filter(|p| !SKIP.is_match(&p.title)).collect();
+    // A movie's post is no TV episode's subtitle, unless a movie is what is asked for.
+    let want_movie = MOVIE.is_match(title) || MOVIE.is_match(original_title);
+    let usable: Vec<&Post> = posts.iter().filter(|p| !SKIP.is_match(&p.title) && (want_movie || !MOVIE.is_match(&p.title))).collect();
     let direct_in: Vec<&Post> = usable.iter().copied().filter(|p| community_seasons(&community_post_title(&p.title)).contains(&season)).collect();
     let direct = rank(direct_in, &wanted, episode);
     if !direct.is_empty() || season < 2 {
@@ -445,7 +458,21 @@ struct DriveEntry {
     folder: bool,
 }
 
+/// A Drive folder's listing, kept 10 minutes.
 async fn drive_folder_entries(app: &App, id: &str) -> Result<Vec<DriveEntry>, String> {
+    if let Some((at, entries)) = state(app).drive_listings.lock().unwrap().get(id).cloned() {
+        if now_ms() - at < 10.0 * 60.0 * 1000.0 {
+            return Ok(entries);
+        }
+    }
+    let entries = fetch_drive_folder_entries(app, id).await?;
+    let mut cache = state(app).drive_listings.lock().unwrap();
+    cache.retain(|_, (at, _)| now_ms() - *at < 10.0 * 60.0 * 1000.0);
+    cache.insert(id.to_string(), (now_ms(), entries.clone()));
+    Ok(entries)
+}
+
+async fn fetch_drive_folder_entries(app: &App, id: &str) -> Result<Vec<DriveEntry>, String> {
     let url = format!("https://drive.google.com/embeddedfolderview?id={}", enc(id));
     let html = provider_fetch(app, &url, false, Some("https://drive.google.com/")).await?;
     let text = js_text(&html);
@@ -526,6 +553,44 @@ async fn drive_folder_files(app: &App, id: &str, title: &str) -> Vec<DriveEntry>
 
 // --- Downloading a matched post (downloadCommunityMatch) -----------------------------------------------------------
 
+/// How long a downloaded subtitle archive is kept, so each episode of a whole-season ZIP doesn't download it again.
+const ARCHIVE_KEEP_MS: u64 = 6 * 3600 * 1000;
+
+fn url_hash(url: &str) -> u64 {
+    url.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
+}
+
+fn is_fresh(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age.as_millis() < ARCHIVE_KEEP_MS as u128)
+}
+
+/// download_drive_buffer, with ZIP archives kept on disk for a while.
+async fn cached_download(app: &App, url: &str, referer: Option<&str>) -> Result<super::Downloaded, String> {
+    let cache_dir = app.config.user_data.join("subtitles").join(".community-archives");
+    let cached = cache_dir.join(format!("{:016x}.zip", url_hash(url)));
+    if is_fresh(&cached) {
+        if let Ok(data) = std::fs::read(&cached) {
+            if data.starts_with(b"PK") {
+                return Ok(super::Downloaded { data, file_name: String::new() });
+            }
+        }
+    }
+    let buf = super::download_drive_buffer(app, url, referer).await?;
+    if buf.data.starts_with(b"PK") && std::fs::create_dir_all(&cache_dir).is_ok() {
+        for old in std::fs::read_dir(&cache_dir).into_iter().flatten().flatten() {
+            if !is_fresh(&old.path()) {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        let _ = std::fs::write(&cached, &buf.data);
+    }
+    Ok(buf)
+}
+
 async fn download_one_link(app: &App, link: &PlannedLink, m: &RankedMatch, source: &str, title: &str, dir: &Path, count_hint: usize) -> Vec<String> {
     static ARC_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.(?:zip|7z|rar)$").unwrap());
     static ASS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.(?:ass|ssa)$").unwrap());
@@ -567,7 +632,7 @@ async fn download_one_link(app: &App, link: &PlannedLink, m: &RankedMatch, sourc
         None => original.clone(),
     };
     let referer = if did.is_some() { None } else { Some(m.post.url.as_str()) };
-    let Ok(buf) = super::download_drive_buffer(app, &url, referer).await else { return Vec::new() };
+    let Ok(buf) = cached_download(app, &url, referer).await else { return Vec::new() };
     if buf.data.len() < 16 || buf.data.len() > 300 * 1024 * 1024 {
         return Vec::new();
     }
@@ -732,7 +797,8 @@ async fn win_png_subtitle(app: &Arc<App>, page_url: &str, title: &str, episode: 
 
 // --- Anissia, Tistory, Naver blogs ---------------------------------------------------------------------------------
 
-async fn anissia_anime(app: &App, title: &str, original_title: &str) -> Result<Option<Value>, String> {
+/// Anissia's works for a title, best first (an exact name over one with words of its own, "나의 히어로 아카데미아 More").
+async fn anissia_anime(app: &App, title: &str, original_title: &str) -> Result<Vec<Value>, String> {
     static TILDE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[~〜～][^~〜～]*[~〜～]").unwrap());
     static DASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|[\s\u{feff}])-[^-]+-").unwrap());
     static ROMAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"III|II|IV|VI|V").unwrap());
@@ -780,7 +846,9 @@ async fn anissia_anime(app: &App, title: &str, original_title: &str) -> Result<O
         }
     }
     let mut seen: indexmap::IndexMap<String, Value> = indexmap::IndexMap::new();
-    let mut best: Option<(Value, f64)> = None;
+    let mut best: Vec<(Value, f64)> = Vec::new();
+    let exact_key = |v: &str| simple_title(v).chars().filter(|c| !js_space(*c)).collect::<String>();
+    let wanted_exact = exact_key(&plain);
     let mut last_error: Option<String> = None;
     let mut answered = false;
 
@@ -811,13 +879,17 @@ async fn anissia_anime(app: &App, title: &str, original_title: &str) -> Result<O
                     let s_num = community_season(&subj).unwrap_or_else(|| LAST_DIGIT.captures(&subj).and_then(|c| c[1].parse().ok()).unwrap_or(1));
                     s_num == season
                 })
-                .map(|item| (item.clone(), community_score(&wanted, &s(item.get("subject")))))
+                .map(|item| {
+                    let subj = s(item.get("subject"));
+                    let exact = if exact_key(&subj) == wanted_exact { 0.01 } else { 0.0 };
+                    (item.clone(), community_score(&wanted, &subj) + exact)
+                })
                 .filter(|(_, sc)| *sc >= 0.52)
                 .collect();
             scored.sort_by(|a, b| crate::ipc::sites::by(b.1 - a.1));
-            best = scored.into_iter().next();
-            if best.as_ref().is_some_and(|(_, sc)| *sc >= 0.98) {
-                return Ok(best.map(|(item, _)| item));
+            best = scored;
+            if best.first().is_some_and(|(_, sc)| *sc >= 0.98) {
+                return Ok(best.into_iter().map(|(item, _)| item).collect());
             }
             let total_pages = js_number(result.get("totalPages"));
             let total_pages = if total_pages.is_finite() && total_pages > 0.0 { total_pages } else { 1.0 };
@@ -831,7 +903,7 @@ async fn anissia_anime(app: &App, title: &str, original_title: &str) -> Result<O
             return Err(err);
         }
     }
-    Ok(best.map(|(item, _)| item))
+    Ok(best.into_iter().map(|(item, _)| item).collect())
 }
 
 fn anissia_maker_support(website: &str) -> &'static str {
@@ -849,20 +921,28 @@ fn anissia_maker_support(website: &str) -> &'static str {
 }
 
 async fn anissia_makers(app: &App, title: &str, original_title: &str) -> Result<Option<(Value, Vec<Value>)>, String> {
-    let Some(anime) = anissia_anime(app, title, original_title).await? else { return Ok(None) };
-    let raw = anissia_fetch(app, &format!("/anime/caption/animeNo/{}", js_string(anime.get("animeNo")))).await?;
-    let mut captions: Vec<Value> = raw
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|item| {
-            let w = s(item.get("website")).to_ascii_lowercase();
-            w.starts_with("http://") || w.starts_with("https://")
-        })
-        .cloned()
-        .collect();
-    captions.sort_by(|a, b| js_string(b.get("updDt")).encode_utf16().cmp(js_string(a.get("updDt")).encode_utf16()));
-    Ok(Some((anime, captions)))
+    let candidates = anissia_anime(app, title, original_title).await?;
+    let mut first: Option<(Value, Vec<Value>)> = None;
+    // The best work with makers: a close name without any is passed over for the next one.
+    for anime in candidates.into_iter().take(3) {
+        let raw = anissia_fetch(app, &format!("/anime/caption/animeNo/{}", js_string(anime.get("animeNo")))).await?;
+        let mut captions: Vec<Value> = raw
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|item| {
+                let w = s(item.get("website")).to_ascii_lowercase();
+                w.starts_with("http://") || w.starts_with("https://")
+            })
+            .cloned()
+            .collect();
+        captions.sort_by(|a, b| js_string(b.get("updDt")).encode_utf16().cmp(js_string(a.get("updDt")).encode_utf16()));
+        if !captions.is_empty() {
+            return Ok(Some((anime, captions)));
+        }
+        first.get_or_insert((anime, captions));
+    }
+    Ok(first)
 }
 
 /// anissia:makers IPC handler.
@@ -1218,6 +1298,7 @@ async fn find_anissia_subtitle(app: &Arc<App>, title: &str, episode: f64, origin
         .or_else(|| LAST_DIGIT.captures(&subject).and_then(|c| c[1].parse().ok()));
     let season = asked_season.unwrap_or(1);
 
+    let mut closed_makers: Vec<String> = Vec::new();
     for caption in captions {
         let website = s(caption.get("website"));
         let Ok(parsed_url) = url::Url::parse(&website) else { continue };
@@ -1253,10 +1334,16 @@ async fn find_anissia_subtitle(app: &Arc<App>, title: &str, episode: f64, origin
         }
         let naver = naver_blog_ref(&website);
         let mut linked = match &naver {
-            Some((blog_id, log_no)) if !log_no.is_empty() => naver_post(app, blog_id, log_no).await.ok().map(|mut p| {
-                p.title = js_trim(&format!("{subject} {}", p.page_title)).to_string();
-                p
-            }),
+            Some((blog_id, log_no)) if !log_no.is_empty() => match naver_post(app, blog_id, log_no).await {
+                Ok(mut p) => {
+                    p.title = js_trim(&format!("{subject} {}", p.page_title)).to_string();
+                    Some(p)
+                }
+                Err(_) => {
+                    closed_makers.push(s(caption.get("name")));
+                    None
+                }
+            },
             Some(_) => None,
             None => anissia_linked_post(app, &website, &subject, &origin).await,
         };
@@ -1380,6 +1467,9 @@ async fn find_anissia_subtitle(app: &Arc<App>, title: &str, episode: f64, origin
             }
         }
     }
+    if !closed_makers.is_empty() {
+        return Err(format!("Anissia 자막을 찾지 못했습니다. 제작자 글을 열 수 없습니다(비공개·삭제): {}", closed_makers.join(", ")));
+    }
     Err("Anissia 자막을 찾지 못했습니다.".into())
 }
 
@@ -1448,9 +1538,7 @@ pub async fn find_online_subtitle(app: &Arc<App>, source: &str, title: &str, epi
         }
     };
     let (titles, offsets) = fut.await;
-    let orig = s(anime.get("title"));
-    let maker = s(options.get("maker"));
-    find_community_subtitle_by_titles(app, source, &titles, episode, &orig, &offsets, &maker).await
+    find_community_subtitle_by_titles(app, source, &titles, episode, &s(anime.get("title")), &offsets, &s(options.get("maker"))).await
 }
 
 // --- Download Korean subtitle lookup (findDownloadSubtitle) --------------------------------------------------------
