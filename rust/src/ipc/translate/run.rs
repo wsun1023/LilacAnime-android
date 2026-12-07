@@ -464,6 +464,10 @@ async fn translate_once(app: &Arc<App>, o: Options, job: &Arc<Job>) -> Result<Va
             }
         }
     };
+    // A VTT copy of an ASS is made again first: one made by an older converter keeps what it got wrong.
+    if let Some(ass) = crate::ipc::subfile::ass_source(&o.file) {
+        crate::ipc::subfile::ass_to_vtt(app, &ass);
+    }
     let source = String::from_utf8_lossy(&std::fs::read(&o.file).map_err(|e| e.to_string())?).into_owned();
     let rules = Rules { extra: js_string(settings.get("promptExtra")), custom: js_string(settings.get("promptRules")) };
     let drop_captions = settings.get("dropCaptions") == Some(&json!(true));
@@ -479,7 +483,7 @@ async fn translate_once(app: &Arc<App>, o: Options, job: &Arc<Job>) -> Result<Va
         for name in names {
             let out = cache_dir.join(format!("{}.vtt", hash_of(name)));
             // One made before its ASS was kept is made again (the ASS needs its lines).
-            if !out.exists() || (crate::ipc::subfile::ass_source(&o.file).is_some() && !out.with_extension("ass").exists()) {
+            if !out.exists() || (crate::ipc::subfile::translatable_ass_source(&o.file).is_some() && !out.with_extension("ass").exists()) {
                 continue;
             }
             let models = models_in(&out);
@@ -742,7 +746,7 @@ async fn translate_once(app: &Arc<App>, o: Options, job: &Arc<Job>) -> Result<Va
     let left: HashSet<&str> = shared.silent.iter().map(|i| shared.unique[*i].raw.as_str()).collect();
     let mut result = write_result(&cache_dir, &cues, &shared.unique, &translated, &hash_of(&main), &ranked, &left)?;
     // An ASS source: its translation as ASS too, every line where the source put it (the VTT copy has no positions).
-    if let Some(source_ass) = crate::ipc::subfile::ass_source(&o.file) {
+    if let Some(source_ass) = crate::ipc::subfile::translatable_ass_source(&o.file) {
         use crate::ipc::subfile::AssLine;
         let by_raw: HashMap<&str, &String> = shared.unique.iter().filter_map(|l| translated.get(&l.i).filter(|t| !t.is_empty()).map(|t| (l.raw.as_str(), t))).collect();
         let kept: HashSet<String> = cues.iter().map(|c| plain(&c.text)).collect();
@@ -1038,7 +1042,7 @@ async fn subtitle_translate(app: &Arc<App>, request: &Value) -> Answer {
     out.extend(crate::ipc::subfile::result(app, &path));
     // The translation of an ASS: drawn as ASS where the source's lines were (fonts the source's).
     let ass = path.with_extension("ass");
-    if let (true, Some(source_ass)) = (ass.is_file(), crate::ipc::subfile::ass_source(&resolved)) {
+    if let (true, Some(source_ass)) = (ass.is_file(), crate::ipc::subfile::translatable_ass_source(&resolved)) {
         out.insert("assPath".into(), json!(ass.to_string_lossy()));
         out.insert("assUrl".into(), json!(crate::files::file_url(&ass.to_string_lossy())));
         out.insert("fonts".into(), Value::Array(crate::ipc::subfile::ass_fonts(source_ass.parent().unwrap_or(Path::new(".")))));

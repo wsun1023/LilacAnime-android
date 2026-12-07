@@ -148,6 +148,11 @@ fn ass_text(app: &App, file: &Path) -> String {
 
 /// A Dialogue line's text as its VTT cue: override tags and drawings off, \N a line break.
 pub fn ass_cue_text(body: &str) -> String {
+    cue_text(&ass_plain(body))
+}
+
+/// A Dialogue line's text, override tags and drawings off, untrimmed (empty for furigana).
+fn ass_plain(body: &str) -> String {
     if is_ruby(body) {
         return String::new();
     }
@@ -156,8 +161,7 @@ pub fn ass_cue_text(body: &str) -> String {
     static NEWLINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\[Nn]").unwrap());
     let body = DRAWING.replace_all(body, "");
     let body = OVERRIDE.replace_all(&body, "");
-    let body = NEWLINE.replace_all(&body, "\n");
-    cue_text(&body.replace("\\h", " "))
+    NEWLINE.replace_all(&body, "\n").replace("\\h", " ")
 }
 
 /// A TV caption's furigana (ARIB captions, e.g. Jimaku's NanakoRaws): kana alone in a line shrunk to half height
@@ -185,12 +189,30 @@ pub fn translated_ass(app: &App, source: &Path, out: &Path, pick: impl Fn(&str) 
     rewrite_ass(&ass_text(app, source), pick).is_some_and(|body| std::fs::write(out, format!("\u{feff}{body}")).is_ok())
 }
 
+/// A TV caption (ARIB, e.g. Jimaku's NanakoRaws): every line set left-aligned at a \pos made for the Japanese text's
+/// length, with furigana lines and half-width spaces ({\fscx50}　{\fscx100}). Its positions say nothing a translation
+/// needs: it is shown as the plain VTT copy, no ASS made for it.
+fn is_tv_caption(text: &str) -> bool {
+    // Some set each piece of a row as a line of its own: a bracket or a stop alone at half width ({\pos(..)\fscx50}（).
+    static PIECE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)\\fscx50\}[（）。、　！？・]+\s*$").unwrap());
+    text.matches("{\\fscx50}　{\\fscx100}").count() >= 3 || PIECE.find_iter(text).count() >= 3
+}
+
+/// The ASS beside a subtitle's VTT copy when its translation is drawn as ASS too (not a TV caption).
+pub fn translatable_ass_source(vtt: &Path) -> Option<PathBuf> {
+    ass_source(vtt).filter(|source| !is_tv_caption(&read_text(source)))
+}
+
 fn rewrite_ass(text: &str, pick: impl Fn(&str) -> AssLine) -> Option<String> {
+    if is_tv_caption(text) {
+        return None;
+    }
     static LINES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\r?\n").unwrap());
     static LEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:\{[^}]*\})+").unwrap());
     static BLOCK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{[^}]*\}").unwrap());
     static WIDE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\(?:pos|move|an\d|a\d|org|i?clip|fade?)").unwrap());
     static DRAWING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{[^}]*\\p[1-9]").unwrap());
+    static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\(\d?[a-z]+)[^\\}]*").unwrap());
     let (lines, leading, block, wide, drawing) = (&*LINES, &*LEADING, &*BLOCK, &*WIDE, &*DRAWING);
     let (mut in_events, mut fields, mut changed) = (false, 0usize, false);
     let mut out = Vec::new();
@@ -217,8 +239,17 @@ fn rewrite_ass(text: &str, pick: impl Fn(&str) -> AssLine) -> Option<String> {
                             continue;
                         }
                         AssLine::Text(t) => {
-                            let lead = leading.find(body).map(|m| m.as_str()).unwrap_or("");
-                            let kept: String = block.find_iter(&body[lead.len()..]).filter(|m| wide.is_match(m.as_str())).map(|m| m.as_str()).collect();
+                            let lead_raw = leading.find(body).map(|m| m.as_str()).unwrap_or("");
+                            let rest = &body[lead_raw.len()..];
+                            let kept: String = block.find_iter(rest).filter(|m| wide.is_match(m.as_str())).map(|m| m.as_str()).collect();
+                            // A tag the line sets again further on applied to part of it only ({\fscx50}（name）{\fscx100}…):
+                            // the translation, one run of text, goes without it.
+                            let later: std::collections::HashSet<String> = block.find_iter(rest).flat_map(|m| TAG.captures_iter(m.as_str()).map(|c| c[1].to_string()).collect::<Vec<_>>()).collect();
+                            let lead: String = block
+                                .find_iter(lead_raw)
+                                .map(|m| TAG.replace_all(m.as_str(), |c: &regex::Captures| if later.contains(&c[1]) { String::new() } else { c[0].to_string() }).into_owned())
+                                .filter(|b| b != "{}")
+                                .collect();
                             let t = t.replace('{', "｛").replace('}', "｝").replace("\r\n", "\n").replace('\n', "\\N");
                             out.push(format!("{}{lead}{kept}{t}", &line[..at]));
                             changed = true;
@@ -248,14 +279,22 @@ pub fn ass_fonts(dir: &Path) -> Vec<Value> {
 
 /// assToVtt: the Dialogue lines of [Events] as cues, without override tags and drawings.
 pub fn ass_to_vtt(app: &App, file: &Path) -> PathBuf {
+    static EXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.(ass|ssa)$").unwrap());
+    let out = with_ext(file, &EXT);
+    let _ = std::fs::write(&out, ass_vtt_text(&ass_text(app, file)));
+    out
+}
+
+fn ass_vtt_text(text: &str) -> String {
     static STAMP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+):(\d{2}):(\d{2})[.](\d{1,3})").unwrap());
     static LINES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\r?\n").unwrap());
     static EVENTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^\[Events]").unwrap());
     static FORMAT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^Format:").unwrap());
     static DIALOGUE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^Dialogue:").unwrap());
-    static EXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.(ass|ssa)$").unwrap());
-    let text = ass_text(app, file);
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text).to_string();
+    static POS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\pos\(\s*([\d.-]+)\s*,\s*([\d.-]+)\s*\)").unwrap());
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text).to_string();
+    let tv = is_tv_caption(&text);
+    let mut pieces: Vec<(String, Vec<(f64, f64, String)>)> = Vec::new();
     let stamp = |value: &str| {
         STAMP.captures(crate::ipc::meta::titles::js_trim(value)).map(|c| {
             let mut fraction = c[4].to_string();
@@ -293,14 +332,39 @@ pub fn ass_to_vtt(app: &App, file: &Path) -> PathBuf {
         values.push(parts.get(fields.len() - 1..).map(|rest| rest.join(",")).unwrap_or_default());
         let get = |name: &str| fields.iter().rposition(|f| f == name).and_then(|i| values.get(i)).cloned().unwrap_or_default();
         let (Some(start), Some(end)) = (stamp(&get("start")), stamp(&get("end"))) else { continue };
-        let body = ass_cue_text(&get("text"));
+        let text = get("text");
+        if tv {
+            // A TV caption's pieces: one cue per time, its rows by height, each row's pieces left to right.
+            let at = POS.captures(&text).map(|c| (c[1].parse::<f64>().unwrap_or(0.0), c[2].parse::<f64>().unwrap_or(0.0)));
+            let timing = format!("{start} --> {end}");
+            if pieces.last().is_none_or(|(t, _)| *t != timing) {
+                pieces.push((timing, Vec::new()));
+            }
+            let row = pieces.last_mut().unwrap();
+            let n = row.1.len() as f64;
+            row.1.push((at.map_or(1e9 + n, |p| p.1), at.map_or(0.0, |p| p.0), ass_plain(&text)));
+            continue;
+        }
+        let body = ass_cue_text(&text);
         if !body.is_empty() {
             cues.push(format!("{start} --> {end}\n{body}"));
         }
     }
-    let out = with_ext(file, &EXT);
-    let _ = std::fs::write(&out, format!("WEBVTT\n\n{}\n", cues.join("\n\n")));
-    out
+    for (timing, mut items) in pieces {
+        items.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let mut rows: Vec<(f64, String)> = Vec::new();
+        for (y, _, piece) in items {
+            match rows.last_mut() {
+                Some((row_y, row)) if (*row_y - y).abs() < 1.0 => row.push_str(&piece),
+                _ => rows.push((y, piece)),
+            }
+        }
+        let body = cue_text(&rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>().join("\n"));
+        if !body.is_empty() {
+            cues.push(format!("{timing}\n{body}"));
+        }
+    }
+    format!("WEBVTT\n\n{}\n", cues.join("\n\n"))
 }
 
 /// subtitleResult: {path, url, assPath, assUrl, fonts} of a subtitle file (its VTT copy made when it is not one).
@@ -554,7 +618,7 @@ mod tests {
         .unwrap();
         let lines: Vec<&str> = out.split("\r\n").collect();
         assert_eq!(lines[5], "Dialogue: 0,0:00:01.00,0:00:02.00,Sign,,0,0,0,,{\\an7\\pos(100,200)\\fs40}간판이다");
-        assert_eq!(lines[6], "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\i1}안녕\\N잘 지내?");
+        assert_eq!(lines[6], "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,안녕\\N잘 지내?");
         assert_eq!(lines[7], "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\p1}m 0 0 l 10 10{\\p0}");
         assert_eq!(lines[8], "Comment: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,メモ");
         assert_eq!(lines.len(), 9);
@@ -570,5 +634,36 @@ mod tests {
         let source = "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:05.37,0:00:10.91,Default,,0000,0000,0000,,{\\pos(212,353)\\fscx50\\fscy50}とつじょ\nDialogue: 0,0:00:05.37,0:00:10.91,Default,,0000,0000,0000,,{\\pos(172,407)}＜突如飛来した";
         let out = rewrite_ass(source, |_| AssLine::Text("갑자기 날아온".into())).unwrap();
         assert_eq!(out.split("\r\n").collect::<Vec<_>>(), ["[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text", "Dialogue: 0,0:00:05.37,0:00:10.91,Default,,0000,0000,0000,,{\\pos(172,407)}갑자기 날아온"]);
+    }
+
+    #[test]
+    fn tv_caption_pieces_make_one_row() {
+        let head = "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
+        let d = |t: &str, body: &str| format!("Dialogue: 0,{t},Default,,0000,0000,0000,,{body}\n");
+        let (a, b) = ("0:00:03.10,0:00:05.61", "0:00:45.61,0:00:47.15");
+        let source = [
+            head.to_string(),
+            d(a, "{\\pos(332,377)\\fscx50}（"),
+            d(a, "{\\pos(352,377)}激しい風の音"),
+            d(a, "{\\pos(592,377)\\fscx50}）"),
+            d(a, "{\\pos(372,437)\\fscx50}（"),
+            d(a, "{\\pos(392,437)}虫の羽音"),
+            d(a, "{\\pos(552,437)\\fscx50}）"),
+            d(b, "{\\pos(412,497)}あっ…"),
+            d(b, "{\\pos(532,497)\\fscx50}。"),
+        ]
+        .concat();
+        assert_eq!(ass_vtt_text(&source), "WEBVTT\n\n00:00:03.100 --> 00:00:05.610\n（激しい風の音）\n（虫の羽音）\n\n00:00:45.610 --> 00:00:47.150\nあっ…。\n");
+    }
+
+    #[test]
+    fn tv_captions_get_no_ass_and_partial_tags_are_dropped() {
+        let head = "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
+        let half = "{\\fscx50}　{\\fscx100}";
+        let tv = format!("{head}Dialogue: 0,0:04:22.03,0:04:26.03,Default,,0000,0000,0000,,{{\\pos(252,497)\\fscx50}}（クリリン）{{\\fscx100}}悟飯{half}仙豆だ{half}食え{half}早く");
+        assert!(rewrite_ass(&tv, |_| AssLine::Text("번역".into())).is_none());
+        let source = format!("{head}Dialogue: 0,0:04:22.03,0:04:26.03,Default,,0000,0000,0000,,{{\\pos(252,497)\\fscx50\\c&H00FF00&}}（クリリン）{{\\fscx100}}悟飯");
+        let out = rewrite_ass(&source, |_| AssLine::Text("번역".into())).unwrap();
+        assert_eq!(out.split("\r\n").nth(2), Some("Dialogue: 0,0:04:22.03,0:04:26.03,Default,,0000,0000,0000,,{\\pos(252,497)\\c&H00FF00&}번역"));
     }
 }

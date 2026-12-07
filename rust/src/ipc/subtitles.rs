@@ -89,16 +89,20 @@ fn with_urls(entry: &Value) -> Value {
     let path = entry.get("path").map(|p| js_string(Some(p))).unwrap_or_default();
     out.insert("url".into(), Value::String(file_url(&path)));
     let mut ass = entry.get("assPath").filter(|p| truthy(p) && exists(p)).cloned();
-    // A translation saved before its ASS was kept: the ASS made beside it (fonts the source's).
-    if ass.is_none() && entry.get("source").and_then(Value::as_str) == Some("gemini") {
+    if entry.get("source").and_then(Value::as_str) == Some("gemini") {
+        let from = entry.get("from").map(|p| js_string(Some(p))).unwrap_or_default();
+        let from = std::path::Path::new(&from);
+        let source = crate::ipc::subfile::translatable_ass_source(from);
         let made = std::path::Path::new(&path).with_extension("ass");
-        if made.is_file() {
+        if source.is_none() && crate::ipc::subfile::ass_source(from).is_some() {
+            // A TV caption's translation: shown as VTT (an ASS made for it before is not used).
+            ass = None;
+            out.insert("assPath".into(), Value::Null);
+        } else if let (None, Some(source), true) = (&ass, &source, made.is_file()) {
+            // A translation saved before its ASS was kept: the ASS made beside it (fonts the source's).
             ass = Some(json!(made.to_string_lossy()));
             out.insert("assPath".into(), ass.clone().unwrap());
-            let from = entry.get("from").map(|p| js_string(Some(p))).unwrap_or_default();
-            if let Some(source) = crate::ipc::subfile::ass_source(std::path::Path::new(&from)) {
-                out.insert("fonts".into(), Value::Array(crate::ipc::subfile::ass_fonts(source.parent().unwrap_or(std::path::Path::new(".")))));
-            }
+            out.insert("fonts".into(), Value::Array(crate::ipc::subfile::ass_fonts(source.parent().unwrap_or(std::path::Path::new(".")))));
         }
     }
     out.insert("assUrl".into(), ass.map(|p| Value::String(file_url(&js_string(Some(&p))))).unwrap_or(Value::Null));
