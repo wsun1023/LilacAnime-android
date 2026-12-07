@@ -64,6 +64,8 @@ pub fn allowed_file(app: &crate::server::App, path: &str) -> bool {
     }
     roots.push(PathBuf::from("/storage"));
     roots.push(PathBuf::from("/sdcard"));
+    // System fonts: the default ASS subtitle font (ipc::files::default_font) is read from these.
+    roots.extend(["/system/fonts", "/product/fonts", "/vendor/fonts"].map(PathBuf::from));
     allowed_in(path, &roots)
 }
 

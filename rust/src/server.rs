@@ -65,7 +65,10 @@ pub struct App {
 impl App {
     /// An event to the page (main.cjs' webContents.send).
     pub fn send(&self, channel: &str, value: &Value) {
-        let _ = self.events.send(event_frame(channel, value));
+        // file:// addresses become /__lilac_fs/ ones, as in IPC answers: the page (http origin) cannot load file://.
+        let mut value = value.clone();
+        files::rewrite_file_urls(&mut value, self.port);
+        let _ = self.events.send(event_frame(channel, &value));
     }
 
     /// Attaches the local auth token when `url` targets this server on loopback.
@@ -343,6 +346,9 @@ async fn handle(State(app): State<Arc<App>>, request: Request) -> Response<Body>
         }
         "/__lilac_file" => {
             let file = url::form_urlencoded::parse(query.as_bytes()).find(|(k, _)| k == "path").map(|(_, v)| v.into_owned()).unwrap_or_default();
+            if !std::path::Path::new(&file).is_file() {
+                return status_only(StatusCode::NOT_FOUND);
+            }
             if !files::allowed_file(&app, &file) {
                 log::warn!("[auth] denied {method} {path} (file)");
                 return status_only(StatusCode::FORBIDDEN);
@@ -360,6 +366,9 @@ async fn handle(State(app): State<Arc<App>>, request: Request) -> Response<Body>
     }
     if let Some(rest) = raw_path.strip_prefix("/__lilac_fs/") {
         let file = files::local_fs_path(rest);
+        if !std::path::Path::new(&file).is_file() {
+            return status_only(StatusCode::NOT_FOUND);
+        }
         if !files::allowed_file(&app, &file) {
             log::warn!("[auth] denied {method} {path} (fs)");
             return status_only(StatusCode::FORBIDDEN);
