@@ -755,6 +755,7 @@ dependencies = [
  "hyper-util",
  "indexmap",
  "jni",
+ "libc",
  "log",
  "percent-encoding",
  "regex",
