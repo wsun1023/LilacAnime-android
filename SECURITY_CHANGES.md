@@ -104,9 +104,10 @@
 
 ### 4.1 남은 보안 취약점 (우선순위순)
 
-1. **[높음] `/__lilac_stream` 무인증 오픈 프록시 · SSRF (`rust/src/server.rs`, `rust/src/stream.rs`)**
-   - 현재 인증 예외로 열려 있고 `Access-Control-Allow-Origin: *`가 유지되어 있으며, 임의의 HTTP/HTTPS URL(사설 IP, `127.0.0.1` 포함)을 프록시함.
-   - **조치:** `needs_auth`에 포함, CORS `*` 제거, 루프백·사설 IP 대역(RFC1918, link-local 등) 요청 차단.
+1. ~~**[높음] `/__lilac_stream` 무인증 오픈 프록시 · SSRF (`rust/src/server.rs`, `rust/src/stream.rs`)**~~ **완료 (2026-12-07, `STREAM_PROXY_AUTH_PLAN.md`)**
+   - 인증 대상에 포함, CORS `*` 제거, 프록시 전용 클라이언트(사설 IP를 거르는 DNS 리졸버, 리다이렉트 검사)와 ECH 재시도에서 루프백·사설·CGNAT 대역 차단. LAN 직접 스트림은 프록시 없이 재생.
+   - 함께 고친 것: 캐스트 HLS 형식 확인 요청에 토큰 추가, 사이트 `Origin`을 단 내부 요청이 cross-site로 막히던 문제(토큰 헤더가 맞으면 Origin 검사 생략), 거부 로그에 요청 출처 기록.
+   - 기기 확인: Miruro 재생·TV 전송 시 인증 거부 0건.
 2. **[중간] `/__flix/*` 인증 미적용 및 CORS `*` 유지 (`rust/src/ipc/play/flix.rs`)**
    - **조치:** `needs_auth`에 포함하고 응답의 `access-control-allow-origin: *` 제거(Cast 게이트웨이는 자체 CORS와 토큰 헤더 사용).
 3. **[중간] 숨김 WebView 브릿지·혼합 콘텐츠 (`HiddenWebViewManager.kt`)**

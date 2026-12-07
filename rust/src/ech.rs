@@ -496,12 +496,19 @@ pub async fn fetch(
             None => current_url.path().to_string(),
         };
 
-        let dns = resolve_ech(doh_client, &host, false).await?;
+        let mut dns = resolve_ech(doh_client, &host, false).await?;
+        // Only public addresses: a name must not lead this into the LAN or back to the phone (stream.rs).
+        dns.ips.retain(crate::stream::public_ip);
+        if dns.ips.is_empty() {
+            log::warn!("ECH fetch: {host} has no public address");
+            return None;
+        }
         let res = match send_once(dns.ech_configs.clone(), &dns.ips, &host, port, &path_and_query, &current_method, headers, current_body.as_deref()).await {
             Ok(v) => Ok(v),
             Err((true, _)) => {
                 // Server rotated ECH keys: refresh HTTPS DNS record via DoH and retry once.
-                let fresh = resolve_ech(doh_client, &host, true).await?;
+                let mut fresh = resolve_ech(doh_client, &host, true).await?;
+                fresh.ips.retain(crate::stream::public_ip);
                 send_once(fresh.ech_configs, &fresh.ips, &host, port, &path_and_query, &current_method, headers, current_body.as_deref())
                     .await
                     .map_err(|(_, e)| e)

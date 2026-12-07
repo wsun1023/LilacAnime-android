@@ -8,7 +8,8 @@ use axum::http::{HeaderMap, Method, Response, StatusCode};
 use futures_util::TryStreamExt;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const DEFAULT_UA: &str =
@@ -86,6 +87,91 @@ fn is_http(url: &str) -> bool {
     lower.starts_with("http://") || lower.starts_with("https://")
 }
 
+/// Whether the proxy may connect to `ip`: not loopback, private (RFC 1918, ULA), link-local, CGNAT, multicast or reserved.
+pub fn public_ip(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => public_v4(v4),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return public_v4(&v4);
+            }
+            let first = v6.segments()[0];
+            !(v6.is_unspecified() || v6.is_loopback() || v6.is_multicast() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80)
+        }
+    }
+}
+
+fn public_v4(ip: &Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    !(a == 0 || a >= 240 || ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_multicast() || ip.is_broadcast() || (a == 100 && (b & 0xc0) == 64))
+}
+
+/// A URL whose host the proxy must not reach without resolving it: an IP literal that is not public, or localhost.
+/// Names are checked as they resolve (PublicResolver).
+fn blocked_host(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => !public_v4(&ip),
+        Some(url::Host::Ipv6(ip)) => !public_ip(&IpAddr::V6(ip)),
+        Some(url::Host::Domain(name)) => {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            name == "localhost" || name.ends_with(".localhost")
+        }
+        None => true,
+    }
+}
+
+/// A LAN address (private IP literal, not this phone's loopback) the page and the TV can read directly, so it is not
+/// proxied (설정의 직접 스트림, a NAS on the same Wi-Fi).
+pub fn is_lan(url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url) else { return false };
+    let ip = match parsed.host() {
+        Some(url::Host::Ipv4(ip)) => IpAddr::V4(ip),
+        Some(url::Host::Ipv6(ip)) => IpAddr::V6(ip),
+        _ => return false,
+    };
+    !ip.is_loopback() && !ip.is_unspecified() && !public_ip(&ip)
+}
+
+/// DNS for the proxy: only public addresses, so a name (or a redirect to one) cannot lead it into the LAN or back to
+/// this phone, even if its records change between a check and the connection.
+struct PublicResolver;
+
+impl reqwest::dns::Resolve for PublicResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let host = name.as_str().to_string();
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0)).await?.filter(|a| public_ip(&a.ip())).collect();
+            if addrs.is_empty() {
+                log::warn!("[stream] blocked {host}: no public address");
+                return Err(format!("{host}: no public address").into());
+            }
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+/// The proxy's own HTTP client (web_client() is shared with features that reach the LAN, such as sync).
+pub fn client() -> reqwest::Client {
+    let redirects = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 10 {
+            attempt.error("too many redirects")
+        } else if blocked_host(attempt.url()) {
+            log::warn!("[stream] blocked redirect to {}", attempt.url().host_str().unwrap_or(""));
+            attempt.error("redirect to a local address")
+        } else {
+            attempt.follow()
+        }
+    });
+    reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(30))
+        .redirect(redirects)
+        .dns_resolver(Arc::new(PublicResolver))
+        .build()
+        .expect("stream client")
+}
+
 fn is_local(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     lower.strip_prefix("http://127.0.0.1").map_or(false, |rest| {
@@ -150,12 +236,8 @@ fn has_extension(url: &str, extensions: &[&str]) -> bool {
     extensions.iter().any(|ext| path.ends_with(&format!(".{ext}")))
 }
 
-fn cors(builder: axum::http::response::Builder) -> axum::http::response::Builder {
-    builder.header("Access-Control-Allow-Origin", "*")
-}
-
 fn text_response(status: StatusCode, text: String) -> Response<Body> {
-    cors(Response::builder().status(status)).body(Body::from(text)).unwrap()
+    Response::builder().status(status).body(Body::from(text)).unwrap()
 }
 
 /// An upstream answer: reqwest's, or one the Kotlin side fetched (OkHttp with DoH + ECH) when reqwest could not.
@@ -206,7 +288,7 @@ impl StreamProxy {
 
     /// A resolved stream's address made one through the proxy (unless it is local already), its headers kept.
     pub fn wrap_url(&self, url: &str, headers: Map<String, Value>, port: u16) -> String {
-        if !is_http(url) || is_local(url) {
+        if !is_http(url) || is_local(url) || is_lan(url) {
             return url.to_string();
         }
         let hid = self.headers.lock().unwrap().remember(headers);
@@ -279,6 +361,14 @@ impl StreamProxy {
         if target.is_empty() || !is_http(&target) {
             return text_response(StatusCode::BAD_REQUEST, "Invalid url".into());
         }
+        match url::Url::parse(&target) {
+            Ok(parsed) if !blocked_host(&parsed) => {}
+            Ok(parsed) => {
+                log::warn!("[stream] blocked {}", parsed.host_str().unwrap_or(""));
+                return text_response(StatusCode::FORBIDDEN, "Local addresses are not proxied".into());
+            }
+            Err(_) => return text_response(StatusCode::BAD_REQUEST, "Invalid url".into()),
+        }
         let range = request_headers.get("range").and_then(|v| v.to_str().ok());
         let cast = request_headers.contains_key(CAST_HEADER);
         let headers = self.request_headers(&target, &hid, range, cast);
@@ -304,18 +394,18 @@ impl StreamProxy {
                 Err(error) => return text_response(StatusCode::BAD_GATEWAY, format!("Proxy error: {error}")),
             };
             if body.trim_start().starts_with("#EXTM3U") {
-                return cors(Response::builder().status(StatusCode::OK))
+                return Response::builder()
+                    .status(StatusCode::OK)
                     .header("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
                     .header("Cache-Control", "no-cache")
                     .body(Body::from(rewrite_m3u8(&body, &final_url, &hid, port)))
                     .unwrap();
             }
             let kind = if content_type.is_empty() { "text/plain; charset=utf-8".to_string() } else { content_type };
-            return cors(Response::builder().status(status)).header("Content-Type", kind).body(Body::from(body)).unwrap();
+            return Response::builder().status(status).header("Content-Type", kind).body(Body::from(body)).unwrap();
         }
 
-        let mut builder = cors(Response::builder().status(status))
-            .header("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges");
+        let mut builder = Response::builder().status(status);
         for name in ["content-type", "content-length", "content-range", "accept-ranges"] {
             if let Some(value) = upstream.header(name) {
                 builder = builder.header(name, value);
@@ -341,6 +431,51 @@ pub fn value_text(value: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_targets_blocked() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        for public in ["8.8.8.8", "104.16.1.1", "2606:4700::1111"] {
+            assert!(public_ip(&ip(public)), "{public}");
+        }
+        for local in ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.0.1", "169.254.1.1", "100.64.0.1", "0.0.0.0", "224.0.0.1", "255.255.255.255", "::1", "::", "fc00::1", "fe80::1", "::ffff:127.0.0.1", "::ffff:192.168.0.1"] {
+            assert!(!public_ip(&ip(local)), "{local}");
+        }
+        let blocked = |u: &str| blocked_host(&url::Url::parse(u).unwrap());
+        for url in ["http://127.0.0.1:1/x", "http://localhost/x", "http://LOCALHOST./x", "http://a.localhost/x", "http://[::1]/x", "http://[::ffff:7f00:1]/x", "http://2130706433/x", "http://0x7f.1/x", "http://192.168.55.1/"] {
+            assert!(blocked(url), "{url}");
+        }
+        for url in ["https://cdn.example/a.ts", "http://8.8.8.8/x", "https://www.miruro.to/"] {
+            assert!(!blocked(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn lan_sources_are_not_proxied() {
+        let proxy = StreamProxy::new(reqwest::Client::new());
+        assert!(is_lan("http://192.168.0.10:8096/video.m3u8"));
+        assert!(!is_lan("http://127.0.0.1:8096/x") && !is_lan("https://cdn.example/a.m3u8") && !is_lan("http://localhost/x"));
+        assert_eq!(proxy.wrap_url("http://192.168.0.10/v.m3u8", Map::new(), 38917), "http://192.168.0.10/v.m3u8");
+        assert!(proxy.wrap_url("https://cdn.example/v.m3u8", Map::new(), 38917).starts_with("http://127.0.0.1:38917/__lilac_stream?url="));
+    }
+
+    #[tokio::test]
+    async fn proxy_refuses_local_targets() {
+        let proxy = StreamProxy::new(client());
+        for target in ["http://127.0.0.1:1/x", "http://10.0.0.1/x", "http://localhost:38917/__lilac_ipc/x"] {
+            let query = format!("url={}", encode_component(target));
+            let response = proxy.handle(&Method::GET, &HeaderMap::new(), &query, 38917).await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{target}");
+            assert!(response.headers().get("access-control-allow-origin").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn resolver_drops_private_addresses() {
+        use reqwest::dns::Resolve;
+        let name: reqwest::dns::Name = "localhost".parse().unwrap();
+        assert!(PublicResolver.resolve(name).await.is_err());
+    }
 
     #[test]
     fn playlist_rewrite() {

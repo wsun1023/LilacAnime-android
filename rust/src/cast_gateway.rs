@@ -350,6 +350,10 @@ fn receiver_url(app: &App, origin: &str, src: &str) -> Option<String> {
     }
     let lower = src.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
+        if crate::stream::is_lan(src) {
+            // A LAN source (not proxied): the TV on the same Wi-Fi reads it directly.
+            return Some(src.to_string());
+        }
         let wrapped = app.streams.wrap_url(src, Map::new(), app.port);
         return wrapped.strip_prefix(&local).map(|rest| format!("{origin}/{rest}"));
     }
@@ -379,11 +383,12 @@ fn first_variant(master: &str) -> Option<&str> {
     None
 }
 
-async fn probe_hls(local: &str) -> (&'static str, &'static str) {
+async fn probe_hls(app: &App, local: &str) -> (&'static str, &'static str) {
     let client = crate::server::local_client();
     let read = |url: String| {
-        let client = client.clone();
-        async move { client.get(url).timeout(Duration::from_secs(20)).send().await.ok()?.text().await.ok() }
+        // The app server's token: /__lilac_stream needs it.
+        let request = app.local_auth(client.get(&url), &url).timeout(Duration::from_secs(20));
+        async move { request.send().await.ok()?.text().await.ok() }
     };
     let Some(master) = read(local.to_string()).await else { return ("ts", "mpeg2_ts") };
     let variant = match first_variant(&master) {
@@ -461,7 +466,7 @@ pub async fn load(app: &Arc<App>, request: Option<&Value>) -> Answer {
     }
     if hls {
         let local = receiver_url(app, &format!("http://127.0.0.1:{}", app.port), &src).unwrap_or_default();
-        let (audio, video) = probe_hls(&local).await;
+        let (audio, video) = probe_hls(app, &local).await;
         log::info!("[cast] HLS segments: audio={audio} video={video}");
         app.ipc.cast.ts_segments.store(video == "mpeg2_ts", std::sync::atomic::Ordering::Relaxed);
         payload["hlsSegmentFormat"] = json!(audio);

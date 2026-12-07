@@ -96,7 +96,7 @@ impl App {
             port,
             bridge: bridge.clone(),
             events: broadcast::channel(16).0,
-            streams: StreamProxy::new(web.clone()),
+            streams: StreamProxy::new(crate::stream::client()),
             web,
             soc: tokio::sync::OnceCell::new(),
             storage_lock: Mutex::new(()),
@@ -168,7 +168,7 @@ async fn serve(config: Config, listener: std::net::TcpListener, port: u16) {
         port,
         bridge: bridge.clone(),
         events: broadcast::channel(1024).0,
-        streams: StreamProxy::new(web.clone()),
+        streams: StreamProxy::new(crate::stream::client()),
         web,
         soc: tokio::sync::OnceCell::new(),
         storage_lock: Mutex::new(()),
@@ -207,6 +207,20 @@ fn cors_json(status: StatusCode, body: String) -> Response<Body> {
         .unwrap()
 }
 
+/// Who sent a request the server refused, for the log (no token or cookie value is printed).
+fn request_source(headers: &axum::http::HeaderMap) -> String {
+    let get = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or("-");
+    format!(
+        "origin={} site={} mode={} dest={} cookie={} ua={}",
+        get("origin"),
+        get("sec-fetch-site"),
+        get("sec-fetch-mode"),
+        get("sec-fetch-dest"),
+        headers.contains_key(axum::http::header::COOKIE),
+        get("user-agent").chars().take(80).collect::<String>()
+    )
+}
+
 fn needs_auth(path: &str) -> bool {
     path.starts_with("/__lilac_")
         && !matches!(
@@ -215,7 +229,6 @@ fn needs_auth(path: &str) -> bool {
                 | "/__lilac_android.css"
                 | "/__lilac_snapdragon.js"
                 | "/__lilac_gestures.js"
-                | "/__lilac_stream"
         )
 }
 
@@ -223,12 +236,10 @@ pub(crate) fn authorized(token: &str, headers: &axum::http::HeaderMap) -> bool {
     if token.is_empty() {
         return true;
     }
-    let expected = token.as_bytes();
-    if let Some(val) = headers.get(TOKEN_HEADER).and_then(|v| v.to_str().ok()) {
-        if ring::constant_time::verify_slices_are_equal(val.as_bytes(), expected).is_ok() {
-            return true;
-        }
+    if header_authorized(token, headers) {
+        return true;
     }
+    let expected = token.as_bytes();
     for cookie_hdr in headers.get_all(axum::http::header::COOKIE) {
         let Ok(raw) = cookie_hdr.to_str() else { continue };
         for part in raw.split(';') {
@@ -240,6 +251,17 @@ pub(crate) fn authorized(token: &str, headers: &axum::http::HeaderMap) -> bool {
         }
     }
     false
+}
+
+/// The token in the x-lilac-token header: only the app's own code (Rust, Kotlin) sends it. A page on another origin
+/// cannot (a custom header needs a CORS preflight, which this server never allows), so it is valid whatever the
+/// request's Origin says (internal requests may carry a site's Origin for the stream they read).
+fn header_authorized(token: &str, headers: &axum::http::HeaderMap) -> bool {
+    !token.is_empty()
+        && headers
+            .get(TOKEN_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|val| ring::constant_time::verify_slices_are_equal(val.as_bytes(), token.as_bytes()).is_ok())
 }
 
 fn cross_site(port: u16, headers: &axum::http::HeaderMap) -> bool {
@@ -295,13 +317,13 @@ async fn handle(State(app): State<Arc<App>>, request: Request) -> Response<Body>
         return status_only(StatusCode::NO_CONTENT);
     }
 
-    if needs_auth(&path) {
+    if needs_auth(&path) && !header_authorized(&app.config.token, &headers) {
         if cross_site(app.port, &headers) {
-            log::warn!("[auth] denied {method} {path}");
+            log::warn!("[auth] denied {method} {path} (cross-site; {})", request_source(&headers));
             return status_only(StatusCode::FORBIDDEN);
         }
         if !authorized(&app.config.token, &headers) {
-            log::warn!("[auth] denied {method} {path}");
+            log::warn!("[auth] denied {method} {path} (no token; {})", request_source(&headers));
             return status_only(StatusCode::UNAUTHORIZED);
         }
     }
@@ -714,9 +736,26 @@ mod tests {
         assert!(needs_auth("/__lilac_storage.js"));
         assert!(needs_auth("/__lilac_fs/a"));
         assert!(!needs_auth("/__lilac_preload.js"));
-        assert!(!needs_auth("/__lilac_stream"));
+        assert!(needs_auth("/__lilac_stream"));
         assert!(!needs_auth("/index.html"));
         assert!(!needs_auth("/__flix/a"));
+    }
+
+    #[test]
+    fn token_header_passes_with_site_origin() {
+        let mut internal = HeaderMap::new();
+        internal.insert(TOKEN_HEADER, HeaderValue::from_static("secret"));
+        internal.insert("origin", HeaderValue::from_static("https://vidtube.site"));
+        assert!(header_authorized("secret", &internal));
+        assert!(!header_authorized("", &internal));
+        let mut wrong = internal.clone();
+        wrong.insert(TOKEN_HEADER, HeaderValue::from_static("guess"));
+        assert!(!header_authorized("secret", &wrong));
+        // A cookie alone from another site stays refused by cross_site().
+        let mut page = HeaderMap::new();
+        page.insert("origin", HeaderValue::from_static("https://evil.example"));
+        page.insert("cookie", HeaderValue::from_static("lilac_auth=secret"));
+        assert!(!header_authorized("secret", &page) && cross_site(38917, &page));
     }
 
     #[test]
