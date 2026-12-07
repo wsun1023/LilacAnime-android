@@ -18,6 +18,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 const PROMPT_VERSION: &str = "prompt-3";
+const HYDROGEN_PROMPT_VERSION: &str = "prompt-hydrogen-1";
+const FLASH_38_PROMPT_VERSION: &str = "prompt-flash38-1";
 const LOCAL_PROMPT_VERSION: &str = "local-4";
 const CANCELED: &str = "번역을 취소했습니다.";
 
@@ -236,7 +238,7 @@ fn strings(settings: &Map<String, Value>, name: &str) -> Vec<String> {
     settings.get(name).and_then(Value::as_array).map(|l| l.iter().map(|v| js_string(Some(v))).collect()).unwrap_or_default()
 }
 
-fn model_for(settings: &Map<String, Value>, api: &str) -> String {
+pub(crate) fn model_for(settings: &Map<String, Value>, api: &str) -> String {
     let field = |name: &str| text(settings.get(name).unwrap_or(&Value::Null));
     let or = |value: String, fallback: &dyn Fn() -> String| if value.is_empty() { fallback() } else { value };
     match api {
@@ -262,7 +264,16 @@ fn local_prompt_version(model: Option<&Value>) -> String {
     };
     let list = json!([field("path", ""), field("inputMode", "auto"), field("sourceLanguage", "auto"), field("customPrompt", "")]);
     let kind = super::llama::model_kind(model, "");
-    format!("+input-1:{list}{}", if kind == "hy-mt2" { "+context-1" } else if kind == "gemma" { "+gemma-3" } else { "" })
+    let tag = if super::llama::is_gemma_4_e4b(model) {
+        "+gemma4-e4b-1"
+    } else if kind == "hy-mt2" {
+        "+context-1"
+    } else if kind == "gemma" {
+        "+gemma-3"
+    } else {
+        ""
+    };
+    format!("+input-1:{list}{tag}")
 }
 
 struct Engine {
@@ -442,7 +453,17 @@ async fn translate_once(app: &Arc<App>, o: Options, job: &Arc<Job>) -> Result<Va
         let model = model_for(&settings, name);
         if name == "gemini" { model } else if model.is_empty() { name.to_string() } else { format!("{name}:{model}") }
     };
-    let version = |name: &str| if name == "local" { format!("{LOCAL_PROMPT_VERSION}{}", local_prompt_version(local_model.as_ref())) } else { PROMPT_VERSION.to_string() };
+    let version = |name: &str| {
+        if name == "local" {
+            format!("{LOCAL_PROMPT_VERSION}{}", local_prompt_version(local_model.as_ref()))
+        } else {
+            match super::prompt_kind(name, &model_for(&settings, name)) {
+                super::PromptKind::Hydrogen => HYDROGEN_PROMPT_VERSION.to_string(),
+                super::PromptKind::Flash38 => FLASH_38_PROMPT_VERSION.to_string(),
+                super::PromptKind::Default => PROMPT_VERSION.to_string(),
+            }
+        }
+    };
     let source = String::from_utf8_lossy(&std::fs::read(&o.file).map_err(|e| e.to_string())?).into_owned();
     let rules = Rules { extra: js_string(settings.get("promptExtra")), custom: js_string(settings.get("promptRules")) };
     let drop_captions = settings.get("dropCaptions") == Some(&json!(true));

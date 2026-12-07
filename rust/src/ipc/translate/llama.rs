@@ -505,11 +505,22 @@ pub(crate) fn model_kind(model: &Value, template: &str) -> &'static str {
     }
 }
 
+pub(crate) fn is_gemma_4_e4b(model: &Value) -> bool {
+    static E4B: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)gemma[-_ ]?4[-_ ]?e4b").unwrap());
+    let name = format!(
+        "{} {} {}",
+        js_string(model.get("id")),
+        model.get("file").filter(|v| truthy(v)).map(|v| js_string(Some(v))).unwrap_or_default(),
+        js_string(model.get("label"))
+    );
+    E4B.is_match(&name)
+}
+
 fn joined(terms: &[Term], f: impl Fn(&Term) -> String, sep: &str) -> String {
     terms.iter().map(f).collect::<Vec<_>>().join(sep)
 }
 
-fn request(source: &str, terms: &[Term], kind: &str, before: &[String], cast: &[String], rules: &super::run::Rules) -> Value {
+fn request(source: &str, terms: &[Term], kind: &str, before: &[String], cast: &[String], rules: &super::run::Rules, e4b: bool) -> Value {
     let user = |content: String| json!([{ "role": "user", "content": content }]);
     let extra = if rules.extra.is_empty() { None } else { Some(format!("Additional rules from the user (follow these first where they differ):\n{}", rules.extra)) };
     let with = |mut body: Value, sampling: Value| {
@@ -544,14 +555,16 @@ fn request(source: &str, terms: &[Term], kind: &str, before: &[String], cast: &[
                 parts.push(format!("Previous lines (context only, do not translate them):\n{}", before.join("\n")));
             }
             parts.push(format!("Translate this line:\n{source}"));
-            let mut system: Vec<String> = if rules.custom.is_empty() {
+            let mut system: Vec<String> = if !rules.custom.is_empty() {
+                vec![rules.custom.clone()]
+            } else if e4b {
+                vec![super::GEMMA_4_E4B_TRANSLATION_RULES.to_string()]
+            } else {
                 vec![
                     "You translate Japanese anime subtitles into natural spoken Korean, keeping each speaker's tone (반말 or 존댓말 as the scene calls for).".into(),
                     "Words for family follow the speaker: お兄ちゃん / 兄さん → 형 from a boy, 오빠 from a girl; お姉ちゃん / 姉さん → 누나 from a boy, 언니 from a girl.".into(),
                     "A speaker's name or a sound in brackets at the start stays in brackets, translated: （創太） → (소타), （ため息） → (한숨). Keep the line breaks.".into(),
                 ]
-            } else {
-                vec![rules.custom.clone()]
             };
             if !cast.is_empty() {
                 system.push(format!("Main characters (Japanese name = Korean spelling, gender):\n{}", cast.join("\n")));
@@ -628,6 +641,7 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
     let characters: Vec<Value> = job.context.get("characters").and_then(Value::as_array).cloned().unwrap_or_default();
     let names = character_terms(&characters);
     let kind = if model.get("inputMode") == Some(&json!("chat")) { "chat" } else { model_kind(&model, &server.template) };
+    let e4b = is_gemma_4_e4b(&model);
     let cast: Vec<String> = characters
         .iter()
         .take(15)
@@ -684,7 +698,7 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
                 let mut terms = terms_for(source, &names);
                 terms.extend(speaker_terms(source, &characters));
                 let before: Vec<String> = job.texts[index.saturating_sub(2)..index].to_vec();
-                request(source, &terms, kind, &before, &cast, job.rules)
+                request(source, &terms, kind, &before, &cast, job.rules, e4b)
             };
             let mut result = Ok(String::new());
             for attempt in 0..3 {
@@ -743,5 +757,21 @@ mod tests {
         assert_eq!(super::clean("```text\n안녕<|im_end|>\n```", "こんにちは"), "안녕");
         assert_eq!(super::clean("앞 <target>안녕</target> 뒤", "x"), "안녕");
         assert_eq!(super::clean("하나\n둘\n셋", "a\nb"), "둘\n셋");
+    }
+
+    #[test]
+    fn gemma_4_e4b() {
+        use super::super::run::Rules;
+        use serde_json::json;
+        assert!(super::is_gemma_4_e4b(&json!({ "id": "gemma-4-e4b" })));
+        assert!(super::is_gemma_4_e4b(&json!({ "id": "custom-1", "file": "gemma-4-E4B-it-Q4_K_M.gguf" })));
+        assert!(!super::is_gemma_4_e4b(&json!({ "id": "gemma-4-e2b" })));
+        assert!(!super::is_gemma_4_e4b(&json!({ "id": "gemma-4-26b-a4b" })));
+        let system = |rules: &Rules, e4b: bool| super::request("こんにちは", &[], "gemma", &[], &[], rules, e4b)["messages"][0]["content"].as_str().unwrap().to_string();
+        let rules = Rules::default();
+        assert!(system(&rules, true).starts_with(super::super::GEMMA_4_E4B_TRANSLATION_RULES));
+        assert!(system(&rules, false).starts_with("You translate Japanese anime subtitles"));
+        let custom = Rules { custom: "내 규칙".into(), ..Rules::default() };
+        assert!(system(&custom, true).starts_with("내 규칙"));
     }
 }

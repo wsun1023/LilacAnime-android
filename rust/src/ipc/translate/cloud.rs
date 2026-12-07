@@ -185,7 +185,7 @@ where
 }
 
 /// The system prompt: the work, the answer's format, the translation rules.
-pub fn system(context: &Value, rules: &Rules, wrapped: bool) -> String {
+pub(crate) fn system(context: &Value, rules: &Rules, wrapped: bool, kind: super::PromptKind) -> String {
     let characters: Vec<Value> = context.get("characters").and_then(Value::as_array).into_iter().flatten().filter(|c| c.get("name").is_some_and(truthy) || c.get("native").is_some_and(truthy)).take(30).cloned().collect();
     let korean: HashMap<String, String> = character_terms(&characters).into_iter().map(|t| (t.ja, t.ko)).collect();
     let field = |c: &Value, k: &str| c.get(k).map(text).unwrap_or_default();
@@ -217,7 +217,11 @@ pub fn system(context: &Value, rules: &Rules, wrapped: bool) -> String {
         "- A sentence can run over several lines: translate it so the lines read naturally one after another, but keep each part on its own line.".into(),
         String::new(),
         "TRANSLATION".into(),
-        if rules.custom.is_empty() { super::TRANSLATION_RULES.to_string() } else { rules.custom.clone() },
+        if !rules.custom.is_empty() {
+            rules.custom.clone()
+        } else {
+            kind.rules().to_string()
+        },
     ];
     if !rules.extra.is_empty() {
         parts.extend([String::new(), "ADDITIONAL RULES FROM THE USER (follow these first where they differ from the rules above)".into(), rules.extra.clone()]);
@@ -431,10 +435,19 @@ async fn ask_deepl(settings: &Map<String, Value>, texts: &[String], context: &Va
 async fn generate(app: &App, key: &str, model: &str, system: &str, input: &str, abort: &Abort) -> Result<String, ApiErr> {
     static RETRY_IN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)retry in ([\d.]+)\s*s").unwrap());
     let schema = json!({ "type": "ARRAY", "items": { "type": "OBJECT", "properties": { "i": { "type": "INTEGER" }, "t": { "type": "STRING" } }, "required": ["i", "t"] } });
-    let thinking = if model.starts_with("gemini-2.5") { json!({ "thinkingBudget": if model.contains("pro") { 128 } else { 0 } }) } else { json!({ "thinkingLevel": "low" }) };
+    let kind = super::prompt_kind("gemini", model);
+    let temperature = if kind == super::PromptKind::Flash38 { 0.25 } else { 0.3 };
+    let thinking = if model.starts_with("gemini-2.5") {
+        json!({ "thinkingBudget": if model.contains("pro") { 128 } else { 0 } })
+    } else if kind == super::PromptKind::Hydrogen {
+        json!({ "thinkingLevel": "low" }) // 캐해·문맥 품질 우선 시 "medium"으로 변경 가능
+    } else {
+        // 3.8 Flash는 minimal 미지원(400 오류) + 600줄 배치 지연 방지를 위해 "low" 고정
+        json!({ "thinkingLevel": "low" })
+    };
     let configs = [
-        json!({ "responseMimeType": "application/json", "responseSchema": schema, "temperature": 0.3, "thinkingConfig": thinking }),
-        json!({ "responseMimeType": "application/json", "responseSchema": schema, "temperature": 0.3 }),
+        json!({ "responseMimeType": "application/json", "responseSchema": schema, "temperature": temperature, "thinkingConfig": thinking }),
+        json!({ "responseMimeType": "application/json", "responseSchema": schema, "temperature": temperature }),
         json!({ "responseMimeType": "application/json" }),
     ];
     let state = &app.ipc.translate.cloud;
@@ -573,7 +586,7 @@ fn model_chain(app: &App, settings: &Map<String, Value>, api: &str, model: &str)
     };
     let family = family_of(model);
     let others = match api {
-        "gemini" => ranked(strings(settings, "models"), &|n| if !n.contains("flash") || GEMINI_OTHER.is_match(n) { -1 } else { (if n.contains("lite") { 2 } else { 0 }) + i32::from(n.contains("preview")) }),
+        "gemini" => ranked(strings(settings, "models"), &|n| if !(n.contains("flash") || super::is_hydrogen(n)) || GEMINI_OTHER.is_match(n) { -1 } else { (if n.contains("lite") { 2 } else { 0 }) + i32::from(n.contains("preview")) }),
         "openai" => ranked(strings(settings, "openaiModels"), &|n| if n.contains("mini") { 0 } else if n.contains("nano") { 1 } else { -1 }),
         "qwen" => ranked(strings(settings, "qwenModels"), &|n| {
             let kind = if n.contains("plus") { 0 } else if n.contains("flash") { 2 } else if n.contains("turbo") { 4 } else { -1 };
@@ -671,10 +684,11 @@ pub async fn translate_cloud<'a>(app: &App, job: CloudJob<'a>) -> Result<(), Api
         }
         if api == "gemini" {
             let input = Value::Array(items(&group)).to_string();
-            return answer_items(&generate(app, &js_string(settings.get("key")), &model, &system(context, rules, false), &input, abort).await?);
+            let kind = super::prompt_kind("gemini", &model);
+            return answer_items(&generate(app, &js_string(settings.get("key")), &model, &system(context, rules, false, kind), &input, abort).await?);
         }
         let input = json!({ "lines": items(&group) }).to_string();
-        let instructions = system(context, rules, true);
+        let instructions = system(context, rules, true, super::PromptKind::Default);
         let key = |name: &str| js_string(settings.get(name));
         let schema = line_schema();
         let answer = match api {
@@ -863,6 +877,26 @@ pub async fn exaone_models(app: &App, key: &str) -> Result<Vec<String>, String> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn prompt_kinds() {
+        use super::super::{prompt_kind, PromptKind, FLASH_38_TRANSLATION_RULES, HYDROGEN_TRANSLATION_RULES, TRANSLATION_RULES};
+        use super::super::run::Rules;
+        assert_eq!(prompt_kind("gemini", "gemini-4-hydrogen"), PromptKind::Hydrogen);
+        assert_eq!(prompt_kind("gemini", "gemini-hydrogen-latest"), PromptKind::Hydrogen);
+        assert_eq!(prompt_kind("gemini", "gemini-3.8-flash"), PromptKind::Flash38);
+        assert_eq!(prompt_kind("gemini", "gemini-3.8-flash-lite"), PromptKind::Flash38);
+        assert_eq!(prompt_kind("gemini", "gemini-2.5-flash"), PromptKind::Default);
+        assert_eq!(prompt_kind("openai", "gemini-4-hydrogen"), PromptKind::Default);
+        let context = serde_json::json!({});
+        let rules = Rules::default();
+        assert!(super::system(&context, &rules, false, PromptKind::Hydrogen).contains(HYDROGEN_TRANSLATION_RULES.trim()));
+        assert!(super::system(&context, &rules, false, PromptKind::Flash38).contains(FLASH_38_TRANSLATION_RULES.trim()));
+        assert!(super::system(&context, &rules, true, PromptKind::Default).contains(TRANSLATION_RULES));
+        let custom = Rules { custom: "내 규칙".into(), ..Rules::default() };
+        let prompt = super::system(&context, &custom, false, PromptKind::Hydrogen);
+        assert!(prompt.contains("내 규칙") && !prompt.contains("[화자·관계·말투 고정]"));
+    }
+
     #[test]
     fn midnight() {
         // 2026-07-01 12:00 UTC is 05:00 PDT: 19 hours to midnight.

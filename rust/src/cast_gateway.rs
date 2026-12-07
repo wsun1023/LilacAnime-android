@@ -44,8 +44,54 @@ struct Gate {
     client: reqwest::Client,
 }
 
-/// The phone's IPv4 address on the network its default route goes out of (no packet is sent).
+/// The LAN address the TV can reach: a private IPv4 on Wi-Fi/Ethernet first (a VPN's tun0 can own the default route).
+fn pick_lan(interfaces: &[(String, std::net::Ipv4Addr)]) -> Option<std::net::Ipv4Addr> {
+    let usable = |ip: &std::net::Ipv4Addr| ip.is_private() && !ip.is_loopback();
+    let lan = |name: &str| ["wlan", "eth", "swlan", "ap", "wifi"].iter().any(|p| name.starts_with(p));
+    let virtual_if = |name: &str| ["tun", "ppp", "rmnet", "ccmni", "clat", "ipsec", "wg", "dummy", "lo"].iter().any(|p| name.starts_with(p));
+    interfaces
+        .iter()
+        .find(|(name, ip)| lan(name) && usable(ip))
+        .or_else(|| interfaces.iter().find(|(name, ip)| !virtual_if(name) && usable(ip)))
+        .map(|(_, ip)| *ip)
+}
+
+/// IPv4 addresses per interface (getifaddrs).
+#[cfg(target_os = "android")]
+fn interfaces() -> Vec<(String, std::net::Ipv4Addr)> {
+    let mut out = Vec::new();
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs fills a linked list freed below with freeifaddrs; every pointer is null-checked.
+    unsafe {
+        if libc::getifaddrs(&mut head) != 0 {
+            return out;
+        }
+        let mut cur = head;
+        while !cur.is_null() {
+            let entry = &*cur;
+            if !entry.ifa_addr.is_null() && i32::from((*entry.ifa_addr).sa_family) == libc::AF_INET && !entry.ifa_name.is_null() {
+                let addr = &*(entry.ifa_addr as *const libc::sockaddr_in);
+                let ip = std::net::Ipv4Addr::from(u32::from_be(addr.sin_addr.s_addr));
+                let name = std::ffi::CStr::from_ptr(entry.ifa_name).to_string_lossy().into_owned();
+                out.push((name, ip));
+            }
+            cur = entry.ifa_next;
+        }
+        libc::freeifaddrs(head);
+    }
+    out
+}
+
+#[cfg(not(target_os = "android"))]
+fn interfaces() -> Vec<(String, std::net::Ipv4Addr)> {
+    Vec::new()
+}
+
+/// The phone's IPv4 address on the LAN; else the one its default route goes out of (no packet is sent).
 fn lan_ip() -> Result<String, String> {
+    if let Some(ip) = pick_lan(&interfaces()) {
+        return Ok(ip.to_string());
+    }
     let socket = std::net::UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
     socket.connect("8.8.8.8:80").map_err(|_| "네트워크에 연결돼 있지 않습니다.".to_string())?;
     match socket.local_addr().map_err(|e| e.to_string())?.ip() {
@@ -440,6 +486,15 @@ pub fn stop(app: &App) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lan_address_skips_vpn() {
+        let ip = |s: &str| s.parse::<std::net::Ipv4Addr>().unwrap();
+        let list = vec![("rmnet_data2".to_string(), ip("10.14.165.72")), ("tun0".into(), ip("10.0.0.50")), ("wlan0".into(), ip("192.168.55.116"))];
+        assert_eq!(pick_lan(&list), Some(ip("192.168.55.116")));
+        assert_eq!(pick_lan(&[("tun0".into(), ip("10.0.0.50")), ("rmnet_data2".into(), ip("10.14.165.72"))]), None);
+        assert_eq!(pick_lan(&[("br0".into(), ip("192.168.1.5"))]), Some(ip("192.168.1.5")));
+    }
 
     #[test]
     fn playlist_addresses_become_the_gateway() {
