@@ -209,6 +209,12 @@ class MainActivity : AppCompatActivity() {
                     return false
                 }
 
+                override fun onPageCommitVisible(view: WebView?, url: String?) {
+                    super.onPageCommitVisible(view, url)
+                    // As early as the new page can take it, so the first paint already clears the status bar.
+                    pushStatusBarInset()
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     if (url != null && url.startsWith("http://127.0.0.1:")) {
@@ -219,6 +225,7 @@ class MainActivity : AppCompatActivity() {
                                 .withEndAction { splashView.visibility = View.GONE }
                                 .start()
                         }
+                        pushStatusBarInset()
                         if (pendingOpenDownloads) {
                             pendingOpenDownloads = false
                             openDownloadsTab()
@@ -303,11 +310,16 @@ class MainActivity : AppCompatActivity() {
         ViewCompat.setOnApplyWindowInsetsListener(rootLayout) { view, insets ->
             if (isPlayerFullscreen) {
                 view.setPadding(0, 0, 0, 0)
+                statusBarTopPx = 0
             } else {
                 val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
                 val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-                view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
+                // The top is left to the page: the home hero runs up behind the status bar (edge to edge), and the
+                // page keeps everything else clear of it with --lilac-status-top (pushStatusBarInset).
+                view.setPadding(bars.left, 0, bars.right, maxOf(bars.bottom, ime.bottom))
+                statusBarTopPx = bars.top
             }
+            pushStatusBarInset()
             WindowInsetsCompat.CONSUMED
         }
 
@@ -586,6 +598,18 @@ class MainActivity : AppCompatActivity() {
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.isAppearanceLightStatusBars = light
         controller.isAppearanceLightNavigationBars = light
+    }
+
+    /** Status bar (and top cutout) height in device px, 0 in the player's fullscreen; the page gets it as CSS px. */
+    private var statusBarTopPx = 0
+
+    private fun pushStatusBarInset() {
+        if (!::mainWebView.isInitialized) return
+        val cssPx = statusBarTopPx / resources.displayMetrics.density
+        mainWebView.evaluateJavascript(
+            "document.documentElement.style.setProperty('--lilac-status-top','${"%.2f".format(java.util.Locale.US, cssPx)}px')",
+            null
+        )
     }
 
     private fun paintBackground() {

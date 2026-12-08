@@ -4,12 +4,49 @@ html.android {
   -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
   overflow-x: hidden;
+  /* Edge to edge: the app draws behind the status bar and MainActivity passes its height in (0 in the player's fullscreen). */
+  --status-top: var(--lilac-status-top, env(safe-area-inset-top, 0px));
+  --status-scrim: #0000008c;
+}
+
+html.android body.light {
+  --status-scrim: color-mix(in srgb, var(--bg) 78%, transparent);
 }
 
 html.android body {
-  padding-top: env(safe-area-inset-top, 0px);
   padding-bottom: env(safe-area-inset-bottom, 0px);
   overflow-x: hidden;
+}
+
+/* Everything but the home hero keeps clear of the status bar: main starts below it and this strip sits behind the
+   bar's icons in the theme's colour. Over the top of the home hero the strip turns clear (the hero's own top gradient
+   keeps the icons readable) and comes back once the page scrolls. */
+html.android main {
+  padding-top: var(--status-top) !important;
+}
+
+html.android body::after {
+  content: "";
+  position: fixed;
+  z-index: 85;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--status-top);
+  background: var(--bg);
+  pointer-events: none;
+  transition: background-color .24s ease-out;
+}
+
+@media (min-width: 861px) {
+  html.android .sidebar,
+  html.android .topbar {
+    top: var(--status-top) !important;
+  }
+}
+
+html.android dialog[open] {
+  top: var(--status-top) !important;
 }
 
 /* Remove Windows desktop title-bar drag strip and caption-button right offsets */
@@ -260,20 +297,36 @@ html.android .rail-arrow {
   }
 
   /* ---- HOME VIEW ---- */
+  /* Edge to edge: the hero starts at the very top of the screen, behind the status bar. */
+  html.android body.ott-home main {
+    padding-top: 0 !important;
+  }
+
+  html.android body.ott-home:not(.ott-scrolled):not(.player-mode)::after {
+    background: transparent;
+  }
+
   html.android #homeView .source-notice {
-    top: 12px !important;
+    top: calc(12px + var(--status-top)) !important;
     left: 16px !important;
     right: 16px !important;
   }
 
   html.android #homeView .hero {
-    height: clamp(340px, 52dvh, 460px) !important;
-    min-height: 320px !important;
+    height: calc(clamp(340px, 52dvh, 460px) + var(--status-top)) !important;
+    min-height: calc(320px + var(--status-top)) !important;
     --hero-bottom: 20px !important;
   }
 
   html.android #homeView .hero-shade {
     background:
+      /* Thin scrim under the status bar's icons (dark; light in the light theme, whose icons are dark). */
+      linear-gradient(
+        180deg,
+        var(--status-scrim) 0,
+        color-mix(in srgb, var(--status-scrim) 45%, transparent) var(--status-top),
+        transparent calc(var(--status-top) + 72px)
+      ),
       linear-gradient(
         0deg,
         var(--bg) 0%,
@@ -647,13 +700,13 @@ html.android .rail-arrow {
   html.android dialog#detailDialog {
     width: calc(100vw - 16px) !important;
     max-width: calc(100vw - 16px) !important;
-    max-height: calc(100dvh - 24px) !important;
+    max-height: calc(100dvh - 24px - var(--status-top)) !important;
     border-radius: 16px !important;
     margin: auto !important;
   }
 
   html.android #detailContent {
-    max-height: calc(100dvh - 26px) !important;
+    max-height: calc(100dvh - 26px - var(--status-top)) !important;
     overflow-x: hidden !important;
   }
 
@@ -1036,7 +1089,7 @@ html.android .rail-arrow {
 
   /* ---- PLAYER VIEW (#playerView) ---- */
   html.android .player-top {
-    padding: calc(10px + env(safe-area-inset-top, 0px)) 10px 10px !important;
+    padding: calc(10px + var(--status-top)) 10px 10px !important;
     gap: 6px !important;
     grid-template-columns: 40px minmax(0, 1fr) 40px 40px !important;
   }
@@ -1129,7 +1182,7 @@ html.android .rail-arrow {
   }
 
   html.android .subtitle-offer {
-    top: calc(58px + env(safe-area-inset-top, 0px)) !important;
+    top: calc(58px + var(--status-top)) !important;
     width: max-content !important;
     max-width: calc(100% - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)) !important;
     flex-wrap: nowrap !important;
@@ -1150,12 +1203,12 @@ html.android .rail-arrow {
   }
 
   html.android .player-settings {
-    top: calc(54px + env(safe-area-inset-top, 0px)) !important;
+    top: calc(54px + var(--status-top)) !important;
     left: 8px !important;
     right: 8px !important;
     width: auto !important;
     max-width: calc(100vw - 16px) !important;
-    max-height: calc(100dvh - 68px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) !important;
+    max-height: calc(100dvh - 68px - var(--status-top) - env(safe-area-inset-bottom, 0px)) !important;
     border-radius: 16px !important;
   }
 
@@ -1191,7 +1244,7 @@ html.android .rail-arrow {
 
   html.android .changelog {
     padding: 18px !important;
-    max-height: calc(100dvh - 48px) !important;
+    max-height: calc(100dvh - 48px - var(--status-top)) !important;
   }
 
   html.android .changelog h2 {
