@@ -44,6 +44,9 @@ jobs:
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
       - uses: android-actions/setup-android@v3
+        with:
+          # The default ("tools platform-tools") asks for the long-gone 'tools' package, which new sdkmanagers reject.
+          packages: platform-tools
       - name: Install NDK 27 & CMake
         run: sdkmanager "ndk;27.2.12479018" "cmake;3.22.1"
       - uses: gradle/actions/setup-gradle@v4
