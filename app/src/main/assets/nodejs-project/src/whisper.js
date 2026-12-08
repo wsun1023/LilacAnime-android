@@ -193,7 +193,7 @@ async function prepareWhisperNext() {
   if (!playerFlag('prepareNextWhisper') || !next) return;
   const ref = episodeRef(next); if (whisperNextRef === ref) return; whisperNextRef = ref;
   const saved = await window.lilac.savedSubtitles(ref).catch(() => []);
-  if (saved.some(item => ['whisper', 'gemini', 'kairan', 'csora', 'anissia', 'linkkf'].includes(item.source))) return;
+  if (saved.some(item => ['whisper', 'gemini', 'kairan', 'csora', 'anissia', 'aniall', 'linkkf'].includes(item.source))) return;
   let stream = preparedStreams.get(ref);
   try {
     if (!stream && jobByRef(ref)?.status === 'completed') stream = await window.lilac.playDownload(jobByRef(ref).id);

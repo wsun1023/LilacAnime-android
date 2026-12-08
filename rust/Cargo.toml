@@ -45,6 +45,7 @@ http = "1"
 http-body-util = "0.1"
 parking_lot = "0.12"
 sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["bzip2", "ppmd"] }
+rar-rs = "0.19"
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.14"

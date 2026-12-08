@@ -24,8 +24,9 @@ use parking_lot::Mutex;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-const COMMUNITY_SOURCES: [&str; 3] = ["kairan", "csora", "anissia"];
-const DOWNLOAD_KOREAN_SOURCES: [&str; 6] = ["kairan", "csora", "anissia", "gemini", "linkkf", "user"];
+const COMMUNITY_SOURCES: [&str; 4] = ["kairan", "csora", "anissia", "aniall"];
+const DOWNLOAD_KOREAN_SOURCES: [&str; 7] = ["kairan", "csora", "anissia", "aniall", "gemini", "linkkf", "user"];
+const ANIALL_ORIGIN: &str = "https://aniall.tistory.com";
 
 type SharedPosts = Shared<BoxFuture<'static, Result<Vec<Post>, String>>>;
 type SharedOffsets = Shared<BoxFuture<'static, Result<Vec<f64>, String>>>;
@@ -49,6 +50,8 @@ pub struct CommunityState {
     prequel_requests: Mutex<HashMap<i64, SharedOffsets>>,
     search_titles: Mutex<HashMap<String, (f64, SharedTitles)>>,
     drive_listings: Mutex<HashMap<String, (f64, Vec<DriveEntry>)>>,
+    aniall_searches: Mutex<HashMap<String, (f64, Vec<Post>)>>,
+    aniall_pages: Mutex<HashMap<String, (f64, String)>>,
 }
 
 fn state(app: &App) -> &CommunityState {
@@ -234,7 +237,8 @@ struct RankedMatch {
 }
 
 fn community_links(post: &Post, episode: f64, offsets: &[f64], allow_offset: bool, season: Option<u32>) -> Option<(Vec<String>, Vec<PlannedLink>, f64, bool, bool)> {
-    static HREF_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)drive\.google\.com|docs\.google\.com|\.zip(?:$|\?)|\.(?:ass|ssa|srt|vtt|smi)(?:$|\?)").unwrap());
+    static HREF_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)drive\.google\.com|docs\.google\.com|\.(?:zip|7z|rar)(?:$|\?)|\.(?:ass|ssa|srt|vtt|smi)(?:$|\?)").unwrap());
+    static TORRENT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.torrent(?:$|[?&])").unwrap());
     static LABEL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.(?:ass|ssa|srt|vtt|smi|zip|7z|rar)(?:[\s\u{feff}]*\(?\d+(?:\.\d+)?[\s\u{feff}]*[KMG]B\)?)?$").unwrap());
 
     let doc = Html::parse_document(&post.html);
@@ -244,6 +248,9 @@ fn community_links(post: &Post, episode: f64, offsets: &[f64], allow_offset: boo
         let raw_href = a.value().attr("href").unwrap_or("");
         let href = absolute_url(raw_href, Some(&post.url));
         let label = js_trim(&a.text().collect::<String>()).to_string();
+        if TORRENT_RE.is_match(&href) || TORRENT_RE.is_match(&label) {
+            continue;
+        }
         if (HREF_RE.is_match(&href) || LABEL_RE.is_match(&label)) && !anchors.iter().any(|x| x.href == href) {
             anchors.push(Anchor { href, label });
         }
@@ -561,6 +568,22 @@ fn url_hash(url: &str) -> u64 {
     url.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
 }
 
+/// Canonicalizes volatile Kakao CDN query signatures so the same attachment hits the 6-hour disk cache across episodes.
+fn cache_key_url(url: &str) -> String {
+    if let Ok(parsed) = url::Url::parse(url) {
+        if let Some(host) = parsed.host_str().map(str::to_ascii_lowercase) {
+            if host == "kakaocdn.net" || host.ends_with(".kakaocdn.net") {
+                return format!("{}://{}{}", parsed.scheme(), host, parsed.path());
+            }
+        }
+    }
+    url.to_string()
+}
+
+fn is_archive_bytes(data: &[u8]) -> bool {
+    data.starts_with(b"PK") || data.starts_with(super::jimaku::SEVEN_Z_MAGIC) || super::is_rar_magic(data)
+}
+
 fn is_fresh(path: &Path) -> bool {
     std::fs::metadata(path)
         .and_then(|m| m.modified())
@@ -569,19 +592,20 @@ fn is_fresh(path: &Path) -> bool {
         .is_some_and(|age| age.as_millis() < ARCHIVE_KEEP_MS as u128)
 }
 
-/// download_drive_buffer, with ZIP archives kept on disk for a while.
+/// download_drive_buffer, with ZIP/7z archives kept on disk for a while.
 async fn cached_download(app: &App, url: &str, referer: Option<&str>) -> Result<super::Downloaded, String> {
     let cache_dir = app.config.user_data.join("subtitles").join(".community-archives");
-    let cached = cache_dir.join(format!("{:016x}.zip", url_hash(url)));
+    let key = cache_key_url(url);
+    let cached = cache_dir.join(format!("{:016x}.zip", url_hash(&key)));
     if is_fresh(&cached) {
         if let Ok(data) = std::fs::read(&cached) {
-            if data.starts_with(b"PK") {
+            if is_archive_bytes(&data) {
                 return Ok(super::Downloaded { data, file_name: String::new() });
             }
         }
     }
     let buf = super::download_drive_buffer(app, url, referer).await?;
-    if buf.data.starts_with(b"PK") && std::fs::create_dir_all(&cache_dir).is_ok() {
+    if is_archive_bytes(&buf.data) && std::fs::create_dir_all(&cache_dir).is_ok() {
         for old in std::fs::read_dir(&cache_dir).into_iter().flatten().flatten() {
             if !is_fresh(&old.path()) {
                 let _ = std::fs::remove_file(old.path());
@@ -1474,6 +1498,245 @@ async fn find_anissia_subtitle(app: &Arc<App>, title: &str, episode: f64, origin
     Err("Anissia 자막을 찾지 못했습니다.".into())
 }
 
+// --- Aniall (aniall.tistory.com 자막자료실) -------------------------------------------------------------------------
+
+/// Excludes torrent posts and machine-translated posts (e.g. `_구글번역기자막`) completely.
+fn aniall_is_excluded_title(title: &str) -> bool {
+    static TORRENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:^|[\s_\-\[\(])torrent(?:$|[\s_\-\]\)\.])|토렌트").unwrap());
+    static MACHINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)구글[\s_]*번역|기계[\s_]*번역|파파고|papago|google[\s_]*translate").unwrap());
+    TORRENT.is_match(title) || MACHINE.is_match(title)
+}
+
+/// Strips release-group/codec/subtitle noise from an Aniall post title while preserving season numbers as `N기`.
+fn aniall_clean_title(raw: &str) -> String {
+    static LEAD_GROUP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:\s*\[[^\]]*\])+").unwrap());
+    static SUB_TAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[\s_\-]*(?:통합[\s_]*)?자막(?:\s*모음)?\s*$").unwrap());
+    static BRACKET_TECH: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)[\[\(][^\]\)]*(?:bdrip|remux|bluray|blu-ray|web-dl|webrip|1080p|720p|2160p|1920x1080|1280x720|x264|x265|hevc|avc|10[\s\-]?bit|8[\s\-]?bit|ma10p|flac|aac|ddp|atmos|bs\d+|at-x|tokyo\s*mx|ver\.|hchcsen)[^\]\)]*[\]\)]").unwrap()
+    });
+    static GROUP_BRACKET_TAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[[A-Za-z0-9_\-\.]{2,20}\]\s*$").unwrap());
+    static TV_SP_TAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:[\s\-]*\b(?:tv|ova|sp)\b(?:\s*\+\s*\b(?:tv|ova|sp)\b)*)+\s*$").unwrap());
+    static SEASON_JE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"제[\s_]*([1-9]\d?)[\s_]*기").unwrap());
+    static SEASON_S: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(^|[\s_\-])s0?([1-9]\d?)($|[\s_\-\[\(])").unwrap());
+    static SEASON_KO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:시즌|season)[\s_]*0?([1-9]\d?)").unwrap());
+    static INLINE_TECH: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(^|[\s_\-\.])(?:1920x1080|1280x720|3840x2160|2160p|1080p|720p|480p|4k|bdrip|bd[\s\-]*remux|remux|bluray|blu-ray|web-dl|webrip|nf|x264|x265|hevc|avc(?:-[a-z0-9]+)?|10[\s\-]?bit|8[\s\-]?bit|ma10p|flac(?:\s*2\.0)?|aac(?:\s*2\.0)?|ddp\d(?:\.\d)?|atmos|multi|dual[\s\-]?audio|v\d+|부제)($|[\s_\-\.])").unwrap()
+    });
+    static RELEASE_TAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-[A-Za-z0-9]{2,14}\s*$").unwrap());
+    static EDGE_PUNCT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\s_\-:]+|[\s_\-:]+$").unwrap());
+    static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\u{feff}]+").unwrap());
+
+    let mut text = LEAD_GROUP.replace(raw, " ").into_owned();
+    text = SUB_TAIL.replace(&text, " ").into_owned();
+    text = BRACKET_TECH.replace_all(&text, " ").into_owned();
+    text = GROUP_BRACKET_TAIL.replace(&text, " ").into_owned();
+    text = SEASON_JE.replace_all(&text, "$1기").into_owned();
+    text = SEASON_KO.replace_all(&text, "$1기").into_owned();
+    for _ in 0..4 {
+        let next = SEASON_S.replace_all(&text, "$1$2기$3").into_owned();
+        if next == text {
+            break;
+        }
+        text = next;
+    }
+    text = TV_SP_TAIL.replace(&text, " ").into_owned();
+    // Repeated pass because adjacent tech tokens share delimiters
+    for _ in 0..6 {
+        let next = INLINE_TECH.replace_all(&text, "$1 $2").into_owned();
+        if next == text {
+            break;
+        }
+        text = next;
+    }
+    text = RELEASE_TAIL.replace(&text, " ").into_owned();
+    text = TV_SP_TAIL.replace(&text, " ").into_owned();
+    text = SPACES.replace_all(&text, " ").into_owned();
+    EDGE_PUNCT.replace_all(&text, "").trim().to_string()
+}
+
+fn aniall_parse_search_html(html: &str, origin: &str) -> Vec<Post> {
+    static POST_HREF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:https?://[^/]+)?/(\d+)(?:[?#].*)?$").unwrap());
+    static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\u{feff}]+").unwrap());
+
+    let doc = Html::parse_document(html);
+    let container_sel = Selector::parse("#content_part_wrap_list.searchlist a[href], .searchlist a[href], #content ol li a[href]").unwrap();
+    let fallback_sel = Selector::parse("a[href]").unwrap();
+
+    let mut anchors: Vec<_> = doc.select(&container_sel).collect();
+    if anchors.is_empty() {
+        anchors = doc.select(&fallback_sel).collect();
+    }
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for a in anchors {
+        let href = a.value().attr("href").unwrap_or("");
+        let Some(c) = POST_HREF.captures(href) else { continue };
+        let url = format!("{origin}/{}", &c[1]);
+        if !seen.insert(url.clone()) {
+            continue;
+        }
+        let raw_title = js_trim(&SPACES.replace_all(&a.text().collect::<String>(), " ")).to_string();
+        if raw_title.is_empty() || aniall_is_excluded_title(&raw_title) {
+            continue;
+        }
+        let cleaned = aniall_clean_title(&raw_title);
+        if cleaned.is_empty() {
+            continue;
+        }
+        out.push(Post {
+            title: cleaned,
+            url,
+            html: String::new(),
+            page_title: raw_title,
+            log_no: c[1].to_string(),
+        });
+    }
+    out
+}
+
+fn aniall_page_title(html: &str) -> String {
+    let doc = Html::parse_document(html);
+    let sel = Selector::parse("title").unwrap();
+    doc.select(&sel).next().map(|el| js_trim(&el.text().collect::<String>()).to_string()).unwrap_or_default()
+}
+
+fn aniall_is_subtitle_page(html: &str) -> bool {
+    if html.contains("category/%EC%9E%90%EB%A7%89%EC%9E%90%EB%A3%8C%EC%8B%A4") || html.contains("category/자막자료실") {
+        return true;
+    }
+    let doc = Html::parse_document(html);
+    let sel = Selector::parse("figure.fileblock a[href]").unwrap();
+    doc.select(&sel).any(|a| {
+        let href = a.value().attr("href").unwrap_or("").to_ascii_lowercase();
+        !href.contains(".torrent")
+            && (href.contains(".zip") || href.contains(".7z") || href.contains(".rar") || href.contains(".ass") || href.contains(".srt") || href.contains(".smi") || href.contains(".vtt"))
+    })
+}
+
+async fn aniall_search_posts(app: &App, query: &str) -> Vec<Post> {
+    let key = query.trim().to_string();
+    if key.is_empty() {
+        return Vec::new();
+    }
+    let now = now_ms();
+    if let Some((at, cached)) = state(app).aniall_searches.lock().get(&key).cloned() {
+        if now - at < 10.0 * 60.0 * 1000.0 {
+            return cached;
+        }
+    }
+    let url = format!("{ANIALL_ORIGIN}/search/{}", enc(&key));
+    let Ok(html_v) = provider_fetch(app, &url, false, Some(&format!("{ANIALL_ORIGIN}/"))).await else {
+        return Vec::new();
+    };
+    let posts = aniall_parse_search_html(&js_text(&html_v), ANIALL_ORIGIN);
+    let mut cache = state(app).aniall_searches.lock();
+    cache.retain(|_, (at, _)| now - *at < 10.0 * 60.0 * 1000.0);
+    cache.insert(key, (now, posts.clone()));
+    posts
+}
+
+async fn aniall_fetch_post(app: &App, url: &str) -> Option<String> {
+    let now = now_ms();
+    if let Some((at, html)) = state(app).aniall_pages.lock().get(url).cloned() {
+        if now - at < 10.0 * 60.0 * 1000.0 {
+            return Some(html);
+        }
+    }
+    let html = js_text(&provider_fetch(app, url, false, Some(&format!("{ANIALL_ORIGIN}/"))).await.ok()?);
+    if html.is_empty() {
+        return None;
+    }
+    let mut cache = state(app).aniall_pages.lock();
+    cache.retain(|_, (at, _)| now - *at < 10.0 * 60.0 * 1000.0);
+    cache.insert(url.to_string(), (now, html.clone()));
+    Some(html)
+}
+
+async fn find_aniall_subtitle(app: &Arc<App>, title: &str, episode: f64, original_title: &str, offsets: &[f64]) -> Answer {
+    static SERIES_TAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[\s\u{feff}]*(?:\d+[\s\u{feff}]*기|season[\s\u{feff}]*\d+|시즌[\s\u{feff}]*\d+)[\s\u{feff}]*$").unwrap());
+    static MOVIE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)극장판|劇場版|(?-u:\b)(?:the[\s\u{feff}]+)?movie(?-u:\b)").unwrap());
+    static SUB_SUFFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[_\s]자막\s*$").unwrap());
+
+    let series = {
+        let mut out = title.to_string();
+        if let Some(m) = SERIES_TAIL.find(title) {
+            if !(m.as_str().ends_with('기') && title[m.end()..].chars().next().is_some_and(is_hangul)) {
+                out = js_trim(&title[..m.start()]).to_string();
+            }
+        }
+        out
+    };
+
+    let mut queries = Vec::new();
+    for q in [title.to_string(), series] {
+        let q = js_trim(&q).to_string();
+        if !q.is_empty() && !queries.contains(&q) {
+            queries.push(q);
+        }
+    }
+
+    let mut by_url: indexmap::IndexMap<String, Post> = indexmap::IndexMap::new();
+    for q in &queries {
+        for p in aniall_search_posts(app, q).await {
+            by_url.entry(p.url.clone()).or_insert(p);
+        }
+    }
+    if by_url.is_empty() {
+        return Err("Aniall 자막 게시물을 찾지 못했습니다.".into());
+    }
+
+    let file_season = search_season(title, original_title);
+    let season = file_season.unwrap_or(1);
+    let wanted = community_title(title);
+    let want_movie = MOVIE.is_match(title) || MOVIE.is_match(original_title);
+
+    let mut scored: Vec<(Post, f64, bool)> = by_url
+        .into_values()
+        .filter(|p| want_movie || !MOVIE.is_match(&p.title))
+        .filter_map(|p| {
+            let pt = community_post_title(&p.title);
+            let score = community_score(&wanted, &pt);
+            if score < 0.45 {
+                return None;
+            }
+            let explicit_sub = SUB_SUFFIX.is_match(&p.page_title);
+            let season_hit = community_seasons(&pt).contains(&season);
+            let bonus = if season_hit { 0.15 } else { 0.0 };
+            Some((p, score + bonus, explicit_sub))
+        })
+        .collect();
+    scored.sort_by(|a, b| round_score_diff(b.1, a.1).then_with(|| b.2.cmp(&a.2)));
+
+    let mut loaded: Vec<Post> = Vec::new();
+    for (mut post, _, _) in scored.into_iter().take(6) {
+        let Some(html) = aniall_fetch_post(app, &post.url).await else { continue };
+        let full_title = aniall_page_title(&html);
+        if aniall_is_excluded_title(&full_title) || !aniall_is_subtitle_page(&html) {
+            continue;
+        }
+        post.html = html;
+        loaded.push(post);
+    }
+
+    let matches = rank_community_posts(&loaded, title, episode, original_title, offsets, None);
+    let mut last_error: Option<String> = None;
+    for m in matches.into_iter().take(5) {
+        match download_community_match(app, &m, "aniall", title, episode).await {
+            Ok(mut val) => {
+                if !m.post.page_title.is_empty() {
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("postTitle".into(), json!(m.post.page_title));
+                    }
+                }
+                return Ok(val);
+            }
+            Err(err) => last_error = Some(err),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| "Aniall 자막 게시물을 찾지 못했습니다.".into()))
+}
+
 async fn find_community_subtitle_by_titles(app: &Arc<App>, source: &str, titles: &[String], episode: f64, original_title: &str, offsets: &[f64], maker: &str) -> Answer {
     if !COMMUNITY_SOURCES.contains(&source) {
         return Err("지원하지 않는 자막 소스입니다.".into());
@@ -1492,6 +1755,8 @@ async fn find_community_subtitle_by_titles(app: &Arc<App>, source: &str, titles:
     for title in uniq {
         let res = if source == "anissia" {
             find_anissia_subtitle(app, &title, episode, original_title, offsets, maker).await
+        } else if source == "aniall" {
+            find_aniall_subtitle(app, &title, episode, original_title, offsets).await
         } else {
             find_community_subtitle(app, source, &title, episode, original_title, offsets).await
         };
@@ -1545,11 +1810,14 @@ pub async fn find_online_subtitle(app: &Arc<App>, source: &str, title: &str, epi
 // --- Download Korean subtitle lookup (findDownloadSubtitle) --------------------------------------------------------
 
 fn community_subtitle_label(source: &str, result: &Value) -> String {
-    if source == "anissia" {
-        let maker = s(result.get("maker"));
-        format!("Anissia{} 자막", if maker.is_empty() { String::new() } else { format!(" · {maker}") })
-    } else {
-        format!("{} 자막", if source == "kairan" { "Kairan" } else { "Csora" })
+    match source {
+        "anissia" => {
+            let maker = s(result.get("maker"));
+            format!("Anissia{} 자막", if maker.is_empty() { String::new() } else { format!(" · {maker}") })
+        }
+        "kairan" => "Kairan 자막".into(),
+        "aniall" => "Aniall 자막".into(),
+        _ => "Csora 자막".into(),
     }
 }
 
@@ -1650,4 +1918,80 @@ pub async fn find_download_subtitle(app: &Arc<App>, job: &Value, stream: Option<
         }
     }
     saved_preferred.or_else(|| saved.first()).map(from_saved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aniall_clean_title_strips_release_tags() {
+        let t1 = aniall_clean_title("[Moozzi2] 카구야 님은 고백받고 싶어 -천재들의 연애 두뇌전-의 TV 애니메이션 제3기 부제 [ x265-10Bit Ver. ] - TV + SP_자막");
+        assert!(t1.contains("카구야 님은 고백받고 싶어"), "t1={t1}");
+        assert!(community_seasons(&t1).contains(&3), "t1={t1}");
+
+        let t2 = aniall_clean_title("4월은 너의 거짓말 S01 1080p BluRay Remux MULTi FLAC 2.0 AVC-Fuchs_자막");
+        assert_eq!(t2, "4월은 너의 거짓말 1기");
+        assert!(community_score(&community_title("4월은 너의 거짓말"), &community_post_title(&t2)) >= 0.6);
+
+        let t3 = aniall_clean_title("[LP-Raws] 원룸 S01 S02 S03[Ma10p_1080p]_자막");
+        let seasons = community_seasons(&t3);
+        assert!(seasons.contains(&1) && seasons.contains(&2) && seasons.contains(&3), "t3={t3} seasons={seasons:?}");
+
+        let t4 = aniall_clean_title("[ReinForce] 츠구모모 (BDRip 1920x1080 x264 FLAC)_자막");
+        assert_eq!(t4, "츠구모모");
+
+        let t5 = aniall_clean_title("공각기동대 SAC 2045 S02 1080p NF WEB-DL DDP5.1 Atmos x264-tG1R0_자막");
+        assert_eq!(t5, "공각기동대 SAC 2045 2기");
+        assert!(community_seasons(&t5).contains(&2));
+    }
+
+    #[test]
+    fn aniall_search_html_filters_torrents_and_mt() {
+        let html = r#"
+            <div id="content_part_wrap_list" class="searchlist">
+              <ol>
+                <li><a href="/5655">[Moozzi2] 카구야 님은 고백받고 싶어 제3기_Torrent</a></li>
+                <li><a href="/5641">투 비 히어로 X S01 1080p BluRay Remux-Sylvar_구글번역기자막</a></li>
+                <li><a href="/5642">투 비 히어로 X S01 기계번역 자막</a></li>
+                <li><a href="/5589">[Moozzi2] 카구야 님은 고백받고 싶어 - TV + SP_자막</a></li>
+                <li><a href="/4709">[ReinForce] 카구야 님은 고백받고 싶어 (BDRip 1920x1080 x264 FLAC)_자막</a></li>
+              </ol>
+            </div>
+            <div class="sidebar">
+              <a href="/9999">사이드바 최근글_자막</a>
+            </div>
+        "#;
+        let posts = aniall_parse_search_html(html, ANIALL_ORIGIN);
+        assert_eq!(posts.len(), 2);
+        assert_eq!(posts[0].url, "https://aniall.tistory.com/5589");
+        assert_eq!(posts[0].title, "카구야 님은 고백받고 싶어");
+        assert_eq!(posts[1].url, "https://aniall.tistory.com/4709");
+        assert_eq!(posts[1].title, "카구야 님은 고백받고 싶어");
+    }
+
+    #[test]
+    fn kakaocdn_cache_key_ignores_signature() {
+        let a = "https://blog.kakaocdn.net/dna/cwZcBT/dJMcacMuVFs/AAA/test.zip?credential=abc&expires=100&signature=SIG1&attach=1";
+        let b = "https://blog.kakaocdn.net/dna/cwZcBT/dJMcacMuVFs/AAA/test.zip?credential=xyz&expires=200&signature=SIG2&attach=1";
+        assert_eq!(cache_key_url(a), cache_key_url(b));
+        assert_eq!(url_hash(&cache_key_url(a)), url_hash(&cache_key_url(b)));
+        let other = "https://example.com/sub.zip?id=1";
+        assert_eq!(cache_key_url(other), other);
+    }
+
+    #[test]
+    fn community_archive_handles_7z_magic() {
+        let dir = std::env::temp_dir().join(format!("lilac-7z-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let bad_7z = b"7z\xBC\xAF\x27\x1Cnot-a-valid-archive";
+        assert!(is_archive_bytes(bad_7z));
+        // 7z magic enters sevenz extractor rather than returning Ok(None) like non-archives
+        assert!(super::super::extract_community_archive(bad_7z, &dir).is_err());
+        let bad_rar = b"Rar!\x1A\x07\x01\x00not-a-valid-rar";
+        assert!(is_archive_bytes(bad_rar));
+        assert!(super::super::extract_community_archive(bad_rar, &dir).is_err());
+        assert!(super::super::extract_community_archive(b"plain text", &dir).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

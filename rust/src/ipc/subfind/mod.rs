@@ -369,7 +369,74 @@ fn is_community_file(name: &str) -> bool {
 
 /// Pure-Rust ZIP extraction matching main.cjs' extractCommunityArchive (UTF-8 flag 0x800 vs CP949/EUC-KR filenames,
 /// stored & deflate entries, 100 MB per-entry / 300 MB total safety limits). Returns None when buffer is not a ZIP.
+pub(crate) const RAR4_MAGIC: &[u8] = b"Rar!\x1A\x07\x00";
+pub(crate) const RAR5_MAGIC: &[u8] = b"Rar!\x1A\x07\x01\x00";
+
+pub(crate) fn is_rar_magic(data: &[u8]) -> bool {
+    data.starts_with(RAR4_MAGIC) || data.starts_with(RAR5_MAGIC)
+}
+
+/// Pure-Rust RAR4/RAR5 extraction of subtitle and font files into `dir`, with extract_community_archive's size limits.
+pub(crate) fn extract_rar(buffer: &[u8], dir: &Path) -> Result<Vec<PathBuf>, String> {
+    static WANTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.(ass|ssa|srt|vtt|smi|sami|ttf|otf|ttc)$").unwrap());
+    const ENTRY_LIMIT: u64 = 100 * 1024 * 1024;
+    const TOTAL_LIMIT: u64 = 300 * 1024 * 1024;
+
+    std::fs::create_dir_all(dir).map_err(|e| format!("RAR 임시 폴더 생성 실패: {e}"))?;
+    let tmp_path = dir.join(format!(".extract_{}.rar", now_ms() as u64));
+    std::fs::write(&tmp_path, buffer).map_err(|e| format!("RAR 임시 파일 쓰기 실패: {e}"))?;
+
+    let result = (|| -> Result<Vec<PathBuf>, String> {
+        let mut reader = rar_rs::ArchiveReader::open(&tmp_path).map_err(|e| format!("RAR 구조를 읽지 못했습니다: {e}"))?;
+        let mut targets = Vec::new();
+        let mut planned_total: u64 = 0;
+        for entry in reader.entries() {
+            let name = entry.name();
+            let norm = name.replace('\\', "/");
+            let is_mac = norm.starts_with("__MACOSX/") || norm.contains("/__MACOSX/") || norm.rsplit('/').next().is_some_and(|b| b.starts_with("._"));
+            if entry.is_dir() || entry.is_encrypted() || is_mac || !WANTED.is_match(name) {
+                continue;
+            }
+            let size = entry.size();
+            planned_total = planned_total.saturating_add(size);
+            if size > ENTRY_LIMIT || planned_total > TOTAL_LIMIT {
+                return Err("RAR 자막 크기 제한을 초과했습니다.".into());
+            }
+            targets.push((entry.id(), name.to_string()));
+        }
+
+        let mut files = Vec::new();
+        let mut actual_total: u64 = 0;
+        for (id, name) in targets {
+            let bytes = reader.read_entry(id).map_err(|e| format!("RAR 압축 해제 실패: {e}"))?;
+            actual_total = actual_total.saturating_add(bytes.len() as u64);
+            if bytes.len() as u64 > ENTRY_LIMIT || actual_total > TOTAL_LIMIT {
+                return Err("RAR 자막 크기 제한을 초과했습니다.".into());
+            }
+            let clean = community_file_name(&name);
+            let mut out = dir.join(&clean);
+            let mut n = 1usize;
+            while out.exists() {
+                out = dir.join(format!("{n}_{clean}"));
+                n += 1;
+            }
+            std::fs::write(&out, &bytes).map_err(|e| format!("RAR 자막 저장 실패: {e}"))?;
+            files.push(out);
+        }
+        Ok(files)
+    })();
+
+    let _ = std::fs::remove_file(&tmp_path);
+    result
+}
+
 pub fn extract_community_archive(buffer: &[u8], dir: &Path) -> Result<Option<Vec<PathBuf>>, String> {
+    if buffer.starts_with(jimaku::SEVEN_Z_MAGIC) {
+        return jimaku::extract_7z(buffer, dir).map(Some);
+    }
+    if is_rar_magic(buffer) {
+        return extract_rar(buffer, dir).map(Some);
+    }
     if buffer.len() < 22 || buffer[0] != 0x50 || buffer[1] != 0x4b {
         return Ok(None);
     }

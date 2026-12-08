@@ -151,7 +151,7 @@ fn parse_jimaku_files(html: &str, page_url: &str, entry: &str) -> Vec<Value> {
         let name = js_trim(&s(extra.get("name")).if_empty_else(|| link.map(|a| a.text().collect::<String>()).unwrap_or_default())).to_string();
         let href = js_trim(&s(extra.get("url")).if_empty_else(|| link.and_then(|a| a.value().attr("href")).unwrap_or("").to_string())).to_string();
         let ext = file_ext(&name);
-        let archive = ext == "zip" || ext == "7z";
+        let archive = ext == "zip" || ext == "7z" || ext == "rar";
         if !name.is_empty() && !href.is_empty() && (format_score(&ext).is_some() || archive) && !files.iter().any(|f| f["name"].as_str() == Some(name.as_str())) {
             let size = js_number(extra.get("size"));
             let size = if size.is_finite() { size } else { 0.0 };
@@ -577,14 +577,14 @@ fn is_mac_metadata(path: &str) -> bool {
     path.split('/').any(|p| p == "__MACOSX") || path.rsplit('/').next().is_some_and(|base| base.starts_with("._"))
 }
 
-const SEVEN_Z_MAGIC: &[u8] = b"7z\xBC\xAF\x27\x1C";
+pub(super) const SEVEN_Z_MAGIC: &[u8] = b"7z\xBC\xAF\x27\x1C";
 
 fn is_archive_data(data: &[u8]) -> bool {
-    data.starts_with(b"PK") || data.starts_with(SEVEN_Z_MAGIC)
+    data.starts_with(b"PK") || data.starts_with(SEVEN_Z_MAGIC) || super::is_rar_magic(data)
 }
 
 /// 7z extraction of subtitle and font files into `dir`, with extract_community_archive's size limits.
-fn extract_7z(data: &[u8], dir: &Path) -> Result<Vec<PathBuf>, String> {
+pub(super) fn extract_7z(data: &[u8], dir: &Path) -> Result<Vec<PathBuf>, String> {
     static WANTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.(ass|ssa|srt|vtt|smi|sami|ttf|otf|ttc)$").unwrap());
     const ENTRY_LIMIT: u64 = 100 * 1024 * 1024;
     const TOTAL_LIMIT: u64 = 300 * 1024 * 1024;
@@ -629,6 +629,8 @@ fn archive_subtitle(app: &App, data: &[u8], episode: f64, title: &str, out_dir: 
     let result = (|| -> Result<(Vec<u8>, String), String> {
         let files = if data.starts_with(SEVEN_Z_MAGIC) {
             extract_7z(data, &tmp)?
+        } else if super::is_rar_magic(data) {
+            super::extract_rar(data, &tmp)?
         } else {
             super::extract_community_archive(data, &tmp)?.ok_or("Jimaku 압축 파일을 읽지 못했습니다.")?
         };

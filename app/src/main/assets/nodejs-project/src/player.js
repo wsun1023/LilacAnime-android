@@ -288,7 +288,7 @@ async function switchSubtitleSource(source) {
   }
   const entry = saved.find(item => item.source === source);
   if (entry) { applySavedSubtitle(entry); return; }
-  if (source === 'kairan' || source === 'csora' || source === 'anissia') {
+  if (source === 'kairan' || source === 'csora' || source === 'anissia' || source === 'aniall') {
     const title = $('#skipTitle').value.trim(), episode = Number($('#skipEpisode').value) || 1, requestId = playbackRequestId, searchId = subtitleSearchId;
     const current = () => requestId === playbackRequestId && searchId === subtitleSearchId;
     $('#subtitleState').textContent = `${SUBTITLE_SOURCE_LABELS[source]} 자막을 찾는 중...`;
