@@ -92,6 +92,11 @@ body.glass .player-settings .episode-pick.current{
 body.glass .library-tabs{border-bottom:0}
 
 /* ---- Android ---- */
+/* 태블릿(861px+)은 상단 메뉴 바 레이아웃: 상단 메뉴에는 글래스를 적용하지 않는다. */
+@media (min-width:861px){
+  :root.android body.glass .topbar{background-color:transparent;background-image:none;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none}
+}
+@media (max-width:860px){
 :root.android body.glass .sidebar,
 :root.android body.glass.ott-scrolled .sidebar,
 :root.android body.glass:not(.ott-home) .sidebar{
@@ -119,6 +124,7 @@ body.glass .library-tabs{border-bottom:0}
 
 :root.android body.glass .toast{bottom:calc(var(--nav-height) + 24px + env(safe-area-inset-bottom,0px)) !important}
 :root.android body.glass .update-banner{bottom:calc(var(--nav-height) + 22px + env(safe-area-inset-bottom,0px)) !important}
+}
 :root.android body.glass dialog#detailDialog{border-radius:24px !important}
 :root.android body.glass #searchView .big-search{border-radius:999px !important;padding-left:16px !important}
 :root.android body.glass #searchView .big-search button{border-radius:999px !important}
