@@ -12,6 +12,8 @@ import android.graphics.Outline
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Environment
+import android.provider.DocumentsContract
 import android.os.Build
 import android.os.SystemClock
 import android.os.Bundle
@@ -79,6 +81,18 @@ class MainActivity : AppCompatActivity() {
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {}
+
+    private val openFolderLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        val future = pendingPickerFuture
+        pendingPickerFuture = null
+        val path = uri?.let { treePath(it) }
+        if (uri != null && path == null) {
+            Toast.makeText(this, "이 폴더는 쓸 수 없습니다. 휴대폰 저장공간이나 SD카드의 폴더를 골라 주세요.", Toast.LENGTH_LONG).show()
+        }
+        future?.complete(path?.let { listOf(it) })
+    }
 
     private val openDocumentLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -502,10 +516,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun launchFilePicker(opts: JSONObject): List<String>? {
-        if (opts.optBoolean("directory", false)) {
-            runOnUiThread {
-                Toast.makeText(this, "안드로이드에서는 앱 전용 다운로드 폴더를 사용합니다.", Toast.LENGTH_SHORT).show()
-            }
+        val directory = opts.optBoolean("directory", false)
+        if (directory && !canWriteAnyFolder()) {
+            runOnUiThread { askAllFilesAccess() }
             return null
         }
         val future = CompletableFuture<List<String>?>()
@@ -513,7 +526,7 @@ class MainActivity : AppCompatActivity() {
         runOnUiThread {
             try {
                 DebugLog.d(TAG) { "file picker open ($opts)" }
-                openDocumentLauncher.launch(arrayOf("*/*"))
+                if (directory) openFolderLauncher.launch(null) else openDocumentLauncher.launch(arrayOf("*/*"))
             } catch (e: Exception) {
                 Log.w(TAG, "file picker failed to open", e)
                 pendingPickerFuture = null
@@ -527,6 +540,32 @@ class MainActivity : AppCompatActivity() {
             pendingPickerFuture = null
             null
         }
+    }
+
+    /** Downloads are written by path, so a folder outside the app's own needs "all files" access. */
+    private fun canWriteAnyFolder(): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager()
+        else ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+
+    private fun askAllFilesAccess() {
+        Toast.makeText(this, "다른 폴더에 저장하려면 '모든 파일 접근'을 허용한 뒤 다시 눌러 주세요.", Toast.LENGTH_LONG).show()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName"))
+            try { startActivity(intent) } catch (_: Exception) { startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+        } else {
+            requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 0)
+        }
+    }
+
+    /** content://…/tree/primary:Movies/Anime → /storage/emulated/0/Movies/Anime (an SD card: /storage/XXXX-XXXX/…). */
+    private fun treePath(uri: Uri): String? {
+        if (uri.authority != "com.android.externalstorage.documents") return null
+        val id = try { DocumentsContract.getTreeDocumentId(uri) } catch (_: Exception) { return null }
+        val volume = id.substringBefore(':')
+        val rest = id.substringAfter(':', "")
+        val base = if (volume.equals("primary", true)) Environment.getExternalStorageDirectory().absolutePath else "/storage/$volume"
+        val dir = if (rest.isEmpty()) File(base) else File(base, rest)
+        return dir.takeIf { it.isDirectory }?.absolutePath
     }
 
     private fun copyPickedUriToCache(uri: Uri): File? {
