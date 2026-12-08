@@ -17,7 +17,8 @@ use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use parking_lot::Mutex;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 #[derive(Default)]
@@ -394,7 +395,7 @@ pub(crate) fn store_tracks(app: &App, tracks: &[Value], headers: &Map<String, Va
     if tracks.is_empty() {
         return;
     }
-    let mut kept = play(app).track_headers.lock().unwrap();
+    let mut kept = play(app).track_headers.lock();
     for track in tracks {
         let url = js_text(&track["url"]);
         kept.insert(url, headers.clone());
@@ -404,7 +405,7 @@ pub(crate) fn store_tracks(app: &App, tracks: &[Value], headers: &Map<String, Va
 
 /// remoteTrackOptions: Miruro's headers for its files; FlixCloud's otherwise.
 pub fn track_options(app: &App, url: &str, referer: &str) -> TrackOptions {
-    match play(app).track_headers.lock().unwrap().get(url) {
+    match play(app).track_headers.lock().get(url) {
         Some(headers) => TrackOptions { referer: s(headers.get("Referer")), user_agent: LINKKF_UA.into(), headers: headers.clone() },
         None => TrackOptions {
             referer: if referer.to_ascii_lowercase().starts_with("https://") { referer.to_string() } else { "https://flixcloud.cc/".into() },
@@ -588,7 +589,7 @@ async fn resolve_miruro(app: &Arc<App>, episode: &Value) -> Answer {
     }
     let prefer = episode.get("prefer").map(js_text).unwrap_or_default();
     let picked = s(episode.get("server"));
-    let working = play(app).miruro_working.lock().unwrap().clone();
+    let working = play(app).miruro_working.lock().clone();
     let english = |server: &MiruroServer| server.kind == "soft" && server.tracks.iter().any(subfile::is_english);
     let korean = |server: &MiruroServer| server.kind == "soft" && server.tracks.iter().any(subfile::is_korean);
     let clean = |server: &MiruroServer| server.kind == "raw" || server.kind == "soft";
@@ -617,7 +618,7 @@ async fn resolve_miruro(app: &Arc<App>, episode: &Value) -> Answer {
             return Err(error);
         }
     };
-    *play(app).miruro_working.lock().unwrap() = server.provider.clone();
+    *play(app).miruro_working.lock() = server.provider.clone();
     store_tracks(app, &server.tracks, &server.headers);
     let mut stream = Map::new();
     stream.insert("url".into(), json!(server.url));
@@ -1015,7 +1016,7 @@ async fn mal_from_anilist(app: &App, anilist: &Value) -> Option<i64> {
         return None;
     }
     let id = id as i64;
-    if let Some(mal) = play(app).mal_ids.lock().unwrap().get(&id) {
+    if let Some(mal) = play(app).mal_ids.lock().get(&id) {
         return Some(*mal);
     }
     let root = crate::ipc::meta::anilist(app, "query ($id: Int) { Media(id: $id, type: ANIME) { idMal } }", json!({ "id": id })).await.ok()?;
@@ -1023,7 +1024,7 @@ async fn mal_from_anilist(app: &App, anilist: &Value) -> Option<i64> {
     if mal == 0.0 || mal.is_nan() {
         return None;
     }
-    play(app).mal_ids.lock().unwrap().insert(id, mal as i64);
+    play(app).mal_ids.lock().insert(id, mal as i64);
     Some(mal as i64)
 }
 

@@ -16,7 +16,8 @@ use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use parking_lot::Mutex;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio::task::JoinHandle;
 
@@ -58,12 +59,12 @@ fn state(app: &App) -> &State {
 }
 
 fn active(app: &App) -> String {
-    state(app).active.lock().unwrap().clone()
+    state(app).active.lock().clone()
 }
 
 /// catalogIndex: a provider's index, read from disk on first use.
 fn with_index<T>(app: &App, provider: &str, f: impl FnOnce(&mut Index) -> T) -> T {
-    let mut indexes = state(app).indexes.lock().unwrap();
+    let mut indexes = state(app).indexes.lock();
     let index = indexes.entry(provider.to_string()).or_insert_with(|| {
         let file = read_cache(app, &format!("{provider}-index.json"));
         let mut index = Index {
@@ -115,11 +116,11 @@ pub fn refs(app: &App, provider: &str) -> Value {
 /// saveCatalogFile: written two seconds after the last change.
 fn save_file(app: &Arc<App>, name: String, value: fn(&App, &str) -> Map<String, Value>, provider: String) {
     let number = state(app).save_number.fetch_add(1, Ordering::SeqCst) + 1;
-    state(app).saves.lock().unwrap().insert(name.clone(), number);
+    state(app).saves.lock().insert(name.clone(), number);
     let app = app.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(2)).await;
-        if state(&app).saves.lock().unwrap().get(&name) == Some(&number) {
+        if state(&app).saves.lock().get(&name) == Some(&number) {
             let data = value(&app, &provider);
             write_cache(&app, &format!("{name}.json"), &data);
         }
@@ -384,10 +385,10 @@ fn later(which: Slot, app: &Arc<App>, wait: f64) {
     let owner = app.clone();
     let task = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(wait.max(0.0) as u64)).await;
-        which(state(&owner)).lock().unwrap().take();
+        which(state(&owner)).lock().take();
         build(owner).await;
     });
-    if let Some(old) = which(state(app)).lock().unwrap().replace(task) {
+    if let Some(old) = which(state(app)).lock().replace(task) {
         old.abort();
     }
 }
@@ -439,7 +440,7 @@ async fn lookup_korean(app: &Arc<App>, provider: &str) -> bool {
     if provider == "linkkf" {
         return true;
     }
-    if let Some(old) = state(app).title_retry.lock().unwrap().take() {
+    if let Some(old) = state(app).title_retry.lock().take() {
         old.abort();
     }
     let store = display::store(app);
@@ -580,7 +581,7 @@ pub fn build_soon(app: &Arc<App>) {
 /// catalog:activate: the source in use; its index loads in the background (and every six hours).
 pub fn activate(app: &Arc<App>, provider: Option<&Value>) -> Value {
     let provider = provider.filter(|v| truthy(v)).map(|v| js_string(Some(v))).unwrap_or_default();
-    *state(app).active.lock().unwrap() = provider.clone();
+    *state(app).active.lock() = provider.clone();
     if label(&provider).is_some() {
         with_index(app, &provider, |i| {
             if i.items.is_empty() || i.status == "idle" {
@@ -638,7 +639,7 @@ pub fn sorted_from_index(app: &App, provider: &str, sort: &str) -> Option<Arc<Ve
         return None;
     }
     let key = format!("{provider}:{sort}");
-    if let Some((from, sorted)) = state(app).sorted.lock().unwrap().get(&key) {
+    if let Some((from, sorted)) = state(app).sorted.lock().get(&key) {
         if Arc::ptr_eq(from, &list) {
             return Some(sorted.clone());
         }
@@ -670,7 +671,7 @@ pub fn sorted_from_index(app: &App, provider: &str, sort: &str) -> Option<Arc<Ve
         if first != 0.0 && !first.is_nan() { super::by(first) } else { at_a.cmp(at_b) }
     });
     let sorted = Arc::new(order.into_iter().map(|(_, item)| item.clone()).collect::<Vec<Value>>());
-    state(app).sorted.lock().unwrap().insert(key, (list, sorted.clone()));
+    state(app).sorted.lock().insert(key, (list, sorted.clone()));
     Some(sorted)
 }
 

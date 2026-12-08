@@ -20,7 +20,8 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, watch, Notify};
 
@@ -258,7 +259,7 @@ fn resolve(path: &str) -> PathBuf {
 
 /// The folder downloads go to (subtitle:translate takes their tracks), when it is set.
 pub fn current_root(app: &App) -> Option<String> {
-    app.ipc.downloads.get().and_then(|m| m.inner.lock().unwrap().root.clone())
+    app.ipc.downloads.get().and_then(|m| m.inner.lock().root.clone())
 }
 
 pub fn manager(app: &App) -> &Manager {
@@ -335,7 +336,7 @@ pub fn start(app: &Arc<App>) {
         return;
     }
     {
-        let mut inner = manager(app).inner.lock().unwrap();
+        let mut inner = manager(app).inner.lock();
         relink(&mut inner);
         save(app, &inner);
     }
@@ -364,21 +365,21 @@ impl Manager {
 
     /// A copy of the job (None once it left the list).
     pub fn job(&self, id: &str) -> Option<Value> {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock();
         inner.jobs.iter().find(|job| job_id(job) == id).map(|job| Value::Object(job.clone()))
     }
 
     pub fn has(&self, id: &str) -> bool {
-        self.inner.lock().unwrap().jobs.iter().any(|job| job_id(job) == id)
+        self.inner.lock().jobs.iter().any(|job| job_id(job) == id)
     }
 
     pub fn all(&self) -> Vec<Value> {
-        self.inner.lock().unwrap().jobs.iter().map(|job| Value::Object(job.clone())).collect()
+        self.inner.lock().jobs.iter().map(|job| Value::Object(job.clone())).collect()
     }
 
     /// Changes the job, if it is still in the list; `save`: written and sent to the page.
     pub fn update(&self, app: &App, id: &str, save_after: bool, change: impl FnOnce(&mut Job)) -> bool {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock();
         let Some(job) = inner.jobs.iter_mut().find(|job| job_id(job) == id) else {
             if save_after {
                 save(app, &inner);
@@ -393,7 +394,7 @@ impl Manager {
     }
 
     pub fn save(&self, app: &App) {
-        save(app, &self.inner.lock().unwrap());
+        save(app, &self.inner.lock());
     }
 
     pub fn queue_track_work(&self, work: Queued) {
@@ -498,7 +499,7 @@ fn relink(inner: &mut Inner) -> usize {
 fn pump(app: &Arc<App>) {
     loop {
         let manager = manager(app);
-        let mut inner = manager.inner.lock().unwrap();
+        let mut inner = manager.inner.lock();
         if inner.root.is_none() || inner.active.len() >= MAX_CONCURRENT_DOWNLOADS {
             return;
         }
@@ -528,7 +529,7 @@ async fn run(app: Arc<App>, id: String, cancel: Cancel, done: watch::Sender<bool
     let result = transfer_episode(&app, &id, &cancel).await;
     if let Err(error) = result {
         if !stopped() {
-            let mut inner = manager.inner.lock().unwrap();
+            let mut inner = manager.inner.lock();
             let mut retry_in = None;
             if let Some(job) = inner.jobs.iter_mut().find(|job| job_id(job) == id) {
                 let status = job.get("status").and_then(Value::as_str).unwrap_or("");
@@ -553,7 +554,7 @@ async fn run(app: Arc<App>, id: String, cancel: Cancel, done: watch::Sender<bool
                     tokio::time::sleep(Duration::from_secs(seconds)).await;
                     let manager = self::manager(&retry_app);
                     let requeued = {
-                        let mut inner = manager.inner.lock().unwrap();
+                        let mut inner = manager.inner.lock();
                         let job = inner.jobs.iter_mut().find(|job| job_id(job) == retry_id && job.get("status").and_then(Value::as_str) == Some("failed"));
                         let requeued = job.map(|job| {
                             job.insert("status".into(), json!("queued"));
@@ -575,7 +576,7 @@ async fn run(app: Arc<App>, id: String, cancel: Cancel, done: watch::Sender<bool
             save(&app, &inner);
         }
     }
-    manager.inner.lock().unwrap().active.remove(&id);
+    manager.inner.lock().active.remove(&id);
     let _ = done.send(true);
     let app = app.clone();
     tokio::spawn(async move { pump(&app) });
@@ -599,7 +600,7 @@ async fn transfer_episode(app: &Arc<App>, id: &str, cancel: &Cancel) -> Result<(
     if stopped() {
         return Ok(());
     }
-    let Some(root) = manager.inner.lock().unwrap().root.clone() else { return Ok(()) };
+    let Some(root) = manager.inner.lock().root.clone() else { return Ok(()) };
     let server = field(&stream, "server").filter(|v| truthy(v)).cloned();
     let mut file_path = String::new();
     let mut partial_path = String::new();
@@ -772,7 +773,7 @@ async fn resolve_episode(app: &Arc<App>, episode: &Value, job: &Value) -> Result
 pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answer> {
     let arg = |i: usize| args.get(i).unwrap_or(&Value::Null);
     Some(match channel {
-        "downloads:list" => Ok(list_of(&manager(app).inner.lock().unwrap())),
+        "downloads:list" => Ok(list_of(&manager(app).inner.lock())),
         "downloads:add" => enqueue(app, arg(0)),
         "downloads:cancel" => Ok(json!(cancel(app, arg(0)))),
         "downloads:group" => group(app, arg(0), args.get(1)),
@@ -780,11 +781,11 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
         "downloads:remove" => remove(app, arg(0)).await,
         "downloads:play" => local_playback(app, arg(0)),
         "downloads:open-folder" => open_folder(app).await,
-        "downloads:root" => Ok(manager(app).inner.lock().unwrap().root.clone().map(Value::String).unwrap_or(Value::Null)),
+        "downloads:root" => Ok(manager(app).inner.lock().root.clone().map(Value::String).unwrap_or(Value::Null)),
         "downloads:choose-root" => choose_root(app).await,
         "downloads:clear" => Ok(json!(clear(app))),
         // For Node's oped:get (the OP/ED times saved with a download).
-        "downloads:job" => Ok(manager(app).inner.lock().unwrap().jobs.iter().find(|job| job.get("id") == Some(arg(0))).cloned().map(Value::Object).unwrap_or(Value::Null)),
+        "downloads:job" => Ok(manager(app).inner.lock().jobs.iter().find(|job| job.get("id") == Some(arg(0))).cloned().map(Value::Object).unwrap_or(Value::Null)),
         _ => return None,
     })
 }
@@ -802,7 +803,7 @@ fn key_of(request: &Value) -> String {
 
 fn enqueue(app: &Arc<App>, request: &Value) -> Answer {
     let manager = manager(app);
-    let mut inner = manager.inner.lock().unwrap();
+    let mut inner = manager.inner.lock();
     if inner.root.is_none() {
         return Err("사용 가능한 다운로드 폴더가 없습니다. 다운로드 목록에서 저장 폴더를 선택해 주세요.".into());
     }
@@ -874,7 +875,7 @@ fn enqueue(app: &Arc<App>, request: &Value) -> Answer {
 
 fn cancel(app: &Arc<App>, id: &Value) -> bool {
     let manager = manager(app);
-    let mut inner = manager.inner.lock().unwrap();
+    let mut inner = manager.inner.lock();
     let Some(index) = inner.jobs.iter().position(|job| job.get("id") == Some(id)) else { return false };
     if inner.jobs[index].get("status").and_then(Value::as_str) == Some("completed") {
         return false;
@@ -896,7 +897,7 @@ fn cancel(app: &Arc<App>, id: &Value) -> bool {
 fn resume(app: &Arc<App>, id: &Value) -> bool {
     let manager = manager(app);
     {
-        let mut inner = manager.inner.lock().unwrap();
+        let mut inner = manager.inner.lock();
         let Some(index) = inner.jobs.iter().position(|job| job.get("id") == Some(id)) else { return false };
         let status = inner.jobs[index].get("status").and_then(Value::as_str).unwrap_or("");
         if status != "paused" && status != "failed" {
@@ -937,7 +938,7 @@ fn group(app: &Arc<App>, action: &Value, ids: Option<&Value>) -> Answer {
 async fn remove(app: &Arc<App>, id: &Value) -> Answer {
     let manager = manager(app);
     let (job, done) = {
-        let mut inner = manager.inner.lock().unwrap();
+        let mut inner = manager.inner.lock();
         let Some(index) = inner.jobs.iter().position(|job| job.get("id") == Some(id)) else { return Ok(json!(false)) };
         let key = job_id(&inner.jobs[index]).to_string();
         if let Some(timer) = inner.retry.remove(&key) {
@@ -974,7 +975,7 @@ async fn remove(app: &Arc<App>, id: &Value) -> Answer {
     }
     // The series poster goes with its last episode.
     if let Some(poster) = field(&job, "posterPath").filter(|v| truthy(v)) {
-        let shared = manager.inner.lock().unwrap().jobs.iter().any(|item| item.get("posterPath") == Some(poster));
+        let shared = manager.inner.lock().jobs.iter().any(|item| item.get("posterPath") == Some(poster));
         if !shared {
             let _ = std::fs::remove_file(js_string(Some(poster)));
         }
@@ -985,7 +986,7 @@ async fn remove(app: &Arc<App>, id: &Value) -> Answer {
 
 /// 목록 비우기: every entry not downloading now leaves the list; its files stay on disk.
 fn clear(app: &Arc<App>) -> usize {
-    let mut inner = manager(app).inner.lock().unwrap();
+    let mut inner = manager(app).inner.lock();
     let before = inner.jobs.len();
     inner.jobs.retain(|job| ACTIVE.contains(&job.get("status").and_then(Value::as_str).unwrap_or("")));
     let removed = before - inner.jobs.len();
@@ -994,7 +995,7 @@ fn clear(app: &Arc<App>) -> usize {
 }
 
 async fn open_folder(app: &Arc<App>) -> Answer {
-    let root = manager(app).inner.lock().unwrap().root.clone().ok_or("먼저 다운로드 저장 폴더를 선택해 주세요.")?;
+    let root = manager(app).inner.lock().root.clone().ok_or("먼저 다운로드 저장 폴더를 선택해 주세요.")?;
     app.bridge.call("/shell/open-path", json!({ "path": root })).await;
     Ok(json!(""))
 }
@@ -1020,7 +1021,7 @@ pub fn set_root(app: &Arc<App>, dir: &str) -> Answer {
     writable_dir(dir)?;
     let manager = manager(app);
     let answer = {
-        let mut inner = manager.inner.lock().unwrap();
+        let mut inner = manager.inner.lock();
         inner.root = Some(dir.to_string());
         let saved = if dir == manager.default_root { "" } else { dir };
         let _ = std::fs::write(&manager.settings_file, json!({ "root": saved }).to_string());
@@ -1035,7 +1036,7 @@ pub fn set_root(app: &Arc<App>, dir: &str) -> Answer {
 
 /// A finished episode for the player: its video, subtitle and saved tracks.
 fn local_playback(app: &Arc<App>, id: &Value) -> Answer {
-    let job = manager(app).inner.lock().unwrap().jobs.iter().find(|job| job.get("id") == Some(id)).cloned().map(Value::Object);
+    let job = manager(app).inner.lock().jobs.iter().find(|job| job.get("id") == Some(id)).cloned().map(Value::Object);
     let Some(job) = job.filter(|job| ftext(job, "status") == "completed" && exists(field(job, "filePath"))) else {
         return Err("다운로드 파일을 찾지 못했습니다.".into());
     };

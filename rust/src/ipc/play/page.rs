@@ -13,7 +13,8 @@ use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use parking_lot::Mutex;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 const FIRST_WINDOW: i64 = 2_000_000;
@@ -49,7 +50,7 @@ pub fn webview_event(app: &App, raw: &[u8]) -> bool {
     if !(id >= FIRST_WINDOW as f64) {
         return false;
     }
-    let Some(page) = app.ipc.play.pages.pages.lock().unwrap().get(&(id as i64)).cloned() else { return true };
+    let Some(page) = app.ipc.play.pages.pages.lock().get(&(id as i64)).cloned() else { return true };
     let text = |key: &str| event.get(key).map(js_text).unwrap_or_default();
     match event.get("type").and_then(Value::as_str) {
         Some("request") => {
@@ -58,17 +59,17 @@ pub fn webview_event(app: &App, raw: &[u8]) -> bool {
                 resource_type: event.get("resourceType").map(js_text).unwrap_or_else(|| "other".into()),
                 headers: event.get("headers").and_then(Value::as_object).cloned().unwrap_or_default(),
             };
-            page.requests.lock().unwrap().push(request);
+            page.requests.lock().push(request);
             page.notify.notify_waiters();
         }
         Some("frame-update") => {
             let (frame, url) = (text("frameId"), text("url"));
             if truthy(event.get("isMain").unwrap_or(&Value::Null)) {
                 if !url.is_empty() {
-                    *page.main_url.lock().unwrap() = url;
+                    *page.main_url.lock() = url;
                 }
             } else if !frame.is_empty() {
-                let mut frames = page.frames.lock().unwrap();
+                let mut frames = page.frames.lock();
                 if !url.is_empty() || !frames.contains_key(&frame) {
                     frames.insert(frame, url);
                 }
@@ -77,7 +78,7 @@ pub fn webview_event(app: &App, raw: &[u8]) -> bool {
         Some("dom-ready" | "page-finished") => {
             let url = text("url");
             if !url.is_empty() {
-                *page.main_url.lock().unwrap() = url;
+                *page.main_url.lock() = url;
             }
             if event.get("type").and_then(Value::as_str) == Some("page-finished") {
                 page.finished.store(true, Ordering::Relaxed);
@@ -101,7 +102,7 @@ impl Page {
         let state = &app.ipc.play.pages;
         let id = FIRST_WINDOW + state.next.fetch_add(1, Ordering::Relaxed);
         let shared = Arc::new(Shared::default());
-        state.pages.lock().unwrap().insert(id, shared.clone());
+        state.pages.lock().insert(id, shared.clone());
         let page = Page { app: app.clone(), id, shared };
         app.bridge.call("/webview/create", json!({ "id": id, "partition": partition, "width": width, "height": height })).await;
         if !user_agent.is_empty() {
@@ -112,20 +113,20 @@ impl Page {
 
     /// loadURL, not waited for (as `resolver.loadURL(...).catch(()=>{})`).
     pub fn load(&self, url: &str, referer: &str, user_agent: &str, base_url: &str) {
-        self.shared.frames.lock().unwrap().clear();
-        *self.shared.main_url.lock().unwrap() = url.to_string();
+        self.shared.frames.lock().clear();
+        *self.shared.main_url.lock() = url.to_string();
         self.app.bridge.send("/webview/load", json!({ "id": self.id, "url": url, "referer": referer, "userAgent": user_agent, "baseURLForDataURL": base_url }));
     }
 
     /// The requests made since the last call.
     pub fn take_requests(&self) -> Vec<Request> {
-        std::mem::take(&mut *self.shared.requests.lock().unwrap())
+        std::mem::take(&mut *self.shared.requests.lock())
     }
 
     /// Waits until the page has news (a request, a load) or `time` passes.
     pub async fn wait(&self, time: Duration) {
         let notified = self.shared.notify.notified();
-        if !self.shared.requests.lock().unwrap().is_empty() {
+        if !self.shared.requests.lock().is_empty() {
             return;
         }
         let _ = tokio::time::timeout(time, notified).await;
@@ -133,8 +134,8 @@ impl Page {
 
     /// Every frame, the page's own first: (frame id, address).
     pub fn frames(&self) -> Vec<(String, String)> {
-        let mut all = vec![(String::new(), self.shared.main_url.lock().unwrap().clone())];
-        all.extend(self.shared.frames.lock().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())));
+        let mut all = vec![(String::new(), self.shared.main_url.lock().clone())];
+        all.extend(self.shared.frames.lock().iter().map(|(k, v)| (k.clone(), v.clone())));
         all
     }
 
@@ -145,7 +146,7 @@ impl Page {
 
 impl Drop for Page {
     fn drop(&mut self) {
-        self.app.ipc.play.pages.pages.lock().unwrap().remove(&self.id);
+        self.app.ipc.play.pages.pages.lock().remove(&self.id);
         self.app.bridge.send("/webview/destroy", json!({ "id": self.id }));
     }
 }
@@ -249,7 +250,7 @@ pub async fn resolve_stream_page(app: &Arc<App>, target: &str, referer: &str, ti
             let media = lower.contains(".m3u8") || MEDIA.is_match(&lower);
             if media && !is_ad_media(&request.url) {
                 streams.insert(request.url.clone(), headers.clone());
-                let mut found = found.lock().unwrap();
+                let mut found = found.lock();
                 if found.stream.is_none() {
                     found.stream = Some(request.url.clone());
                     *last_headers = headers.clone();
@@ -277,7 +278,7 @@ pub async fn resolve_stream_page(app: &Arc<App>, target: &str, referer: &str, ti
     let mut next_nudge = 0.0;
     loop {
         take(&page, &mut streams, &mut last_headers, &mut subtitle);
-        if found.lock().unwrap().stream.is_some() || now_ms() >= stream_deadline {
+        if found.lock().stream.is_some() || now_ms() >= stream_deadline {
             break;
         }
         let now = now_ms();
@@ -305,7 +306,7 @@ pub async fn resolve_stream_page(app: &Arc<App>, target: &str, referer: &str, ti
                     if let Ok(result) = work.await {
                         let mut woke = false;
                         {
-                            let mut found = found.lock().unwrap();
+                            let mut found = found.lock();
                             if let Some(first) = result.get("urls").and_then(Value::as_array).and_then(|u| u.first()).filter(|u| truthy(u)) {
                                 if found.stream.is_none() {
                                     found.stream = Some(js_text(first));
@@ -330,7 +331,7 @@ pub async fn resolve_stream_page(app: &Arc<App>, target: &str, referer: &str, ti
         let wait_ms = (next_nudge - now_ms()).min(left).clamp(10.0, 350.0) as u64;
         page.wait(Duration::from_millis(wait_ms)).await;
     }
-    let mut stream = found.lock().unwrap().stream.clone();
+    let mut stream = found.lock().stream.clone();
     let mut flix_video = String::new();
     let mut flix_audio = String::new();
     if is_flix && stream.is_some() {
@@ -344,16 +345,16 @@ pub async fn resolve_stream_page(app: &Arc<App>, target: &str, referer: &str, ti
         let (mut previous, mut stable_since) = (usize::MAX, now_ms());
         while now_ms() < ready_deadline {
             take(&page, &mut streams, &mut last_headers, &mut subtitle);
-            if found.lock().unwrap().pk.is_empty() {
+            if found.lock().pk.is_empty() {
                 let pk = flix_key(&page).await;
-                found.lock().unwrap().pk = pk;
+                found.lock().pk = pk;
             }
             if streams.len() != previous {
                 previous = streams.len();
                 stable_since = now_ms();
             }
             let complete = has(&streams, &MASTER) || (has(&streams, &VIDEO) && has(&streams, &AUDIO));
-            if !found.lock().unwrap().pk.is_empty() && (complete || now_ms() - stable_since >= 1500.0) {
+            if !found.lock().pk.is_empty() && (complete || now_ms() - stable_since >= 1500.0) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
@@ -396,15 +397,15 @@ pub async fn resolve_stream_page(app: &Arc<App>, target: &str, referer: &str, ti
     if is_flix {
         // The key appears with the player; a page that never sets it is given up after 15 s.
         let deadline = now_ms() + 15_000.0;
-        while found.lock().unwrap().pk.is_empty() && now_ms() < deadline {
+        while found.lock().pk.is_empty() && now_ms() < deadline {
             let pk = flix_key(&page).await;
             if pk.is_empty() {
                 tokio::time::sleep(Duration::from_millis(250)).await;
             } else {
-                found.lock().unwrap().pk = pk;
+                found.lock().pk = pk;
             }
         }
-        let pk = found.lock().unwrap().pk.clone();
+        let pk = found.lock().pk.clone();
         if pk.is_empty() {
             return Err("FlixCloud 복호화 키를 찾지 못했습니다.".into());
         }

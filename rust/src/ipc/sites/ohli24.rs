@@ -260,7 +260,7 @@ async fn popular(app: &Arc<App>) -> Result<Value, String> {
             return Err("애니24 별점 순위를 불러오지 못했습니다.".into());
         }
         let n = |item: &Value, key: &str| number_or(item.get(key), 0.0);
-        items.sort_by(|a, b| (n(b, "rating_count") - n(a, "rating_count")).partial_cmp(&0.0).unwrap().then((n(b, "rating") - n(a, "rating")).partial_cmp(&0.0).unwrap()));
+        items.sort_by(|a, b| (n(b, "rating_count") - n(a, "rating_count")).total_cmp(&0.0).then((n(b, "rating") - n(a, "rating")).total_cmp(&0.0)));
         Ok(Value::Array(items.iter().map(anime).collect()))
     })
     .await
@@ -705,5 +705,15 @@ mod tests {
         assert_eq!(movie["status"], json!("방영중"));
         assert_eq!(movie["episodes"], json!(3));
         assert_eq!(movie["genres"], json!([{ "name": "a" }, { "name": "b" }]));
+    }
+
+    #[test]
+    fn html_fixture_and_malformed_inputs() {
+        assert_eq!(plain(""), "");
+        assert_eq!(plain("<div><p>줄1<br>줄2</p><p>&quot;인용&quot; &amp; &lt;태그&gt;</p></div>"), "줄1\n줄2\"인용\" & <태그>");
+        let empty = anime(&json!({}));
+        assert_eq!(empty["provider"], json!("ohli24"));
+        assert_eq!(empty["type"], json!("TV"));
+        assert!(empty["genres"].as_array().is_some_and(Vec::is_empty));
     }
 }

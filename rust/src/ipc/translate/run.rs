@@ -14,7 +14,8 @@ use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use parking_lot::Mutex;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 const PROMPT_VERSION: &str = "prompt-3";
@@ -66,7 +67,7 @@ struct Job {
 
 impl Job {
     fn emit(&self, app: &App, value: Value) {
-        let listeners = self.listeners.lock().unwrap().clone();
+        let listeners = self.listeners.lock().clone();
         for listener in listeners {
             if let Some(id) = &listener.event {
                 let mut out = Map::new();
@@ -323,12 +324,12 @@ impl Shared {
         json!({ "raw": line.raw, "text": text })
     }
     fn flush(&self) {
-        let mut kept = self.kept.lock().unwrap();
+        let mut kept = self.kept.lock();
         kept.flush_at = None;
         if kept.pending.is_empty() {
             return;
         }
-        let translated = self.translated.lock().unwrap();
+        let translated = self.translated.lock();
         let mut items: Vec<Value> = if kept.blanks_sent { Vec::new() } else { self.blanks.clone() };
         items.extend(kept.pending.iter().map(|i| self.item(*i, &translated)));
         drop(translated);
@@ -338,7 +339,7 @@ impl Shared {
         self.job.emit(&self.app, json!({ "lines": items }));
     }
     fn shown(self: &Arc<Self>, ids: impl IntoIterator<Item = usize>) {
-        let mut kept = self.kept.lock().unwrap();
+        let mut kept = self.kept.lock();
         kept.pending.extend(ids);
         if kept.flush_at.is_none() {
             kept.timers += 1;
@@ -347,7 +348,7 @@ impl Shared {
             let shared = self.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(700)).await;
-                if shared.kept.lock().unwrap().flush_at == Some(timer) {
+                if shared.kept.lock().flush_at == Some(timer) {
                     shared.flush();
                 }
             });
@@ -357,8 +358,8 @@ impl Shared {
         self.cache_dir.join(format!("{}.lines.json", self.kept_names.get(name).map(String::as_str).unwrap_or("")))
     }
     fn keep(&self, name: &str) {
-        let translated = self.translated.lock().unwrap();
-        let mut kept = self.kept.lock().unwrap();
+        let translated = self.translated.lock();
+        let mut kept = self.kept.lock();
         for i in translated.keys() {
             if !kept.by.contains_key(i) && !self.silent.contains(i) {
                 kept.by.insert(*i, name.to_string());
@@ -374,7 +375,7 @@ impl Shared {
         let _ = std::fs::write(self.lines_file(name), Value::Object(lines).to_string());
     }
     fn keep_soon(self: &Arc<Self>, name: &str) {
-        let mut kept = self.kept.lock().unwrap();
+        let mut kept = self.kept.lock();
         if kept.save_at.is_some() {
             return;
         }
@@ -385,7 +386,7 @@ impl Shared {
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(5000)).await;
             let mine = {
-                let mut kept = shared.kept.lock().unwrap();
+                let mut kept = shared.kept.lock();
                 let mine = kept.save_at == Some(timer);
                 if mine {
                     kept.save_at = None;
@@ -410,10 +411,10 @@ impl Playing {
         self.start.get(&line.raw).copied().unwrap_or(0.0)
     }
     fn passed(&self, line: &Line) -> bool {
-        self.at(line) < *self.from.lock().unwrap()
+        self.at(line) < *self.from.lock()
     }
     fn near(&self, line: &Line) -> bool {
-        let from = *self.from.lock().unwrap();
+        let from = *self.from.lock();
         !(self.at(line) < from) && self.at(line) < from + 65.0
     }
     fn first<'a>(&self, lines: Vec<&'a Line>) -> Vec<&'a Line> {
@@ -540,9 +541,9 @@ async fn translate_once(app: &Arc<App>, o: Options, job: &Arc<Job>) -> Result<Va
     let engine_jump: Arc<Mutex<Option<tokio::sync::mpsc::UnboundedSender<()>>>> = Arc::default();
     {
         let (playing, engine_jump) = (playing.clone(), engine_jump.clone());
-        *job.control.jump.lock().unwrap() = Some(Box::new(move |seconds: f64| {
-            *playing.from.lock().unwrap() = play_from(seconds);
-            if let Some(tx) = engine_jump.lock().unwrap().as_ref() {
+        *job.control.jump.lock() = Some(Box::new(move |seconds: f64| {
+            *playing.from.lock() = play_from(seconds);
+            if let Some(tx) = engine_jump.lock().as_ref() {
                 let _ = tx.send(());
             }
         }));
@@ -559,12 +560,12 @@ async fn translate_once(app: &Arc<App>, o: Options, job: &Arc<Job>) -> Result<Va
         cache_dir: cache_dir.clone(),
         unique,
     });
-    shared.kept.lock().unwrap().blanks_sent = shared.blanks.is_empty();
+    shared.kept.lock().blanks_sent = shared.blanks.is_empty();
     if !o.fresh {
         for name in order.iter().filter(|n| same_side(n)) {
             let Some(kept) = std::fs::read_to_string(shared.lines_file(name)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { continue };
-            let mut translated = shared.translated.lock().unwrap();
-            let mut state = shared.kept.lock().unwrap();
+            let mut translated = shared.translated.lock();
+            let mut state = shared.kept.lock();
             for line in &shared.unique {
                 if !translated.contains_key(&line.i) {
                     if let Some(Value::String(t)) = kept.get(&line.text) {
@@ -578,23 +579,23 @@ async fn translate_once(app: &Arc<App>, o: Options, job: &Arc<Job>) -> Result<Va
     }
     {
         let shared2 = shared.clone();
-        *job.control.done.lock().unwrap() = Some(Box::new(move || {
-            let translated = shared2.translated.lock().unwrap();
+        *job.control.done.lock() = Some(Box::new(move || {
+            let translated = shared2.translated.lock();
             shared2.blanks.iter().cloned().chain(translated.keys().map(|i| shared2.item(*i, &translated))).collect()
         }));
     }
     let silent_ids: Vec<usize> = shared.silent.iter().copied().collect();
     for i in silent_ids {
-        shared.translated.lock().unwrap().insert(i, String::new());
+        shared.translated.lock().insert(i, String::new());
     }
-    let first: Vec<usize> = shared.translated.lock().unwrap().keys().copied().collect();
+    let first: Vec<usize> = shared.translated.lock().keys().copied().collect();
     shared.shown(first);
 
     let (mut last_error, mut fallback_reason, mut tried): (Option<String>, String, Option<String>) = (None, String::new(), None);
     let switched: Mutex<Option<(String, String, String)>> = Mutex::new(None);
     let on_switch = |from: &str, to: &str, busy: bool| {
         let why = if busy { "서버가 바빠" } else { "사용량을 다 써서" };
-        let mut s = switched.lock().unwrap();
+        let mut s = switched.lock();
         let next = (s.as_ref().map(|x| x.0.clone()).unwrap_or_else(|| from.to_string()), to.to_string(), s.as_ref().map(|x| x.2.clone()).unwrap_or_else(|| why.to_string()));
         *s = Some(next);
         drop(s);
@@ -611,7 +612,7 @@ async fn translate_once(app: &Arc<App>, o: Options, job: &Arc<Job>) -> Result<Va
     let abort = job.abort.clone();
     for name in &order {
         let lines: Vec<&Line> = {
-            let translated = shared.translated.lock().unwrap();
+            let translated = shared.translated.lock();
             shared.unique.iter().filter(|l| !translated.contains_key(&l.i)).collect()
         };
         if lines.is_empty() || abort.is() {
@@ -626,7 +627,7 @@ async fn translate_once(app: &Arc<App>, o: Options, job: &Arc<Job>) -> Result<Va
         let outcome = if name == "local" {
             let left: Mutex<Vec<usize>> = Mutex::new((0..lines.len()).collect());
             let pick = || {
-                let mut left = left.lock().unwrap();
+                let mut left = left.lock();
                 let mut best: Option<usize> = None;
                 for (k, index) in left.iter().enumerate() {
                     if best.is_none_or(|b| playing.sooner(lines[*index], lines[left[b]])) {
@@ -635,12 +636,12 @@ async fn translate_once(app: &Arc<App>, o: Options, job: &Arc<Job>) -> Result<Va
                 }
                 best.map(|k| left.remove(k))
             };
-            *engine_jump.lock().unwrap() = None;
+            *engine_jump.lock() = None;
             let local_name = model_of("local");
             let on_line = |index: usize, text: String| {
                 let i = lines[index].i;
-                shared.translated.lock().unwrap().insert(i, text);
-                shared.kept.lock().unwrap().line_model.insert(i, local_name.clone());
+                shared.translated.lock().insert(i, text);
+                shared.kept.lock().line_model.insert(i, local_name.clone());
                 shared.shown([i]);
                 shared.keep_soon("local");
             };
@@ -663,11 +664,11 @@ async fn translate_once(app: &Arc<App>, o: Options, job: &Arc<Job>) -> Result<Va
             .map(|_| ())
         } else {
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-            *engine_jump.lock().unwrap() = Some(tx);
+            *engine_jump.lock() = Some(tx);
             let api = name.clone();
             let saved = |model: &str, ids: &[usize]| {
                 {
-                    let mut kept = shared.kept.lock().unwrap();
+                    let mut kept = shared.kept.lock();
                     for i in ids {
                         kept.line_model.insert(*i, if api == "gemini" { model.to_string() } else if model.is_empty() { api.clone() } else { format!("{api}:{model}") });
                     }
@@ -698,28 +699,28 @@ async fn translate_once(app: &Arc<App>, o: Options, job: &Arc<Job>) -> Result<Va
             )
             .await
             .map_err(|e| e.message);
-            *engine_jump.lock().unwrap() = None;
+            *engine_jump.lock() = None;
             result
         };
         last_error = outcome.err();
-        shared.kept.lock().unwrap().save_at = None;
+        shared.kept.lock().save_at = None;
         shared.keep(name);
         shared.flush();
         if abort.is() {
             return Err(CANCELED.into());
         }
         let all = {
-            let translated = shared.translated.lock().unwrap();
+            let translated = shared.translated.lock();
             shared.unique.iter().all(|l| translated.contains_key(&l.i))
         };
         if last_error.is_none() && all {
             break;
         }
     }
-    *job.control.jump.lock().unwrap() = None;
+    *job.control.jump.lock() = None;
 
-    let translated = shared.translated.lock().unwrap().clone();
-    let kept = shared.kept.lock().unwrap();
+    let translated = shared.translated.lock().clone();
+    let kept = shared.kept.lock();
     let count = |name: &str| kept.by.values().filter(|v| *v == name).count();
     let used: Vec<String> = order.iter().filter(|n| count(n) > 0).cloned().collect();
     if used.is_empty() && (last_error.is_some() || shared.silent.len() < shared.unique.len()) {
@@ -772,7 +773,7 @@ async fn translate_once(app: &Arc<App>, o: Options, job: &Arc<Job>) -> Result<Va
     let from = engine_of(&intended);
     let others: Vec<&String> = used.iter().filter(|n| **n != intended).collect();
     if others.is_empty() {
-        if let Some((a, b, why)) = switched.lock().unwrap().clone() {
+        if let Some((a, b, why)) = switched.lock().clone() {
             result.insert("fallbackNote".into(), json!(format!("{a} {why} {b} 모델로 번역했습니다")));
         }
         return Ok(Value::Object(result));
@@ -797,7 +798,7 @@ async fn translate_once(app: &Arc<App>, o: Options, job: &Arc<Job>) -> Result<Va
 }
 
 fn count_by(shared: &Shared, name: &str) -> usize {
-    shared.kept.lock().unwrap().by.values().filter(|v| *v == name).count()
+    shared.kept.lock().by.values().filter(|v| *v == name).count()
 }
 
 /// writeResult(): the translated file (cues of the same timing merged, a top line kept apart), cached under `hash`
@@ -847,7 +848,7 @@ pub async fn translate(app: &Arc<App>, mut o: Options, id: Option<f64>, event: O
     let key = format!("{content}\n{}{}", o.provider, if o.only { "\nonly" } else { "" });
     let playing = o.playing;
     let (job, joined) = {
-        let mut running = state(app).running.lock().unwrap();
+        let mut running = state(app).running.lock();
         match running.get(&key).filter(|j| !j.abort.is()) {
             Some(job) => (job.clone(), true),
             None => {
@@ -858,10 +859,10 @@ pub async fn translate(app: &Arc<App>, mut o: Options, id: Option<f64>, event: O
                 tokio::spawn(async move {
                     let result = translate_once(&app2, o, &job2).await;
                     // (The run's closures hold it: let go of them, or each run would be kept.)
-                    *job2.control.done.lock().unwrap() = None;
-                    *job2.control.jump.lock().unwrap() = None;
+                    *job2.control.done.lock() = None;
+                    *job2.control.jump.lock() = None;
                     {
-                        let mut running = state(&app2).running.lock().unwrap();
+                        let mut running = state(&app2).running.lock();
                         if running.get(&key2).is_some_and(|j| Arc::ptr_eq(j, &job2)) {
                             running.remove(&key2);
                         }
@@ -873,8 +874,8 @@ pub async fn translate(app: &Arc<App>, mut o: Options, id: Option<f64>, event: O
         }
     };
     let listener = Arc::new(Listener { id, event, left: Abort::default() });
-    job.listeners.lock().unwrap().push(listener.clone());
-    let done = job.control.done.lock().unwrap().as_ref().map(|f| f()).unwrap_or_default();
+    job.listeners.lock().push(listener.clone());
+    let done = job.control.done.lock().as_ref().map(|f| f()).unwrap_or_default();
     if !done.is_empty() && listener.event.is_some() {
         let mut out = Map::new();
         out.insert("id".into(), listener.event.clone().unwrap_or(Value::Null));
@@ -882,7 +883,7 @@ pub async fn translate(app: &Arc<App>, mut o: Options, id: Option<f64>, event: O
         app.send("translate:progress", &Value::Object(out));
     }
     if joined && playing != 0.0 && !playing.is_nan() {
-        if let Some(jump) = job.control.jump.lock().unwrap().as_ref() {
+        if let Some(jump) = job.control.jump.lock().as_ref() {
             jump(playing);
         }
     }
@@ -901,15 +902,15 @@ pub async fn translate(app: &Arc<App>, mut o: Options, id: Option<f64>, event: O
         } => result,
         _ = listener.left.wait() => Err(CANCELED.to_string()),
     };
-    job.listeners.lock().unwrap().retain(|l| !Arc::ptr_eq(l, &listener));
+    job.listeners.lock().retain(|l| !Arc::ptr_eq(l, &listener));
     outcome
 }
 
 fn jump(app: &App, id: Option<f64>, seconds: f64) {
-    let jobs: Vec<Arc<Job>> = state(app).running.lock().unwrap().values().cloned().collect();
+    let jobs: Vec<Arc<Job>> = state(app).running.lock().values().cloned().collect();
     for job in jobs {
-        if id.is_some() && job.listeners.lock().unwrap().iter().any(|l| l.id == id) {
-            if let Some(jump) = job.control.jump.lock().unwrap().as_ref() {
+        if id.is_some() && job.listeners.lock().iter().any(|l| l.id == id) {
+            if let Some(jump) = job.control.jump.lock().as_ref() {
                 jump(seconds);
             }
         }
@@ -917,9 +918,9 @@ fn jump(app: &App, id: Option<f64>, seconds: f64) {
 }
 
 fn cancel(app: &App, id: Option<f64>) {
-    let jobs: Vec<Arc<Job>> = state(app).running.lock().unwrap().values().cloned().collect();
+    let jobs: Vec<Arc<Job>> = state(app).running.lock().values().cloned().collect();
     for job in jobs {
-        let mut listeners = job.listeners.lock().unwrap();
+        let mut listeners = job.listeners.lock();
         let leaving: Vec<Arc<Listener>> = listeners.iter().filter(|l| id.is_some() && l.id == id).cloned().collect();
         for listener in leaving {
             listeners.retain(|l| !Arc::ptr_eq(l, &listener));
@@ -934,7 +935,7 @@ fn cancel(app: &App, id: Option<f64>) {
 // --- the work's context -------------------------------------------------------------------------------------------
 
 async fn anilist_story(app: &App, id: i64) -> Option<Value> {
-    if let Some(story) = state(app).stories.lock().unwrap().get(&id) {
+    if let Some(story) = state(app).stories.lock().get(&id) {
         return Some(story.clone());
     }
     static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]*>").unwrap());
@@ -958,7 +959,7 @@ async fn anilist_story(app: &App, id: i64) -> Option<Value> {
     let synopsis = String::from_utf16_lossy(&units);
     let genres = media.get("genres").filter(|g| g.is_array()).cloned().unwrap_or(json!([]));
     let story = json!({ "characters": characters, "genres": genres, "synopsis": synopsis });
-    state(app).stories.lock().unwrap().insert(id, story.clone());
+    state(app).stories.lock().insert(id, story.clone());
     Some(story)
 }
 

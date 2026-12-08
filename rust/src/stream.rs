@@ -9,7 +9,8 @@ use futures_util::TryStreamExt;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::time::Duration;
 
 const DEFAULT_UA: &str =
@@ -291,14 +292,14 @@ impl StreamProxy {
         if !is_http(url) || is_local(url) || is_lan(url) {
             return url.to_string();
         }
-        let hid = self.headers.lock().unwrap().remember(headers);
+        let hid = self.headers.lock().remember(headers);
         wrap(url, &hid, port)
     }
 
     /// The request's headers: those kept for its `h`, its Range, then main.cjs' onBeforeSendHeaders hook (the player's
     /// headers over Referer, Origin, User-Agent, Cookie and Authorization), less the hop-by-hop ones.
     fn request_headers(&self, target: &str, hid: &str, range: Option<&str>, cast: bool) -> Vec<(String, String)> {
-        let state = self.headers.lock().unwrap();
+        let state = self.headers.lock();
         let mut headers: Vec<(String, String)> = Vec::new();
         let set = |headers: &mut Vec<(String, String)>, key: &str, value: String| {
             headers.retain(|(k, _)| !k.eq_ignore_ascii_case(key));
@@ -504,11 +505,11 @@ mod tests {
         let mut stored = Map::new();
         stored.insert("Referer".into(), "https://a.example/".into());
         stored.insert("Accept-Encoding".into(), "gzip".into());
-        let hid = proxy.headers.lock().unwrap().remember(stored);
+        let hid = proxy.headers.lock().remember(stored);
         let mut player = Map::new();
         player.insert("referer".into(), "https://player.example/".into());
         player.insert("X-Other".into(), "no".into());
-        proxy.headers.lock().unwrap().set_player(Some(player));
+        proxy.headers.lock().set_player(Some(player));
         let headers = proxy.request_headers("https://cdn.example/a.ts", &hid, Some("bytes=0-"), false);
         assert!(headers.contains(&("referer".into(), "https://player.example/".into())));
         assert!(!headers.iter().any(|(k, _)| k == "Referer" || k == "X-Other" || k == "Accept-Encoding"));
@@ -520,15 +521,15 @@ mod tests {
     fn cast_keeps_its_headers() {
         let proxy = StreamProxy::new(reqwest::Client::new());
         let referer = |url: &str| Map::from_iter([("referer".to_string(), Value::from(url))]);
-        let hid = proxy.headers.lock().unwrap().remember(referer("https://cast.example/"));
-        proxy.headers.lock().unwrap().set_player(Some(referer("https://first.example/")));
-        proxy.headers.lock().unwrap().set_cast(Some(hid.clone()));
+        let hid = proxy.headers.lock().remember(referer("https://cast.example/"));
+        proxy.headers.lock().set_player(Some(referer("https://first.example/")));
+        proxy.headers.lock().set_cast(Some(hid.clone()));
         // The phone plays another episode, and 300 more streams are resolved.
-        proxy.headers.lock().unwrap().set_player(Some(referer("https://second.example/")));
+        proxy.headers.lock().set_player(Some(referer("https://second.example/")));
         for _ in 0..300 {
-            proxy.headers.lock().unwrap().remember(referer("https://other.example/"));
+            proxy.headers.lock().remember(referer("https://other.example/"));
         }
-        let state = proxy.headers.lock().unwrap();
+        let state = proxy.headers.lock();
         assert!(state.by_id.contains_key(&hid));
         assert!(state.by_id.len() <= 201);
         drop(state);
@@ -536,7 +537,7 @@ mod tests {
         assert!(cast.contains(&("referer".into(), "https://first.example/".into())));
         let phone = proxy.request_headers("https://cdn.example/a.ts", &hid, None, false);
         assert!(phone.contains(&("referer".into(), "https://second.example/".into())));
-        proxy.headers.lock().unwrap().set_cast(None);
+        proxy.headers.lock().set_cast(None);
         assert!(proxy.request_headers("https://cdn.example/a.ts", &hid, None, true).contains(&("referer".into(), "https://cast.example/".into())));
     }
 }

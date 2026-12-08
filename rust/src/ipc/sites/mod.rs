@@ -24,7 +24,8 @@ use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use parking_lot::Mutex;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 /// What the ported sites keep between calls.
@@ -373,7 +374,7 @@ where
 {
     let work = {
         let keep = which(app);
-        let mut map = keep.map.lock().unwrap();
+        let mut map = keep.map.lock();
         match map.get(&key).filter(|(at, _, _)| now_ms() - at < ttl) {
             Some((_, _, work)) => work.clone(),
             None => {
@@ -383,7 +384,7 @@ where
                 let task = tokio::spawn(async move {
                     let result = future.await;
                     if result.is_err() {
-                        let mut map = which(&owner).map.lock().unwrap();
+                        let mut map = which(&owner).map.lock();
                         if map.get(&key_owned).is_some_and(|(_, n, _)| *n == id) {
                             map.shift_remove(&key_owned);
                         }

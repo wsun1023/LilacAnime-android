@@ -11,7 +11,8 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, LazyLock, Mutex};
+use parking_lot::Mutex;
+use std::sync::{Arc, LazyLock};
 
 #[derive(Default)]
 pub struct State {
@@ -212,7 +213,7 @@ pub fn prepare(app: &Arc<App>, request: &Value) -> Answer {
     if !anime.get("id").is_some_and(truthy) || provider.is_empty() {
         return Ok(json!(false));
     }
-    if !app.ipc.translate.prepare.prepared.lock().unwrap().insert(key) {
+    if !app.ipc.translate.prepare.prepared.lock().insert(key) {
         return Ok(json!(false));
     }
     let (app, request, provider) = (app.clone(), request.clone(), provider.to_string());

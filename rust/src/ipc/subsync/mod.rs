@@ -13,7 +13,8 @@ use serde_json::{json, Map, Value};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use parking_lot::Mutex;
+use std::sync::{Arc, LazyLock};
 
 pub const CANCELED: &str = "취소했습니다.";
 
@@ -91,7 +92,7 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
 }
 
 pub fn cancel(app: &App) {
-    if let Some(abort) = &state(app).queue.lock().unwrap().running {
+    if let Some(abort) = &state(app).queue.lock().running {
         abort.abort();
     }
 }
@@ -183,7 +184,7 @@ struct Turn<'a> {
 
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
-        let mut queue = state(self.app).queue.lock().unwrap();
+        let mut queue = state(self.app).queue.lock();
         queue.running = None;
         let next = queue.waiting.iter().position(|(_, background)| !background).or(if queue.waiting.is_empty() { None } else { Some(0) });
         if let Some(index) = next {
@@ -260,7 +261,7 @@ async fn sync(app: &Arc<App>, request: &Value, status: &(dyn Fn(&str, Option<f64
     let abort = Arc::new(Abort::default());
     loop {
         let wait = {
-            let mut queue = state(app).queue.lock().unwrap();
+            let mut queue = state(app).queue.lock();
             if queue.running.is_none() {
                 queue.running = Some(abort.clone());
                 None

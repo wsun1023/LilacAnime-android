@@ -13,7 +13,8 @@ use indexmap::IndexMap;
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::{LazyLock, Mutex, OnceLock};
+use parking_lot::Mutex;
+use std::sync::{LazyLock, OnceLock};
 use std::time::Duration;
 
 pub struct Cloud {
@@ -256,12 +257,12 @@ where
     Fut: std::future::Future<Output = Result<String, ApiErr>>,
 {
     let state = &app.ipc.translate.cloud;
-    let first = state.working.lock().unwrap().get(&id).copied().unwrap_or(0);
+    let first = state.working.lock().get(&id).copied().unwrap_or(0);
     let mut last = ApiErr::plain("API가 빈 응답을 보냈습니다.");
     for (index, shape) in shapes.iter().enumerate().skip(first) {
         match retried(|| run(shape.clone()), abort).await {
             Ok(text) if !text.is_empty() => {
-                state.working.lock().unwrap().insert(id, index);
+                state.working.lock().insert(id, index);
                 return Ok(text);
             }
             Ok(_) => last = ApiErr::plain("API가 빈 응답을 보냈습니다."),
@@ -451,7 +452,7 @@ async fn generate(app: &App, key: &str, model: &str, system: &str, input: &str, 
         json!({ "responseMimeType": "application/json" }),
     ];
     let state = &app.ipc.translate.cloud;
-    let first = state.working.lock().unwrap().get(&format!("gemini:{model}")).copied().unwrap_or(0);
+    let first = state.working.lock().get(&format!("gemini:{model}")).copied().unwrap_or(0);
     let url = format!("{GEMINI_API}/models/{}:generateContent", crate::files::encode_component(model));
     let mut last: Option<ApiErr> = None;
     for (index, config) in configs.iter().enumerate().skip(first) {
@@ -461,7 +462,7 @@ async fn generate(app: &App, key: &str, model: &str, system: &str, input: &str, 
                 Ok(root) => {
                     let output: String = root.pointer("/candidates/0/content/parts").and_then(Value::as_array).into_iter().flatten().filter(|p| !p.get("thought").is_some_and(truthy)).map(|p| p.get("text").map(text).unwrap_or_default()).collect();
                     if !output.is_empty() {
-                        state.working.lock().unwrap().insert(format!("gemini:{model}"), index);
+                        state.working.lock().insert(format!("gemini:{model}"), index);
                         return Ok(output);
                     }
                     let why = [root.pointer("/candidates/0/finishReason"), root.pointer("/promptFeedback/blockReason")].into_iter().flatten().find(|v| truthy(v)).map(|v| js_string(Some(v))).unwrap_or_else(|| "unknown".into());
@@ -597,7 +598,7 @@ fn model_chain(app: &App, settings: &Map<String, Value>, api: &str, model: &str)
         "exaone" => ranked(strings(settings, "exaoneModels"), &|_| 0),
         _ => Vec::new(),
     };
-    let spent = app.ipc.translate.cloud.spent.lock().unwrap();
+    let spent = app.ipc.translate.cloud.spent.lock();
     let is_spent = |m: &str| spent.get(&format!("{api}:{m}")).copied().unwrap_or(0.0) > now();
     let chain: Vec<String> = std::iter::once(model.to_string()).chain(others.into_iter().filter(|n| n != model)).filter(|n| !is_spent(n)).collect();
     if chain.is_empty() { vec![model.to_string()] } else { chain }
@@ -646,9 +647,9 @@ pub async fn translate_cloud<'a>(app: &App, job: CloudJob<'a>) -> Result<(), Api
     let chain = model_chain(app, settings, api, &model);
     let by_i: HashMap<usize, &Line> = lines.iter().map(|l| (l.i, *l)).collect();
     let state = Mutex::new(Batches { left: lines.iter().map(|l| l.i).collect(), ..Default::default() });
-    let done = |i: usize| translated.lock().unwrap().contains_key(&i);
+    let done = |i: usize| translated.lock().contains_key(&i);
     let take = || {
-        let mut s = state.lock().unwrap();
+        let mut s = state.lock();
         let pool: Vec<&Line> = if s.rush { s.sent.iter().filter(|i| !done(**i)).map(|i| by_i[i]).collect() } else { s.left.iter().map(|i| by_i[i]).collect() };
         let most = if s.small > 0 { cloud.lines } else { cloud.lines.min(40) };
         let (mut group, mut size) = (Vec::new(), 0usize);
@@ -714,10 +715,10 @@ pub async fn translate_cloud<'a>(app: &App, job: CloudJob<'a>) -> Result<(), Api
     progress(0, total);
     let (state, chain, take, done, ask, lines) = (&state, &chain, &take, &done, &ask, &lines);
     let worker = move || async move {
-        state.lock().unwrap().active += 1;
+        state.lock().active += 1;
         loop {
             let go = {
-                let s = state.lock().unwrap();
+                let s = state.lock();
                 (!s.left.is_empty() || s.rush) && s.fatal.is_none() && !abort.is()
             };
             if !go {
@@ -731,7 +732,7 @@ pub async fn translate_cloud<'a>(app: &App, job: CloudJob<'a>) -> Result<(), Api
             let mut attempt = 0;
             loop {
                 let asked = {
-                    let s = state.lock().unwrap();
+                    let s = state.lock();
                     if attempt >= 2 || s.fatal.is_some() {
                         break;
                     }
@@ -741,7 +742,7 @@ pub async fn translate_cloud<'a>(app: &App, job: CloudJob<'a>) -> Result<(), Api
                     Ok(answer) => {
                         let mut got = Vec::new();
                         {
-                            let mut translated = translated.lock().unwrap();
+                            let mut translated = translated.lock();
                             for item in &answer {
                                 let Some(i) = item.get("i").and_then(Value::as_f64).filter(|i| i.fract() == 0.0 && *i >= 0.0).map(|i| i as usize) else { continue };
                                 let Some(t) = item.get("t").and_then(Value::as_str) else { continue };
@@ -760,9 +761,9 @@ pub async fn translate_cloud<'a>(app: &App, job: CloudJob<'a>) -> Result<(), Api
                     }
                     Err(error) => {
                         if !error.abort && api != "deepl" && (used_up(api, &error) || busy(&error)) {
-                            app.ipc.translate.cloud.spent.lock().unwrap().insert(format!("{api}:{asked}"), spent_until(api, &error));
+                            app.ipc.translate.cloud.spent.lock().insert(format!("{api}:{asked}"), spent_until(api, &error));
                             let (moved, now_at) = {
-                                let mut s = state.lock().unwrap();
+                                let mut s = state.lock();
                                 let moved = if chain[s.at] == asked && s.at + 1 < chain.len() {
                                     s.at += 1;
                                     Some(chain[s.at].clone())
@@ -779,7 +780,7 @@ pub async fn translate_cloud<'a>(app: &App, job: CloudJob<'a>) -> Result<(), Api
                             }
                         }
                         if error.abort || matches!(error.status, 400 | 401 | 402 | 403 | 404 | 429) {
-                            state.lock().unwrap().fatal = Some(error);
+                            state.lock().fatal = Some(error);
                             break;
                         }
                         if attempt > 0 {
@@ -790,14 +791,14 @@ pub async fn translate_cloud<'a>(app: &App, job: CloudJob<'a>) -> Result<(), Api
                 }
             }
             {
-                let mut s = state.lock().unwrap();
+                let mut s = state.lock();
                 for line in &group {
                     s.sent.shift_remove(&line.i);
                 }
             }
             progress(lines.iter().filter(|l| done(l.i)).count(), total);
         }
-        state.lock().unwrap().active -= 1;
+        state.lock().active -= 1;
     };
     let mut workers = FuturesUnordered::new();
     for _ in 0..cloud.parallel {
@@ -809,7 +810,7 @@ pub async fn translate_cloud<'a>(app: &App, job: CloudJob<'a>) -> Result<(), Api
             Some(()) = jumps.recv() => {
                 // A jump asks for more only when the new place would wait.
                 let more = {
-                    let mut s = state.lock().unwrap();
+                    let mut s = state.lock();
                     let pending: Vec<&Line> = lines.iter().copied().filter(|l| !done(l.i)).collect();
                     match order(pending).first().copied() {
                         Some(first) if s.fatal.is_none() && near(first) && (s.left.contains(&first.i) || (s.sent.contains(&first.i) && s.batch.get(&first.i).copied().unwrap_or(0) > 40)) => {
@@ -826,7 +827,7 @@ pub async fn translate_cloud<'a>(app: &App, job: CloudJob<'a>) -> Result<(), Api
             }
         }
     }
-    let fatal = state.lock().unwrap().fatal.take();
+    let fatal = state.lock().fatal.take();
     if let Some(error) = fatal {
         return Err(error);
     }

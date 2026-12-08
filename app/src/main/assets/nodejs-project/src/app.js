@@ -69,26 +69,7 @@ function storedTitle(item){return item?.anime&&(item.anime.title||item.anime.tit
 // The player heading ("제목 · N화") follows the setting while an anime is playing.
 function updatePlayerTitle(){const context=currentPlaybackContext||{},episode=context.episode;if(!context.anime||!episode||!$('#playerTitle'))return;$('#playerTitle').textContent=`${titleOf(context.anime)} · ${episode.name||episode.number||1}화`}
 function titleAttr(a){const key=animeTitleKey(a);titleAnime.set(key,a);return `data-title-for="${escapeHtml(key)}"`}
-function nearbyEpisodes(episodes,current){
-  const others=(episodes||[]).filter(ep=>episodeRef(ep)!==episodeRef(current));
-  const training=[1,2,3,4,5].map(number=>others.find(ep=>episodeNumberOf(ep)===number)).filter(Boolean);
-  const fallback=others.slice().sort((a,b)=>Math.abs((episodeNumberOf(a)||0)-(episodeNumberOf(current)||0))-Math.abs((episodeNumberOf(b)||0)-(episodeNumberOf(current)||0)));
-  return [...new Map([...training,...fallback].map(ep=>[episodeRef(ep),ep])).values()].slice(0,5);
-}
-// An address inside style="background-image:url('…')": the characters that would end the url(), the attribute or the
-// tag are percent-encoded (an address from a source's page is not ours to trust).
-function cssUrl(value){return String(value||'').replace(/["'<>\\()\s]/g,c=>'%'+c.charCodeAt(0).toString(16).padStart(2,'0'))}
-function imageOf(a) { return a.images?.webp?.large_image_url || a.images?.jpg?.large_image_url || ''; }
-async function displayImage(url){if(!url)return '';try{return await window.lilac.coverData(url)}catch{return url}}
-// The last picture asked for wins: one still loading does not replace a later one (the spotlight's banner).
-async function setBackgroundImage(element,url){if(!element||!url)return;element.dataset.backgroundFor=url;const resolved=await displayImage(url);if(element.isConnected&&element.dataset.backgroundFor===url)element.style.backgroundImage=`url(${JSON.stringify(resolved)})`}
-async function setImageSource(element,url){if(!element||!url)return;const resolved=await displayImage(url);if(element.isConnected)element.src=resolved}
-function normalize(a) { return { provider:a.provider,id:a.id,mal_id:a.mal_id,title:a.title,title_english:a.title_english,title_japanese:a.title_japanese,images:a.images,score:a.score,year:a.year,type:a.type,episodes:a.episodes,status:a.status,synopsis:a.synopsis,genres:a.genres,season:a.season,aired:a.aired,availableEpisodes:a.availableEpisodes,totalEpisodes:a.totalEpisodes,updatedAt:a.updatedAt,studios:a.studios,trailer:a.trailer,url:a.url,canWatch:a.canWatch,subbed:a.subbed,dubbed:a.dubbed,anilistId:a.anilistId||null,malId:a.malId||null,seriesTagIds:a.seriesTagIds||[] }; }
 function saved(id) { return state.library.some(x => x.mal_id === id); }
-function playLabel(text){return `<svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l12.5-7.5Z"/></svg><span>${escapeHtml(text)}</span>`}
-function heartIcon(){return '<svg class="library-heart-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 9c0 5-8.5 10-8.5 10S3.5 14 3.5 9A4.5 4.5 0 0 1 12 7a4.5 4.5 0 0 1 8.5 2Z"/></svg>'}
-function downloadIcon(type='download'){const paths={download:'<path d="M12 3v11m0 0 4-4m-4 4-4-4M5 19h14"/>',offline:'<path d="M12 4v9m0 0 3.5-3.5M12 13 8.5 9.5M6.5 19h11a3.5 3.5 0 0 0 .4-7A6 6 0 0 0 6.4 10.5 4.25 4.25 0 0 0 6.5 19Z"/>',close:'<path d="m7 7 10 10M17 7 7 17"/>',delete:'<path d="M5 7h14M9 7V4h6v3m-8 0 1 13h8l1-13M10 11v5m4-5v5"/>',play:'<path d="m8 5 11 7-11 7Z"/>',retry:'<path d="M5 8V4m0 4h4M6 7a7 7 0 1 1-1 8"/>'};return `<svg class="download-icon" viewBox="0 0 24 24" aria-hidden="true">${paths[type]||paths.download}</svg>`}
-function updateLibraryButton(button,isSaved,withLabel=true){if(!button)return;button.classList.toggle('saved',isSaved);button.innerHTML=`${heartIcon()}${withLabel?'<span>내 목록</span>':''}`;button.setAttribute('aria-label',isSaved?'내 목록에서 삭제':'내 목록에 추가')}
 // Cards shown outside the home lists (related works, schedule, filters) must still open.
 const knownAnime=new Map();
 function rememberAnime(a){if(a?.mal_id!=null&&!knownAnime.has(String(a.mal_id)))knownAnime.set(String(a.mal_id),a);return a}
@@ -170,7 +151,6 @@ function downloadCard(job,nested=false){const el=document.createElement('article
 // single episode keeps its own card. Groups come in the order of their latest change, episodes by number.
 const openDownloadGroups=new Set();
 const downloadGroupKey=job=>String(job.anime?.mal_id||job.anime?.id||job.title||job.id);
-function episodeRanges(numbers){const sorted=[...new Set(numbers.map(Number).filter(Number.isFinite))].sort((a,b)=>a-b),parts=[];for(let i=0;i<sorted.length;){let j=i;while(j+1<sorted.length&&sorted[j+1]===sorted[j]+1)j++;parts.push(j>i+1?`${sorted[i]}~${sorted[j]}`:j>i?`${sorted[i]}, ${sorted[j]}`:String(sorted[i]));i=j+1}return parts.join(', ')}
 function downloadGroupCard(key,jobs){
   const group=document.createElement('div'),open=openDownloadGroups.has(key),first=jobs[0],cover=jobs.find(job=>job.posterUrl)?.posterUrl||first.image;
   const done=jobs.filter(job=>job.status==='completed'&&!job.missing).length,active=jobs.filter(job=>['downloading','resolving','queued'].includes(job.status)),stopped=jobs.filter(job=>['paused','failed'].includes(job.status)).length,missing=jobs.filter(job=>job.missing).length;
@@ -204,13 +184,6 @@ function renderDownloads(){seedDownloadTitles();const list=$('#downloadList'),co
   $('#emptyDownloads').classList.toggle('hidden',state.downloads.length>0);refreshEpisodeDownloadButtons()}
 function renderLibrary(){$('#libraryCount').textContent=String(state.library.length);if(typeof catalogUpdateUI!=='undefined')catalogUpdateUI.renderLibrary();else renderCards('#libraryGrid',state.library);$('#emptyLibrary').classList.toggle('hidden',state.library.length>0);renderDownloads();}
 function episodeDownloadJob(anime,episode){return state.downloads.find(job=>job.key===`${anime.mal_id||anime.id}:${episode.provider||'provider'}:${episode.url||episode.token||episode.id||episode.number}`)}
-function episodeRef(episode){return encodeURIComponent(String(episode.url||episode.token||episode.id||episode.number||''))}
-// Linkkf episodes saved before they carried a number (history, downloads) only have their name ("12", "12화").
-function episodeNumberOf(episode){if(episode?.special)return null;return Number(episode?.number)||Number(String(episode?.name??'').match(/\d+/)?.[0])||null}
-// How an episode is named: "12화", or a special's own label ("OVA 1화", "SP 노벨 히로인즈").
-function episodeTitle(episode){const name=String(episode?.name||episode?.number||'');return /\d$/.test(name)?`${name}화`:name}
-// A download's episode: its label when it is a special, else its number.
-function jobEpisodeText(job){return job.episodeLabel||`${job.episodeNumber}화`}
 function jobByRef(ref){return state.downloads.find(job=>episodeRef(job.episode||{})===ref)||(legacyEpisodeRefs.has(ref)?state.downloads.find(job=>episodeRef(job.episode||{})===legacyEpisodeRefs.get(ref)):undefined)}
 // 애니24 moved from www.ohli24.net to ani.ohli24.com: an episode downloaded from the old site is the same series'
 // episode of the same number (or special label) on the new one, so it shows as downloaded there.
@@ -695,8 +668,6 @@ function play(src,name='직접 재생',context={}) {
   $('#streamUrl').value=/^https?:/i.test(src)?src:'';$('#playerTitle').textContent=name;updatePlayerTitle();$('#playerMeta').textContent=context.episode?[episodeNumberOf(context.episode)?`${episodeNumberOf(context.episode)}화`:episodeTitle(context.episode),context.offline?'다운로드':SOURCE_LABELS[context.episode.provider||context.resolveKind||'']].filter(Boolean).join(' · '):'LilacAnime';$('#playerEmpty p').textContent='영상을 준비하고 있어요';$('#skipTitle').value=context.subtitleTitle||((name==='직접 재생')?'':name.split(' · ')[0]);if(context.episode)$('#skipEpisode').value=episodeNumberOf(context.episode)||1;video.volume=Math.max(0,Math.min(1,Number(localStorage.getItem('playerVolume')??1)));video.muted=localStorage.getItem('playerMuted')==='true';syncVolumeUI();video.playbackRate=Number($('#speed').value);if(!isHls)video.play().catch(()=>{});loadJimakuList();
   const historyKey=context.episode?`${context.episode.provider||context.resolveKind||'linkkf'}:${context.episode.url||context.episode.token||context.episode.id||context.episode.number}`:src;if(context.episode||!/^http:\/\/127\.0\.0\.1:\d+\/__flix\//i.test(src)){const previous=state.history.find(x=>(x.key||x.src)===historyKey),savedProgress=Number(context.resumeProgress??previous?.progress??0);pendingResumeProgress=savedProgress>0&&savedProgress<95?savedProgress:0;const syncedKey=LilacSync.fitId(historyKey);state.history=state.history.filter(x=>(x.key||x.src)!==historyKey&&(x.key||x.src)!==context.replacesHistory&&LilacSync.fitId(x.key||x.src||'')!==syncedKey);state.history.unshift({key:historyKey,src:context.episode?'':src,name,episode:context.episode||null,subtitleTitle:context.subtitleTitle||name.split(' · ')[0],image:context.image||previous?.image||'',comparisonEpisodes:context.comparisonEpisodes||previous?.comparisonEpisodes||[],anime:context.anime||previous?.anime||null,resolveKind:context.resolveKind||previous?.resolveKind||null,progress:savedProgress,...(previous?.watched||savedProgress>=WATCHED_PERCENT?{watched:true}:{}),updated:Date.now()});state.history=state.history.slice(0,300);currentHistoryKey=historyKey;store.set('history',state.history);renderContinue();applyPendingResume()}else{currentHistoryKey=null;pendingResumeProgress=0}
 }
-// Quotes too: the result also goes inside attributes (data-title-for="…", src="…"), where a " would end the value.
-function escapeHtml(v=''){const d=document.createElement('div');d.textContent=v;return d.innerHTML.replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 // Subtitle currently applied. ASS subtitles render through libass (ass-renderer.js) while
 // "ASS 자막 효과" is on; the WebVTT copy is the simplified fallback, as on Android.
 let currentSubtitle=null,subtitleFontPromise=null;
@@ -1353,7 +1324,6 @@ async function selectSubtitleTrack(track,{auto=false,notice=''}={}){
   try{const file=await trackFile(track);if(requestId!==playbackRequestId)return false;if(!auto)currentPlaybackContext.manualSubtitle=true;if(!auto&&isKoreanTrack(track))preferAiSubtitle(false);currentPlaybackContext.selectedSubtitleTrack=track.url;currentSubtitlePath=file.path;if(!auto){localStorage.setItem('subtitleSource','reanime');$('#subtitleSource').value='reanime';syncSettingChoices()}renderSubtitleTracks();attachSubtitle(file.url,`${trackLabel(track)} ${track.label} 자막`,{path:file.path,assUrl:file.assUrl,assPath:file.assPath,fonts:file.fonts,source:'reanime',notice});return true}
   catch(e){$('#subtitleState').textContent='자막을 불러오지 못했습니다.';toast(`자막을 불러오지 못했습니다: ${e.message}`);return false}
 }
-function formatTime(value){if(!Number.isFinite(value))return '00:00';const seconds=Math.max(0,Math.floor(value)),h=Math.floor(seconds/3600),m=Math.floor(seconds%3600/60),s=seconds%60;return h?`${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`:`${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`}
 function syncVolumeUI(){const video=$('#video'),control=$('.volume-control'),slider=$('#playerVolume'),muted=video.muted||video.volume===0;control.classList.toggle('muted',muted);slider.value=String(Math.round(video.volume*100));$('#mutePlayer').setAttribute('aria-label',muted?'음소거 해제':'음소거')}
 // While the episode plays on the TV its length is the TV's: the phone's own player stops loading (or, taken back after
 // the app was reopened, never loaded its playlists), so it may not know it.

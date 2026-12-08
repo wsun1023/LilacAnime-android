@@ -6,7 +6,7 @@ use super::{js_string, text, Answer};
 use crate::server::App;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use parking_lot::Mutex;
 use std::time::{Duration, Instant};
 
 const ANISSIA_API: &str = "https://api.anissia.net";
@@ -117,7 +117,7 @@ fn anissia_base() -> String {
 }
 
 pub(crate) async fn anissia_fetch(app: &App, pathname: &str) -> Result<Value, String> {
-    if let Some((at, data)) = app.ipc.misc.anissia.lock().unwrap().get(pathname) {
+    if let Some((at, data)) = app.ipc.misc.anissia.lock().get(pathname) {
         if at.elapsed() < Duration::from_secs(60) {
             return Ok(data.clone());
         }
@@ -141,7 +141,7 @@ pub(crate) async fn anissia_fetch(app: &App, pathname: &str) -> Result<Value, St
         }
     }
     let data = root.get("data").filter(|d| !d.is_null()).cloned().ok_or("Anissia 응답을 읽지 못했습니다.")?;
-    let mut cache = app.ipc.misc.anissia.lock().unwrap();
+    let mut cache = app.ipc.misc.anissia.lock();
     if cache.len() >= 256 {
         if let Some(oldest) = cache.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone()) {
             cache.remove(&oldest);
@@ -154,14 +154,14 @@ pub(crate) async fn anissia_fetch(app: &App, pathname: &str) -> Result<Value, St
 /// 방영 시간표: a weekday's works on Anissia (Sunday 0 … Saturday 6), by time, then title.
 pub async fn weekly_schedule(app: &App, day: Option<&Value>) -> Answer {
     let day = day.and_then(Value::as_f64).filter(|d| d.fract() == 0.0 && (0.0..=6.0).contains(d)).ok_or("올바른 방영 요일을 선택해 주세요.")? as u8;
-    if let Some((at, items)) = app.ipc.misc.schedule.lock().unwrap().get(&day) {
+    if let Some((at, items)) = app.ipc.misc.schedule.lock().get(&day) {
         if at.elapsed() < Duration::from_secs(300) {
             return Ok(items.clone());
         }
     }
     let data = anissia_fetch(app, &format!("/anime/schedule/{day}")).await?;
     let items = schedule_items(&data).ok_or("방영 시간표를 읽지 못했습니다.")?;
-    app.ipc.misc.schedule.lock().unwrap().insert(day, (Instant::now(), items.clone()));
+    app.ipc.misc.schedule.lock().insert(day, (Instant::now(), items.clone()));
     Ok(items)
 }
 

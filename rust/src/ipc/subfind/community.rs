@@ -20,7 +20,8 @@ use scraper::{Html, Selector};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, LazyLock, Mutex};
+use parking_lot::Mutex;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 const COMMUNITY_SOURCES: [&str; 3] = ["kairan", "csora", "anissia"];
@@ -86,7 +87,7 @@ async fn community_posts(app: &Arc<App>, blog_in: &str, force: bool) -> Result<V
     let file_name = format!("community-{host_first}.json");
 
     let cached: Option<(f64, Vec<Post>)> = {
-        let mem = state(app).posts.lock().unwrap().get(&blog).cloned();
+        let mem = state(app).posts.lock().get(&blog).cloned();
         match mem {
             Some(c) => Some(c),
             None => {
@@ -111,15 +112,15 @@ async fn community_posts(app: &Arc<App>, blog_in: &str, force: bool) -> Result<V
     };
     let now = now_ms();
     let age = cached.as_ref().filter(|(_, p)| !p.is_empty()).map_or(f64::INFINITY, |(t, _)| now - *t);
-    let retry_at = state(app).post_retry_at.lock().unwrap().get(&blog).copied().unwrap_or(0.0);
+    let retry_at = state(app).post_retry_at.lock().get(&blog).copied().unwrap_or(0.0);
     if age < if force { 10.0 * 60.0 * 1000.0 } else { 24.0 * 3600.0 * 1000.0 } || (cached.as_ref().is_some_and(|(_, p)| !p.is_empty()) && now < retry_at) {
         if let Some(c) = cached {
-            state(app).posts.lock().unwrap().insert(blog, c.clone());
+            state(app).posts.lock().insert(blog, c.clone());
             return Ok(c.1);
         }
     }
     let fut = {
-        let mut reqs = state(app).post_requests.lock().unwrap();
+        let mut reqs = state(app).post_requests.lock();
         if let Some(existing) = reqs.get(&blog) {
             existing.clone()
         } else {
@@ -128,7 +129,7 @@ async fn community_posts(app: &Arc<App>, blog_in: &str, force: bool) -> Result<V
                 match fetch_blogger_posts(&app_c, &blog_c).await {
                     Ok(posts) => {
                         let now = now_ms();
-                        state(&app_c).posts.lock().unwrap().insert(blog_c.clone(), (now, posts.clone()));
+                        state(&app_c).posts.lock().insert(blog_c.clone(), (now, posts.clone()));
                         let mut save = Map::new();
                         save.insert("time".into(), json_number(now));
                         save.insert(
@@ -136,13 +137,13 @@ async fn community_posts(app: &Arc<App>, blog_in: &str, force: bool) -> Result<V
                             Value::Array(posts.iter().map(|p| json!({ "title": p.title, "url": p.url, "html": p.html })).collect()),
                         );
                         write_cache(&app_c, &file_c, &save);
-                        state(&app_c).post_retry_at.lock().unwrap().remove(&blog_c);
+                        state(&app_c).post_retry_at.lock().remove(&blog_c);
                         Ok(posts)
                     }
                     Err(err) => {
-                        state(&app_c).post_retry_at.lock().unwrap().insert(blog_c.clone(), now_ms() + 60_000.0);
+                        state(&app_c).post_retry_at.lock().insert(blog_c.clone(), now_ms() + 60_000.0);
                         if let Some(c) = cached_c.filter(|(_, p)| !p.is_empty()) {
-                            state(&app_c).posts.lock().unwrap().insert(blog_c, c.clone());
+                            state(&app_c).posts.lock().insert(blog_c, c.clone());
                             Ok(c.1)
                         } else {
                             Err(err)
@@ -157,7 +158,7 @@ async fn community_posts(app: &Arc<App>, blog_in: &str, force: bool) -> Result<V
         }
     };
     let res = fut.await;
-    state(app).post_requests.lock().unwrap().remove(&blog);
+    state(app).post_requests.lock().remove(&blog);
     res
 }
 
@@ -378,13 +379,13 @@ async fn previous_season_episodes(app: &Arc<App>, anime: &Map<String, Value>, ti
         return Ok(Vec::new());
     }
     let id = id as i64;
-    if let Some((at, offsets)) = state(app).prequels.lock().unwrap().get(&id).cloned() {
+    if let Some((at, offsets)) = state(app).prequels.lock().get(&id).cloned() {
         if now_ms() - at < 10.0 * 60.0 * 1000.0 {
             return Ok(offsets);
         }
     }
     let fut = {
-        let mut reqs = state(app).prequel_requests.lock().unwrap();
+        let mut reqs = state(app).prequel_requests.lock();
         if let Some(existing) = reqs.get(&id) {
             existing.clone()
         } else {
@@ -429,7 +430,7 @@ async fn previous_season_episodes(app: &Arc<App>, anime: &Map<String, Value>, ti
                 if sum > 0.0 && !offsets.contains(&sum) {
                     offsets.push(sum);
                 }
-                let mut cache = state(&app_c).prequels.lock().unwrap();
+                let mut cache = state(&app_c).prequels.lock();
                 if cache.len() > 128 {
                     if let Some(k) = cache.keys().next().copied() {
                         cache.remove(&k);
@@ -445,7 +446,7 @@ async fn previous_season_episodes(app: &Arc<App>, anime: &Map<String, Value>, ti
         }
     };
     let res = fut.await;
-    state(app).prequel_requests.lock().unwrap().remove(&id);
+    state(app).prequel_requests.lock().remove(&id);
     res
 }
 
@@ -460,13 +461,13 @@ struct DriveEntry {
 
 /// A Drive folder's listing, kept 10 minutes.
 async fn drive_folder_entries(app: &App, id: &str) -> Result<Vec<DriveEntry>, String> {
-    if let Some((at, entries)) = state(app).drive_listings.lock().unwrap().get(id).cloned() {
+    if let Some((at, entries)) = state(app).drive_listings.lock().get(id).cloned() {
         if now_ms() - at < 10.0 * 60.0 * 1000.0 {
             return Ok(entries);
         }
     }
     let entries = fetch_drive_folder_entries(app, id).await?;
-    let mut cache = state(app).drive_listings.lock().unwrap();
+    let mut cache = state(app).drive_listings.lock();
     cache.retain(|_, (at, _)| now_ms() - *at < 10.0 * 60.0 * 1000.0);
     cache.insert(id.to_string(), (now_ms(), entries.clone()));
     Ok(entries)
@@ -1513,7 +1514,7 @@ pub async fn find_online_subtitle(app: &Arc<App>, source: &str, title: &str, epi
     let aid = s(anime.get("id"));
     let lookup_key = json!([title, provider, aid]).to_string();
     let fut = {
-        let mut cache = state(app).search_titles.lock().unwrap();
+        let mut cache = state(app).search_titles.lock();
         let now = now_ms();
         cache.retain(|_, (at, _)| now - *at < 60_000.0);
         if let Some((_, existing)) = cache.get(&lookup_key) {

@@ -13,7 +13,8 @@ use indexmap::IndexMap;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::oneshot;
 
@@ -144,7 +145,7 @@ impl AniList {
     pub async fn request(&self, web: &reqwest::Client, user_agent: &str, query: &str, variables: Value, cache: bool, max_wait: f64) -> Result<Value, ApiError> {
         let body = serde_json::to_string(&json!({ "query": query, "variables": variables })).unwrap_or_default();
         let pending = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock();
             if let Some((time, value)) = state.cache.get(&body) {
                 if now_ms() - time < ANILIST_TTL {
                     return Ok(value.clone());
@@ -157,7 +158,7 @@ impl AniList {
                 let (turn, shared_state, web, agent, key) = (self.turn.clone(), self.state.clone(), web.clone(), user_agent.to_string(), body.clone());
                 let task = tokio::spawn(async move {
                     let result = anilist_send(&turn, &shared_state, &web, &agent, key.clone(), max_wait).await;
-                    let mut state = shared_state.lock().unwrap();
+                    let mut state = shared_state.lock();
                     if let (Ok(value), true) = (&result, cache) {
                         keep(&mut state.cache, key.clone(), value.clone(), 400);
                     }
@@ -176,14 +177,14 @@ impl AniList {
 async fn anilist_turn(turn: &tokio::sync::Mutex<()>, state: &Mutex<AniListState>, limit: f64) -> Result<(), ApiError> {
     let _turn = turn.lock().await;
     let delay = {
-        let state = state.lock().unwrap();
+        let state = state.lock();
         state.last_start.map_or(f64::NEG_INFINITY, |t| t + ANILIST_INTERVAL).max(state.blocked_until) - now_ms()
     };
     if delay > limit {
         return Err(anilist_error("rate-limit", 429, delay));
     }
     sleep_ms(delay).await;
-    state.lock().unwrap().last_start = Some(now_ms());
+    state.lock().last_start = Some(now_ms());
     Ok(())
 }
 
@@ -208,7 +209,7 @@ async fn anilist_send(turn: &tokio::sync::Mutex<()>, state: &Mutex<AniListState>
                     let remaining = super::super::js_number(Some(&Value::String(remaining)));
                     let reset = header("x-ratelimit-reset").map_or(f64::NAN, |r| super::super::js_number(Some(&Value::String(r))));
                     if remaining.is_finite() && remaining <= 0.0 && reset > 0.0 {
-                        let mut s = state.lock().unwrap();
+                        let mut s = state.lock();
                         s.blocked_until = s.blocked_until.max(reset * 1000.0 + 250.0);
                     }
                 }
@@ -244,7 +245,7 @@ async fn anilist_send(turn: &tokio::sync::Mutex<()>, state: &Mutex<AniListState>
             }
         };
         if failure.status == 429 {
-            let mut s = state.lock().unwrap();
+            let mut s = state.lock();
             s.blocked_until = s.blocked_until.max(now_ms() + failure.retry_after_ms.max(5000.0));
         }
         let transient = failure.status == 429 || failure.status >= 500 || failure.code == "network";
@@ -291,7 +292,7 @@ fn tmdb_base() -> String {
 
 fn start_pump(state: &Arc<Mutex<TmdbState>>) {
     {
-        let mut s = state.lock().unwrap();
+        let mut s = state.lock();
         if s.pumping {
             return;
         }
@@ -301,7 +302,7 @@ fn start_pump(state: &Arc<Mutex<TmdbState>>) {
     tokio::spawn(async move {
         loop {
             let wait = {
-                let mut s = state.lock().unwrap();
+                let mut s = state.lock();
                 if s.front.is_empty() && s.back.is_empty() {
                     s.pumping = false;
                     return;
@@ -342,7 +343,7 @@ fn start_pump(state: &Arc<Mutex<TmdbState>>) {
 async fn tmdb_turn(state: &Arc<Mutex<TmdbState>>, background: &Arc<AtomicBool>) -> Result<(), ApiError> {
     let (ready, wait) = oneshot::channel();
     {
-        let mut s = state.lock().unwrap();
+        let mut s = state.lock();
         let ticket = Ticket { background: background.clone(), ready };
         if background.load(Ordering::SeqCst) {
             s.back.push_back(ticket);
@@ -360,7 +361,7 @@ fn promote(state: &Arc<Mutex<TmdbState>>, background: &Arc<AtomicBool>) {
         return;
     }
     {
-        let mut s = state.lock().unwrap();
+        let mut s = state.lock();
         if let Some(index) = s.back.iter().position(|t| Arc::ptr_eq(&t.background, background)) {
             let ticket = s.back.remove(index).unwrap();
             s.front.push_back(ticket);
@@ -398,7 +399,7 @@ async fn tmdb_send(state: &Arc<Mutex<TmdbState>>, web: &reqwest::Client, url: St
         };
         let delay = failure.retry_after_ms.max(1000.0 * 2f64.powi(attempt));
         if failure.status == 429 {
-            let mut s = state.lock().unwrap();
+            let mut s = state.lock();
             s.blocked_until = s.blocked_until.max(now_ms() + delay);
         }
         let transient = failure.status == 0 || failure.status == 408 || failure.status == 429 || failure.status >= 500;
@@ -446,7 +447,7 @@ impl Tmdb {
         let url = url.to_string();
         let id = format!("{} {url}", if bearer { key } else { "" });
         let pending = {
-            let mut s = self.state.lock().unwrap();
+            let mut s = self.state.lock();
             if let Some((time, value)) = s.cache.get(&id) {
                 if now_ms() - time < TMDB_TTL {
                     return Ok(value.clone());
@@ -465,7 +466,7 @@ impl Tmdb {
                 let (state, web, key_owned, id_owned, flag_task) = (self.state.clone(), web.clone(), key.to_string(), id.clone(), flag.clone());
                 let task = tokio::spawn(async move {
                     let result = tmdb_send(&state, &web, url, key_owned, bearer, flag_task.clone()).await;
-                    let mut s = state.lock().unwrap();
+                    let mut s = state.lock();
                     if let (Ok(value), false) = (&result, flag_task.load(Ordering::SeqCst)) {
                         keep(&mut s.cache, id_owned.clone(), value.clone(), 500);
                     }

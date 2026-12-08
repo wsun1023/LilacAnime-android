@@ -35,8 +35,13 @@ fn init_logging() {}
 /// The library's version and target, to check that it is in the APK and loads.
 #[no_mangle]
 pub extern "system" fn Java_com_lilac_anime_android_RustNative_nativeVersion(env: JNIEnv, _class: JClass) -> jstring {
-    let text = format!("lilac_rust {} ({})", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH);
-    to_jstring(&env, &text)
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let text = format!("lilac_rust {} ({})", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH);
+        to_jstring(&env, &text)
+    })) {
+        Ok(result) => result,
+        Err(_) => std::ptr::null_mut(),
+    }
 }
 
 /// Starts the app server (once; a second call gives the first one's answer). `config` is server::Config as JSON. Gives
@@ -48,16 +53,25 @@ pub extern "system" fn Java_com_lilac_anime_android_RustNative_nativeStartServer
     config: JString,
 ) -> jstring {
     init_logging();
-    let config: String = match env.get_string(&config) {
-        Ok(value) => value.into(),
-        Err(error) => return to_jstring(&env, &serde_json::json!({ "error": error.to_string() }).to_string()),
-    };
-    let answer = match serde_json::from_str::<server::Config>(&config) {
-        Ok(config) => match server::start(config) {
-            Ok(started) => serde_json::json!({ "port": started.port }),
-            Err(error) => serde_json::json!({ "error": error }),
-        },
-        Err(error) => serde_json::json!({ "error": format!("bad config: {error}") }),
-    };
-    to_jstring(&env, &answer.to_string())
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let config: String = match env.get_string(&config) {
+            Ok(value) => value.into(),
+            Err(error) => return to_jstring(&env, &serde_json::json!({ "error": error.to_string() }).to_string()),
+        };
+        let answer = match serde_json::from_str::<server::Config>(&config) {
+            Ok(config) => match server::start(config) {
+                Ok(started) => serde_json::json!({ "port": started.port }),
+                Err(error) => serde_json::json!({ "error": error }),
+            },
+            Err(error) => serde_json::json!({ "error": format!("bad config: {error}") }),
+        };
+        to_jstring(&env, &answer.to_string())
+    }));
+    match result {
+        Ok(value) => value,
+        Err(_) => {
+            log::error!("[panic] nativeStartServer panicked");
+            std::ptr::null_mut()
+        }
+    }
 }

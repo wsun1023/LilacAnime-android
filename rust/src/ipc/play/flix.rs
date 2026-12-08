@@ -14,7 +14,8 @@ use regex::Regex;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use parking_lot::Mutex;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 /// FlixCloud's CDN (Cloudflare) blocks an address for many minutes (error 1015) once it asks too often, so each
@@ -135,7 +136,7 @@ fn join(base: &str, value: &str) -> String {
 fn rewrite(app: &App, text: &str, base: &str, id: &str, port: u16) -> String {
     static URI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)URI="([^"]+)""#).unwrap());
     static AES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|,)METHOD=AES-128(?:,|$)").unwrap());
-    let data = state(app).sessions.lock().unwrap().get(id).cloned();
+    let data = state(app).sessions.lock().get(id).cloned();
     let mut list = Vec::new();
     let mut aes128 = false;
     let lines: Vec<String> = text
@@ -155,7 +156,7 @@ fn rewrite(app: &App, text: &str, base: &str, id: &str, port: u16) -> String {
             let url = join(base, t);
             list.push(url.clone());
             if let Some(data) = &data {
-                let mut encrypted = data.encrypted.lock().unwrap();
+                let mut encrypted = data.encrypted.lock();
                 if aes128 {
                     encrypted.insert(url.clone());
                 } else {
@@ -167,7 +168,7 @@ fn rewrite(app: &App, text: &str, base: &str, id: &str, port: u16) -> String {
         .collect();
     if let Some(data) = data {
         let list = Arc::new(list);
-        let mut order = data.order.lock().unwrap();
+        let mut order = data.order.lock();
         for (index, url) in list.iter().enumerate() {
             order.insert(url.clone(), (list.clone(), index));
         }
@@ -300,12 +301,12 @@ async fn watched<F: std::future::Future>(future: F, stall: Duration, stalled: &m
 }
 
 fn limited_until() -> Option<tokio::time::Instant> {
-    LIMITED_UNTIL.lock().unwrap().filter(|until| *until > tokio::time::Instant::now())
+    LIMITED_UNTIL.lock().filter(|until| *until > tokio::time::Instant::now())
 }
 
 fn note_limited(retry_after: Option<Duration>) {
     let until = tokio::time::Instant::now() + retry_after.unwrap_or(LIMIT_WAIT).clamp(Duration::from_secs(1), Duration::from_secs(3600));
-    let mut current = LIMITED_UNTIL.lock().unwrap();
+    let mut current = LIMITED_UNTIL.lock();
     if current.map_or(true, |current| current < until) {
         *current = Some(until);
     }
@@ -424,8 +425,8 @@ fn spawn_job(client: reqwest::Client, target: String, headers: Vec<(String, Stri
 async fn fetch_segment(app: &App, target: &str, headers: &[(String, String)]) -> Result<Fetched, String> {
     let st = state(app);
     let job = {
-        let mut ahead = st.ahead.lock().unwrap();
-        match ahead.get(target).cloned().or_else(|| st.primed.lock().unwrap().get(target).cloned()) {
+        let mut ahead = st.ahead.lock();
+        match ahead.get(target).cloned().or_else(|| st.primed.lock().get(target).cloned()) {
             Some(job) => job,
             None => {
                 let job = spawn_job(app.web.clone(), target.to_string(), headers.to_vec());
@@ -435,15 +436,15 @@ async fn fetch_segment(app: &App, target: &str, headers: &[(String, String)]) ->
         }
     };
     let result = job.await;
-    st.ahead.lock().unwrap().shift_remove(target);
-    st.primed.lock().unwrap().remove(target);
+    st.ahead.lock().shift_remove(target);
+    st.primed.lock().remove(target);
     result
 }
 
 /// While one segment plays, the next ones are already on the way.
 fn fetch_ahead(app: &App, data: &Session, target: &str, headers: &[(String, String)]) {
-    let Some((list, index)) = data.order.lock().unwrap().get(target).cloned() else { return };
-    let mut ahead = state(app).ahead.lock().unwrap();
+    let Some((list, index)) = data.order.lock().get(target).cloned() else { return };
+    let mut ahead = state(app).ahead.lock();
     for url in list.iter().skip(index + 1).take(AHEAD) {
         if ahead.contains_key(url) {
             continue;
@@ -487,13 +488,13 @@ fn parts_of(path: &str) -> Option<(String, String)> {
 /// 다음 화 미리 준비: the first segments of the next episode, fetched now and held until it plays.
 pub fn prime(app: &App, urls: &[String]) -> usize {
     let st = state(app);
-    let mut primed = st.primed.lock().unwrap();
+    let mut primed = st.primed.lock();
     primed.clear();
     let mut kept = HashSet::new();
     for url in urls {
         let Ok(parsed) = url::Url::parse(url) else { continue };
         let Some((id, target)) = parts_of(parsed.path()) else { continue };
-        let Some(data) = st.sessions.lock().unwrap().get(&id).cloned() else { continue };
+        let Some(data) = st.sessions.lock().get(&id).cloned() else { continue };
         kept.insert(id);
         if primed.contains_key(&target) || kind(&target) != "segment" {
             continue;
@@ -501,13 +502,13 @@ pub fn prime(app: &App, urls: &[String]) -> usize {
         let job = spawn_job(app.web.clone(), target.clone(), request_headers(&data));
         primed.insert(target, job);
     }
-    st.held.lock().unwrap().retain(|_, (session, _)| kept.contains(session));
+    st.held.lock().retain(|_, (session, _)| kept.contains(session));
     primed.len()
 }
 
 fn add_session(app: &App, data: Session) -> String {
     let id = format!("{:016x}{:016x}", crate::ipc::subfile::random_u64(), crate::ipc::subfile::random_u64());
-    let mut sessions = state(app).sessions.lock().unwrap();
+    let mut sessions = state(app).sessions.lock();
     sessions.insert(id.clone(), Arc::new(data));
     while sessions.len() > MAX_SESSIONS {
         sessions.shift_remove_index(0);
@@ -562,7 +563,7 @@ async fn serve(app: &Arc<App>, method: &Method, request: &HeaderMap, path: &str,
     }
     let id = parts[1].to_string();
     let data = {
-        let mut sessions = st.sessions.lock().unwrap();
+        let mut sessions = st.sessions.lock();
         let Some(data) = sessions.shift_remove(&id) else { return Ok(plain(StatusCode::GONE)) };
         sessions.insert(id.clone(), data.clone());
         data
@@ -609,7 +610,7 @@ async fn serve(app: &Arc<App>, method: &Method, request: &HeaderMap, path: &str,
             if attempt > 0 { fetch_whole(app.web.clone(), target.clone(), headers.clone()).await? } else { fetch_segment(app, &target, &headers).await? }
         } else {
             let hold = request.contains_key("x-lilac-hold");
-            let held = if attempt == 0 && kind == "m3u8" { st.held.lock().unwrap().get(&target).map(|(_, f)| f.clone()) } else { None };
+            let held = if attempt == 0 && kind == "m3u8" { st.held.lock().get(&target).map(|(_, f)| f.clone()) } else { None };
             let fetched = match held.filter(|_| token_live(&target)) {
                 Some(held) => held,
                 None => {
@@ -626,9 +627,9 @@ async fn serve(app: &Arc<App>, method: &Method, request: &HeaderMap, path: &str,
             };
             if kind == "m3u8" {
                 if hold && fetched.ok() {
-                    st.held.lock().unwrap().insert(target.clone(), (id.clone(), fetched.clone()));
+                    st.held.lock().insert(target.clone(), (id.clone(), fetched.clone()));
                 } else {
-                    st.held.lock().unwrap().remove(&target);
+                    st.held.lock().remove(&target);
                 }
             }
             fetched
@@ -644,7 +645,7 @@ async fn serve(app: &Arc<App>, method: &Method, request: &HeaderMap, path: &str,
             break;
         }
         // AES-128 ciphertext is decrypted by the player with the rewritten key URI: passed through byte for byte.
-        if data.encrypted.lock().unwrap().contains(&target) {
+        if data.encrypted.lock().contains(&target) {
             body = Some(raw.to_vec());
             break;
         }
@@ -664,7 +665,7 @@ async fn serve(app: &Arc<App>, method: &Method, request: &HeaderMap, path: &str,
         }
     }
     let Some(mut body) = body else { return Err("영상 조각 데이터가 올바르지 않습니다.".into()) };
-    if kind == "segment" && body.first() == Some(&0x47) && !data.encrypted.lock().unwrap().contains(&target) {
+    if kind == "segment" && body.first() == Some(&0x47) && !data.encrypted.lock().contains(&target) {
         even_video_dts(&mut body);
     }
     let content_type = match kind {
@@ -703,8 +704,8 @@ pub async fn readable(app: &App, url: &str) -> Result<bool, String> {
     let Some(entry) = first_entry(&text) else { return Ok(true) };
     let path = url::Url::parse(&join(&base, &entry)).map(|u| u.path().to_string()).unwrap_or_default();
     let Some((id, target)) = parts_of(&path) else { return Ok(true) };
-    let Some(data) = state(app).sessions.lock().unwrap().get(&id).cloned() else { return Ok(true) };
-    if kind(&target) != "segment" || data.encrypted.lock().unwrap().contains(&target) {
+    let Some(data) = state(app).sessions.lock().get(&id).cloned() else { return Ok(true) };
+    if kind(&target) != "segment" || data.encrypted.lock().contains(&target) {
         return Ok(true);
     }
     let fetched = fetch_hedged(&app.web, &target, &request_headers(&data), 0, 4095).await?;

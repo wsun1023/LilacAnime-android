@@ -13,7 +13,8 @@ use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use parking_lot::Mutex;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 pub const JIMAKU_WEB: &str = "https://jimaku.cc";
@@ -61,14 +62,14 @@ fn file_ext(name: &str) -> String {
 /// Jimaku entries of a work: those linked to its AniList id, then unlinked ones whose name is one of its titles.
 async fn jimaku_entry_ids(app: &Arc<App>, anilist_id: i64, titles: &[String]) -> Result<Vec<String>, String> {
     let need_load = {
-        let time = *state(app).index_time.lock().unwrap();
+        let time = *state(app).index_time.lock();
         let age = now_ms() - time;
-        let has = state(app).entries.lock().unwrap().contains_key(&anilist_id);
+        let has = state(app).entries.lock().contains_key(&anilist_id);
         age > 6.0 * 3600.0 * 1000.0 || (!has && age > 10.0 * 60.0 * 1000.0)
     };
     if need_load {
         let fut = {
-            let mut slot = state(app).loading.lock().unwrap();
+            let mut slot = state(app).loading.lock();
             if let Some(existing) = slot.as_ref() {
                 existing.clone()
             } else {
@@ -77,9 +78,9 @@ async fn jimaku_entry_ids(app: &Arc<App>, anilist_id: i64, titles: &[String]) ->
                     let html = provider_fetch(&app_c, &format!("{JIMAKU_WEB}/"), false, Some(&format!("{JIMAKU_WEB}/"))).await?;
                     let (linked, unlinked) = parse_jimaku_index(&js_text(&html));
                     if !linked.is_empty() {
-                        *state(&app_c).entries.lock().unwrap() = linked;
-                        *state(&app_c).unlinked.lock().unwrap() = unlinked;
-                        *state(&app_c).index_time.lock().unwrap() = now_ms();
+                        *state(&app_c).entries.lock() = linked;
+                        *state(&app_c).unlinked.lock() = unlinked;
+                        *state(&app_c).index_time.lock() = now_ms();
                     }
                     Ok(())
                 }
@@ -90,12 +91,12 @@ async fn jimaku_entry_ids(app: &Arc<App>, anilist_id: i64, titles: &[String]) ->
             }
         };
         let res = fut.await;
-        *state(app).loading.lock().unwrap() = None;
+        *state(app).loading.lock() = None;
         res?;
     }
-    let mut ids = state(app).entries.lock().unwrap().get(&anilist_id).cloned().unwrap_or_default();
+    let mut ids = state(app).entries.lock().get(&anilist_id).cloned().unwrap_or_default();
     let keys: HashSet<String> = titles.iter().map(|t| compare_key(t)).filter(|k| !k.is_empty()).collect();
-    for (names, entry) in state(app).unlinked.lock().unwrap().iter() {
+    for (names, entry) in state(app).unlinked.lock().iter() {
         if !ids.contains(entry) && names.iter().any(|n| keys.contains(n)) {
             ids.push(entry.clone());
         }

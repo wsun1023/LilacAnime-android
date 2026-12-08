@@ -43,6 +43,7 @@ hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http = "1"
 http-body-util = "0.1"
+parking_lot = "0.12"
 sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["bzip2", "ppmd"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
@@ -54,5 +55,6 @@ opt-level = 3
 # Thin LTO over 16 codegen units: the crate compiles on all cores (fat LTO with one unit kept a single core busy).
 lto = "thin"
 codegen-units = 16
-panic = "abort"
+# Unwind in release so IPC/scraper panics are caught by catch_unwind instead of aborting the Android app & Cast stream.
+panic = "unwind"
 strip = true

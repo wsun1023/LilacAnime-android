@@ -536,7 +536,7 @@ async fn attach_tracks(app: &Arc<App>, id: &str, stream: &Value) {
 pub async fn backfill(app: &Arc<App>) {
     let manager = manager(app);
     {
-        let mut inner = manager.inner.lock().unwrap();
+        let mut inner = manager.inner.lock();
         if inner.backfilling {
             return;
         }
@@ -570,7 +570,7 @@ pub async fn backfill(app: &Arc<App>) {
     for id in completed(&|job| ftruthy(job, "image") && !ftruthy(job, "posterChecked") && exists(field(job, "filePath"))) {
         poster(app, &id).await;
     }
-    manager.inner.lock().unwrap().backfilling = false;
+    manager.inner.lock().backfilling = false;
 }
 
 #[cfg(test)]

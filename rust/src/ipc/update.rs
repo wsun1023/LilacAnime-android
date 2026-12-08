@@ -8,7 +8,8 @@ use crate::server::App;
 use serde_json::{json, Map, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::time::Duration;
 
 fn releases() -> String {
@@ -90,7 +91,7 @@ fn read_auto(app: &App) -> bool {
 
 /// The state, made on first use ({status: 'idle', current, auto}).
 fn current(app: &App) -> Value {
-    let mut inner = state(app).inner.lock().unwrap();
+    let mut inner = state(app).inner.lock();
     if inner.state.is_empty() {
         inner.state = json!({ "status": "idle", "current": version(app), "auto": read_auto(app) }).as_object().unwrap().clone();
     }
@@ -100,7 +101,7 @@ fn current(app: &App) -> Value {
 fn set(app: &App, patch: Value) -> Value {
     current(app);
     let value = {
-        let mut inner = state(app).inner.lock().unwrap();
+        let mut inner = state(app).inner.lock();
         if let Value::Object(patch) = patch {
             for (key, value) in patch {
                 inner.state.insert(key, value);
@@ -208,7 +209,7 @@ async fn release(app: &Arc<App>) -> Result<Value, String> {
     let digest = js_string(asset.get("digest")).to_ascii_lowercase();
     let digest = digest.strip_prefix("sha256:").filter(|d| d.len() == 64 && d.chars().all(|c| c.is_ascii_hexdigit())).unwrap_or("").to_string();
     let size = asset.get("size").and_then(Value::as_u64).unwrap_or(0);
-    state(app).inner.lock().unwrap().asset = Some(Asset { url: js_string(asset.get("browser_download_url")), size, digest });
+    state(app).inner.lock().asset = Some(Asset { url: js_string(asset.get("browser_download_url")), size, digest });
     let notes = utf16_prefix(&js_string(release.get("body")), 20000);
     let value = set(app, json!({ "status": "available", "latest": latest, "notes": notes, "url": js_string(release.get("html_url")), "size": size }));
     // Downloaded right away when updates are automatic; installing still waits for the person.
@@ -235,11 +236,11 @@ async fn download_now(app: &Arc<App>) -> Value {
     if status_of(app) == "ready" {
         return current(app);
     }
-    if state(app).inner.lock().unwrap().asset.is_none() {
+    if state(app).inner.lock().asset.is_none() {
         let again: std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + '_>> = Box::pin(check(app, false));
         again.await;
     }
-    let Some(asset) = state(app).inner.lock().unwrap().asset.clone() else { return current(app) };
+    let Some(asset) = state(app).inner.lock().asset.clone() else { return current(app) };
     if status_of(app) == "ready" {
         return current(app);
     }
@@ -253,7 +254,7 @@ async fn download_now(app: &Arc<App>) -> Value {
     match fetch(app, &asset, &dir, &partial).await {
         Ok(()) => match std::fs::rename(&partial, &file) {
             Ok(()) => {
-                state(app).inner.lock().unwrap().installer = Some(file);
+                state(app).inner.lock().installer = Some(file);
                 set(app, json!({ "status": "ready", "percent": 100 }))
             }
             Err(error) => {
@@ -309,7 +310,7 @@ async fn fetch(app: &App, asset: &Asset, dir: &Path, partial: &Path) -> Result<(
 }
 
 async fn install(app: &Arc<App>) -> Answer {
-    let installer = state(app).inner.lock().unwrap().installer.clone().filter(|f| f.is_file()).ok_or("다운로드된 설치 파일이 없습니다.")?;
+    let installer = state(app).inner.lock().installer.clone().filter(|f| f.is_file()).ok_or("다운로드된 설치 파일이 없습니다.")?;
     // The new version shows these notes on its first start, even offline.
     let now = current(app);
     let saved = json!({ "version": now.get("latest").cloned().unwrap_or(Value::Null), "notes": js_string(now.get("notes")), "url": js_string(now.get("url")) });

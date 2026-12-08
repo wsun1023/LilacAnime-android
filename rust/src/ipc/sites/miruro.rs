@@ -15,7 +15,8 @@ use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use parking_lot::Mutex;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 pub const WEB: &str = "https://www.miruro.to";
@@ -44,7 +45,7 @@ pub fn webview_event(app: &App, raw: &[u8]) -> bool {
     if !(id >= FIRST_WINDOW as f64) {
         return false;
     }
-    if let Some(waiter) = app.ipc.sites.miruro.waiters.lock().unwrap().get(&(id as i64)) {
+    if let Some(waiter) = app.ipc.sites.miruro.waiters.lock().get(&(id as i64)) {
         let _ = waiter.send(event);
     }
     true
@@ -53,7 +54,7 @@ pub fn webview_event(app: &App, raw: &[u8]) -> bool {
 /// The hidden page of a mirror: loaded once (25 s at most), kept while it works.
 async fn page(app: &Arc<App>, origin: &str) -> Result<i64, String> {
     let ready = {
-        let mut pages = app.ipc.sites.miruro.pages.lock().unwrap();
+        let mut pages = app.ipc.sites.miruro.pages.lock();
         if let Some(ready) = pages.get(origin) {
             ready.clone()
         } else {
@@ -61,9 +62,9 @@ async fn page(app: &Arc<App>, origin: &str) -> Result<i64, String> {
             let (app2, origin2) = (app.clone(), origin.to_string());
             let ready: Ready = async move {
                 let result = open(&app2, id, &origin2).await;
-                app2.ipc.sites.miruro.waiters.lock().unwrap().remove(&id);
+                app2.ipc.sites.miruro.waiters.lock().remove(&id);
                 if result.is_err() {
-                    app2.ipc.sites.miruro.pages.lock().unwrap().remove(&origin2);
+                    app2.ipc.sites.miruro.pages.lock().remove(&origin2);
                     app2.bridge.send("/webview/destroy", json!({ "id": id }));
                 }
                 result
@@ -79,7 +80,7 @@ async fn page(app: &Arc<App>, origin: &str) -> Result<i64, String> {
 
 async fn open(app: &App, id: i64, origin: &str) -> Result<i64, String> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    app.ipc.sites.miruro.waiters.lock().unwrap().insert(id, tx);
+    app.ipc.sites.miruro.waiters.lock().insert(id, tx);
     let wait = async {
         app.bridge.call("/webview/create", json!({ "id": id, "partition": "persist:lilac-miruro", "width": 1280, "height": 720 })).await;
         app.bridge.call("/webview/load", json!({ "id": id, "url": format!("{origin}/"), "referer": "", "userAgent": "", "baseURLForDataURL": "" })).await;
@@ -311,7 +312,7 @@ async fn episode_list(app: &Arc<App>, root: &Value) -> Result<Vec<Value>, String
 async fn has_episodes(app: &Arc<App>, root: &Value) -> bool {
     let id = key_of(root.get("id"));
     let now = now_ms();
-    if let Some((time, value)) = app.ipc.sites.miruro.playable.lock().unwrap().get(&id) {
+    if let Some((time, value)) = app.ipc.sites.miruro.playable.lock().get(&id) {
         if now - time < 30.0 * 60_000.0 {
             return *value;
         }
@@ -320,7 +321,7 @@ async fn has_episodes(app: &Arc<App>, root: &Value) -> bool {
         Ok(list) => !playable(list, root, now_ms()).is_empty(),
         Err(_) => false,
     };
-    app.ipc.sites.miruro.playable.lock().unwrap().insert(id, (now_ms(), value));
+    app.ipc.sites.miruro.playable.lock().insert(id, (now_ms(), value));
     value
 }
 

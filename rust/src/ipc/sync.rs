@@ -110,7 +110,7 @@ fn status_of(config: &Map<String, Value>) -> Value {
 }
 
 pub fn status(app: &App) -> Answer {
-    let _guard = app.ipc.sync.lock().unwrap();
+    let _guard = app.ipc.sync.lock();
     Ok(status_of(&load(app)))
 }
 
@@ -167,7 +167,7 @@ pub async fn connect(app: &App, address: Option<&Value>, password: Option<&Value
     if let Some(token) = login.get("token").filter(|t| !t.is_null()) {
         config.insert("token".into(), token.clone());
     }
-    let _guard = app.ipc.sync.lock().unwrap();
+    let _guard = app.ipc.sync.lock();
     save(app, &config)?;
     Ok(status_of(&config))
 }
@@ -181,7 +181,7 @@ fn disconnect_locked(app: &App) -> Result<Value, String> {
 }
 
 pub fn disconnect(app: &App) -> Answer {
-    let _guard = app.ipc.sync.lock().unwrap();
+    let _guard = app.ipc.sync.lock();
     disconnect_locked(app)
 }
 
@@ -201,7 +201,7 @@ pub async fn request(app: &App, method: Option<&Value>, pathname: Option<&Value>
         return Err("지원하지 않는 요청입니다.".into());
     }
     let config = {
-        let _guard = app.ipc.sync.lock().unwrap();
+        let _guard = app.ipc.sync.lock();
         load(app)
     };
     let server = config.get("server").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
@@ -214,7 +214,7 @@ pub async fn request(app: &App, method: Option<&Value>, pathname: Option<&Value>
         Ok(data) => Ok(data),
         Err(failure) => {
             if failure.status == Some(401) {
-                let _guard = app.ipc.sync.lock().unwrap();
+                let _guard = app.ipc.sync.lock();
                 let _ = disconnect_locked(app);
             }
             Err(failure.message)

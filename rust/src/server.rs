@@ -10,7 +10,8 @@ use axum::http::{Method, Response, StatusCode};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use parking_lot::Mutex;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::broadcast;
 
@@ -447,23 +448,35 @@ async fn ipc(app: &Arc<App>, channel: &str, raw: Bytes) -> Response<Body> {
 
     // The player's headers are those of the episode it plays: set again as it resolves.
     if channel == "provider:resolve" || channel == "linkkf:resolve" {
-        app.streams.headers.lock().unwrap().set_player(None);
+        app.streams.headers.lock().set_player(None);
     }
-    if let Some(answer) = crate::ipc::call(app, channel, &args).await {
-        return match answer {
-            Ok(mut result) => {
-                if STREAM_CHANNELS.contains(&channel) {
-                    stream_answer(app, channel, &args, &mut result);
-                }
-                files::rewrite_file_urls(&mut result, app.port);
-                cors_json(StatusCode::OK, serde_json::json!({ "ok": true, "result": result }).to_string())
+    let call_result = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(crate::ipc::call(app, channel, &args))).await;
+    let answer = match call_result {
+        Ok(Some(answer)) => answer,
+        Ok(None) => {
+            // Every channel the page uses is answered above (the Node backend is gone).
+            return cors_json(StatusCode::OK, serde_json::json!({ "ok": false, "error": format!("지원하지 않는 기능입니다 ({channel}).") }).to_string());
+        }
+        Err(payload) => {
+            let reason = payload
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("unknown panic");
+            log::error!("[panic] IPC {channel}: {reason}");
+            return cors_json(StatusCode::OK, serde_json::json!({ "ok": false, "error": format!("내부 오류가 발생했습니다 ({channel}).") }).to_string());
+        }
+    };
+    match answer {
+        Ok(mut result) => {
+            if STREAM_CHANNELS.contains(&channel) {
+                stream_answer(app, channel, &args, &mut result);
             }
-            Err(error) => cors_json(StatusCode::OK, serde_json::json!({ "ok": false, "error": error }).to_string()),
-        };
+            files::rewrite_file_urls(&mut result, app.port);
+            cors_json(StatusCode::OK, serde_json::json!({ "ok": true, "result": result }).to_string())
+        }
+        Err(error) => cors_json(StatusCode::OK, serde_json::json!({ "ok": false, "error": error }).to_string()),
     }
-
-    // Every channel the page uses is answered above (the Node backend is gone).
-    cors_json(StatusCode::OK, serde_json::json!({ "ok": false, "error": format!("지원하지 않는 기능입니다 ({channel}).") }).to_string())
 }
 
 fn player_provider(episode: Option<&Value>) -> bool {
@@ -475,7 +488,7 @@ fn player_provider(episode: Option<&Value>) -> bool {
 fn stream_answer(app: &App, channel: &str, args: &[Value], result: &mut Value) {
     if channel == "provider:resolve" && player_provider(args.first()) {
         let headers = result.get("headers").and_then(Value::as_object).cloned();
-        app.streams.headers.lock().unwrap().set_player(headers);
+        app.streams.headers.lock().set_player(headers);
     }
     let Some(object) = result.as_object_mut() else { return };
     let Some(url) = object.get("url").and_then(Value::as_str).filter(|u| !u.is_empty()).map(str::to_string) else { return };
@@ -508,21 +521,25 @@ fn script_json(value: &Value) -> String {
     value.to_string().replace('<', "\\u003c")
 }
 
-/// src/index.html with the Android parts put in (android-boot.cjs, step 8).
-async fn index_html(app: &App) -> Response<Body> {
-    let mut html = match tokio::fs::read_to_string(app.config.root.join("src").join("index.html")).await {
-        Ok(html) => html,
-        Err(error) => return Response::builder().status(StatusCode::INTERNAL_SERVER_ERROR).body(Body::from(error.to_string())).unwrap(),
-    };
+/// Patches `src/index.html` with Android scripts/styles and returns `(html, missing_markers)`.
+pub(crate) fn patch_index_html(mut html: String, soc: &str) -> (String, Vec<&'static str>) {
+    let mut missing = Vec::new();
     // The Content-Security-Policy, to allow the local server, blobs, media and the inline preload.
     if let Some(start) = html.to_ascii_lowercase().find("<meta http-equiv=\"content-security-policy\"") {
         if let Some(len) = html[start..].find('>') {
             html.replace_range(start..start + len + 1, "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self' http://127.0.0.1:*; img-src 'self' https: http: data: blob:; media-src 'self' https: http: file: blob:; connect-src 'self' https: http: file: blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; font-src 'self' http://127.0.0.1:* file: data: blob:\">");
+        } else {
+            missing.push("content-security-policy-close");
         }
+    } else {
+        missing.push("content-security-policy");
     }
-    let replace_once = |html: &mut String, from: &str, to: &str| {
+    let mut replace_once = |html: &mut String, from: &'static str, to: &str| {
         if let Some(at) = html.find(from) {
             html.replace_range(at..at + from.len(), to);
+        } else {
+            log::warn!("[index_html] injection marker not found: {from}");
+            missing.push(from);
         }
     };
     replace_once(
@@ -532,13 +549,26 @@ async fn index_html(app: &App) -> Response<Body> {
     );
     replace_once(&mut html, "</head>", "  <link rel=\"stylesheet\" href=\"/__lilac_android.css\" />\n</head>");
     // The phone's chip, for the Snapdragon picture path (after anime4k.js, before player.js).
-    let soc = script_json(&device_soc(app).await);
     replace_once(
         &mut html,
         "<script src=\"anime4k.js\"></script>",
         &format!("<script src=\"anime4k.js\"></script>\n  <script>window.__lilacSoc={soc};</script>\n  <script src=\"/__lilac_snapdragon.js\"></script>"),
     );
     replace_once(&mut html, "</body>", "  <script src=\"/__lilac_gestures.js\"></script>\n</body>");
+    (html, missing)
+}
+
+/// src/index.html with the Android parts put in (android-boot.cjs, step 8).
+async fn index_html(app: &App) -> Response<Body> {
+    let html = match tokio::fs::read_to_string(app.config.root.join("src").join("index.html")).await {
+        Ok(html) => html,
+        Err(error) => return Response::builder().status(StatusCode::INTERNAL_SERVER_ERROR).body(Body::from(error.to_string())).unwrap(),
+    };
+    let soc = script_json(&device_soc(app).await);
+    let (html, missing) = patch_index_html(html, &soc);
+    if !missing.is_empty() {
+        log::warn!("[index_html] missing markers: {:?}", missing);
+    }
     Response::builder()
         .header("Content-Type", "text/html; charset=utf-8")
         .header("Cache-Control", "no-cache")
@@ -668,7 +698,7 @@ fn write_storage_copy(app: &App, raw: &[u8]) -> Result<(), String> {
     if !valid_storage(&saved) {
         return Err("bad storage copy".into());
     }
-    let _guard = app.storage_lock.lock().unwrap();
+    let _guard = app.storage_lock.lock();
     let current = read_storage_copy(app);
     let rev = |v: &Value| v.get("rev").and_then(Value::as_f64).unwrap_or(f64::MIN);
     if !current.is_null() && rev(&current) > rev(&saved) {
@@ -822,5 +852,19 @@ mod tests {
         assert!(!ech_allowed("https://evil.com"));
         assert!(!ech_allowed("https://ohli24.com.evil.com"));
         assert!(!ech_allowed("file:///x"));
+    }
+
+    #[test]
+    fn index_html_markers_present() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("app/src/main/assets/nodejs-project/src/index.html");
+        let raw = std::fs::read_to_string(&path).expect("read index.html");
+        let (patched, missing) = patch_index_html(raw, "null");
+        assert!(missing.is_empty(), "missing index.html markers: {missing:?}");
+        assert!(patched.contains("/__lilac_storage.js"));
+        assert!(patched.contains("/__lilac_preload.js"));
+        assert!(patched.contains("/__lilac_snapdragon.js"));
+        assert!(patched.contains("/__lilac_gestures.js"));
     }
 }

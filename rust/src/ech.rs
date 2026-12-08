@@ -24,7 +24,8 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, LazyLock, Mutex};
+use parking_lot::Mutex;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
@@ -290,7 +291,7 @@ fn parse_https_rr(data: &str) -> (Option<Vec<u8>>, Vec<IpAddr>) {
 async fn resolve_ech(client: &reqwest::Client, host: &str, force_refresh: bool) -> Option<HostDns> {
     let key = host.to_ascii_lowercase();
     if !force_refresh {
-        if let Some(entry) = DNS_CACHE.lock().unwrap().get(&key).cloned() {
+        if let Some(entry) = DNS_CACHE.lock().get(&key).cloned() {
             if entry.expires > Instant::now() {
                 return (!entry.ech_configs.is_empty() && !entry.ips.is_empty()).then_some(entry);
             }
@@ -321,7 +322,7 @@ async fn resolve_ech(client: &reqwest::Client, host: &str, force_refresh: bool) 
 
     let Some(ech_bytes) = ech_configs else {
         // Cache negative result briefly so non-ECH hosts don't pay a DoH roundtrip on every call.
-        DNS_CACHE.lock().unwrap().insert(key, HostDns { ech_configs: Vec::new(), ips: Vec::new(), expires: Instant::now() + Duration::from_secs(300) });
+        DNS_CACHE.lock().insert(key, HostDns { ech_configs: Vec::new(), ips: Vec::new(), expires: Instant::now() + Duration::from_secs(300) });
         return None;
     };
 
@@ -344,7 +345,7 @@ async fn resolve_ech(client: &reqwest::Client, host: &str, force_refresh: bool) 
     }
 
     let entry = HostDns { ech_configs: ech_bytes, ips, expires: Instant::now() + Duration::from_secs(ttl) };
-    DNS_CACHE.lock().unwrap().insert(key, entry.clone());
+    DNS_CACHE.lock().insert(key, entry.clone());
     Some(entry)
 }
 

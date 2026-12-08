@@ -10,7 +10,8 @@ use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use parking_lot::Mutex;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 const PARALLEL: usize = 2;
@@ -47,7 +48,7 @@ pub fn stop(app: &App) {
     let s = state(app);
     s.generation.fetch_add(1, Ordering::SeqCst);
     s.idle.fetch_add(1, Ordering::SeqCst);
-    let had = s.server.lock().unwrap().take().is_some();
+    let had = s.server.lock().take().is_some();
     if had || s.loading.load(Ordering::SeqCst) {
         app.bridge.send("/localai/stop", json!({}));
     }
@@ -55,7 +56,7 @@ pub fn stop(app: &App) {
 
 /// A model about to be removed: its server stops.
 pub fn release(app: &App, file: &Path) {
-    let running = state(app).server.lock().unwrap().as_ref().is_some_and(|s| s.model == file);
+    let running = state(app).server.lock().as_ref().is_some_and(|s| s.model == file);
     if running {
         stop(app);
     }
@@ -272,13 +273,13 @@ async fn start(app: &Arc<App>, model: &Value, status: &(dyn Fn(String) + Sync)) 
     let s = state(app);
     let file = local::path_of(app, model);
     let _one = s.start.lock().await;
-    let running = s.server.lock().unwrap().clone();
+    let running = s.server.lock().clone();
     if let Some(server) = running.filter(|r| r.model == file) {
         if healthy(app, server.port, 1200).await {
             touch(app);
             return Ok(server);
         }
-        *s.server.lock().unwrap() = None;
+        *s.server.lock() = None;
     }
     stop(app);
     if !file.exists() {
@@ -289,7 +290,7 @@ async fn start(app: &Arc<App>, model: &Value, status: &(dyn Fn(String) + Sync)) 
     let result = start_android(app, model, &file, generation, status).await;
     s.loading.store(false, Ordering::SeqCst);
     let server = result?;
-    *s.server.lock().unwrap() = Some(server.clone());
+    *s.server.lock() = Some(server.clone());
     touch(app);
     Ok(server)
 }
@@ -681,7 +682,7 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
     let total = job.texts.len();
     (job.progress)(0, total);
     let worker = || async {
-        while fatal.lock().unwrap().is_none() && !job.abort.is() {
+        while fatal.lock().is_none() && !job.abort.is() {
             let Some(index) = (job.pick)() else { break };
             let source = &job.texts[index];
             let body = if language_input {
@@ -725,16 +726,16 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
                     let st = bridge(app, "/localai/status", json!({ "runId": server.run_id, "logOffset": 0 })).await.ok();
                     if st.as_ref().is_some_and(|st| st.get("exited").is_some_and(truthy)) {
                         let st = st.unwrap_or_default();
-                        *s.server.lock().unwrap() = None;
-                        *fatal.lock().unwrap() = Some(if st.get("killedBySystem").is_some_and(truthy) {
+                        *s.server.lock() = None;
+                        *fatal.lock() = Some(if st.get("killedBySystem").is_some_and(truthy) {
                             format!("기기 메모리 부족으로 로컬 AI가 종료되었습니다. {}", smaller_advice(app, &model, "다른 앱을 닫는 것"))
                         } else {
                             let why = st.get("error").filter(|v| truthy(v)).map(|v| js_string(Some(v))).unwrap_or_else(|| format!("code {}", js_string(st.get("exitCode"))));
                             format!("로컬 AI(llama.cpp)가 예기치 않게 종료되었습니다 ({why}).")
                         });
                     }
-                    if s.server.lock().unwrap().is_none() {
-                        fatal.lock().unwrap().get_or_insert(error);
+                    if s.server.lock().is_none() {
+                        fatal.lock().get_or_insert(error);
                     }
                 }
             }
@@ -743,7 +744,7 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
         }
     };
     futures_util::future::join_all((0..PARALLEL).map(|_| worker())).await;
-    let fatal = fatal.into_inner().unwrap();
+    let fatal = fatal.into_inner();
     match fatal {
         Some(error) if translated.load(Ordering::SeqCst) == 0 => Err(error),
         _ => Ok(translated.load(Ordering::SeqCst)),

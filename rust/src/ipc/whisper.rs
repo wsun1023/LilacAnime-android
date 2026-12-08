@@ -12,7 +12,8 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use parking_lot::Mutex;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 struct Model {
@@ -75,7 +76,7 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
         }
         "whisper:jump" => {
             let seconds = js_number(args.first());
-            let run = state(app).current.lock().unwrap().clone();
+            let run = state(app).current.lock().clone();
             if let Some(run) = run {
                 run.jump(if seconds.is_nan() { 0.0 } else { seconds });
             }
@@ -111,8 +112,8 @@ fn picked(app: &App) -> String {
 }
 
 fn status(app: &App) -> Value {
-    let downloads = state(app).downloads.lock().unwrap();
-    let running = state(app).current.lock().unwrap().as_ref().map(|run| run.key.clone());
+    let downloads = state(app).downloads.lock();
+    let running = state(app).current.lock().as_ref().map(|run| run.key.clone());
     let models: Vec<Value> = MODELS
         .iter()
         .map(|m| {
@@ -147,7 +148,7 @@ async fn download(app: &Arc<App>, id: &str) -> Answer {
         return Ok(status(app));
     }
     let mut done = {
-        let mut downloads = state(app).downloads.lock().unwrap();
+        let mut downloads = state(app).downloads.lock();
         match downloads.get(id) {
             Some(running) => running.clone(),
             None => {
@@ -156,7 +157,7 @@ async fn download(app: &Arc<App>, id: &str) -> Answer {
                 let (app, id) = (app.clone(), id.to_string());
                 tokio::spawn(async move {
                     let result = fetch_model(&app, &id).await;
-                    state(&app).downloads.lock().unwrap().remove(&id);
+                    state(&app).downloads.lock().remove(&id);
                     let _ = tx.send(Some(result));
                 });
                 rx
@@ -324,21 +325,21 @@ struct Run {
 impl Run {
     fn jump(&self, time: f64) {
         // Done already, or just ahead of where it is (it gets there in a moment): nothing to move.
-        let reached = *self.reached.lock().unwrap();
-        if self.done.lock().unwrap().has(time) || reached.is_some_and(|r| time >= r && time - r < 45.0) {
+        let reached = *self.reached.lock();
+        if self.done.lock().has(time) || reached.is_some_and(|r| time >= r && time - r < 45.0) {
             return;
         }
-        *self.target.lock().unwrap() = Some((time - 2.0).max(0.0));
-        if let Some(piece) = &*self.piece.lock().unwrap() {
+        *self.target.lock() = Some((time - 2.0).max(0.0));
+        if let Some(piece) = &*self.piece.lock() {
             piece.abort();
         }
     }
 }
 
 fn cancel(app: &App) {
-    if let Some(run) = state(app).current.lock().unwrap().take() {
+    if let Some(run) = state(app).current.lock().take() {
         run.abort.abort();
-        if let Some(piece) = &*run.piece.lock().unwrap() {
+        if let Some(piece) = &*run.piece.lock() {
             piece.abort();
         }
     }
@@ -365,7 +366,7 @@ fn result(file: &Path, lines: usize, complete: bool) -> Value {
 /// (whisper:progress, {kind: 'run', id, ...}): {lines}, {at, done, duration}, {partial, count}, {status}.
 async fn transcribe(app: &Arc<App>, request: &Value) -> Answer {
     let background = request.get("background") == Some(&json!(true));
-    if background && state(app).current.lock().unwrap().as_ref().is_some_and(|run| !run.background) {
+    if background && state(app).current.lock().as_ref().is_some_and(|run| !run.background) {
         return Ok(json!({ "busy": true }));
     }
     if !runtime() {
@@ -389,7 +390,7 @@ async fn transcribe(app: &Arc<App>, request: &Value) -> Answer {
     }
     cancel(app);
     let run = Arc::new(Run { key, background, abort: Abort::default(), piece: Mutex::new(None), target: Mutex::new(None), reached: Mutex::new(None), done: Mutex::new(Spans::default()) });
-    *state(app).current.lock().unwrap() = Some(run.clone());
+    *state(app).current.lock() = Some(run.clone());
     let headers = request.get("headers").and_then(Value::as_object).cloned().unwrap_or_default();
     let duration = js_number(request.get("duration"));
     let start_at = js_number(request.get("startAt"));
@@ -407,7 +408,7 @@ async fn transcribe(app: &Arc<App>, request: &Value) -> Answer {
     let outcome = work.all(&video, if start_at.is_nan() { 0.0 } else { start_at }).await;
     let _ = std::fs::remove_dir_all(&work.dir);
     {
-        let mut current = state(app).current.lock().unwrap();
+        let mut current = state(app).current.lock();
         if current.as_ref().is_some_and(|c| Arc::ptr_eq(c, &run)) {
             *current = None;
         }
@@ -493,28 +494,28 @@ impl Work<'_> {
         let mut target = if start_at > 60.0 { (start_at - 5.0).max(0.0) } else { 0.0 };
         loop {
             let gap = {
-                let done = self.run.done.lock().unwrap();
+                let done = self.run.done.lock();
                 done.gap_from(target, self.duration).or_else(|| done.gap_from(0.0, self.duration))
             };
             let Some((start, to)) = gap else { break };
             let piece = Arc::new(Abort::default());
-            *self.run.piece.lock().unwrap() = Some(piece.clone());
-            *self.run.reached.lock().unwrap() = Some(start);
+            *self.run.piece.lock() = Some(piece.clone());
+            *self.run.reached.lock() = Some(start);
             if self.run.abort.is() {
                 piece.abort();
             }
             let mut reached = start;
             let outcome = self.part(&input, start, to, &piece, &mut reached).await;
-            *self.run.piece.lock().unwrap() = None;
+            *self.run.piece.lock() = None;
             match outcome {
                 Ok(()) => {
                     // Read to its end: the part is done to there (to the end of the episode when it had none).
                     let end = if to > 0.0 { to } else { f64::INFINITY };
-                    self.run.done.lock().unwrap().add(reached, end);
+                    self.run.done.lock().add(reached, end);
                     target = end;
                 }
                 Err(error) => {
-                    let jumped = self.run.target.lock().unwrap().take();
+                    let jumped = self.run.target.lock().take();
                     match jumped {
                         Some(time) if !self.run.abort.is() && piece.is() => target = time,
                         _ => return Err(if self.run.abort.is() { canceled() } else { error }),
@@ -619,10 +620,10 @@ impl Work<'_> {
             }
             let at = js_number(state.get("reached"));
             if at.is_finite() && at > *reached {
-                self.run.done.lock().unwrap().add(*reached, at);
+                self.run.done.lock().add(*reached, at);
                 *reached = at;
-                *self.run.reached.lock().unwrap() = Some(at);
-                let length = self.run.done.lock().unwrap().length(self.duration);
+                *self.run.reached.lock() = Some(at);
+                let length = self.run.done.lock().length(self.duration);
                 self.event(json!({ "at": json_number(at), "done": json_number(length), "duration": json_number(self.duration) }));
                 self.write_partial();
             } else if added {

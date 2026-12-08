@@ -772,6 +772,7 @@ dependencies = [
  "jni",
  "libc",
  "log",
+ "parking_lot",
  "percent-encoding",
  "regex",
  "reqwest",

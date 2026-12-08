@@ -16,7 +16,8 @@ use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use parking_lot::Mutex;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 const FILE: &str = "display-title-cache.json";
@@ -51,7 +52,7 @@ pub fn store(app: &App) -> Map<String, Value> {
 }
 
 pub fn with_store<T>(app: &App, f: impl FnOnce(&mut Map<String, Value>) -> T) -> T {
-    let mut slot = display(app).store.lock().unwrap();
+    let mut slot = display(app).store.lock();
     let store = slot.get_or_insert_with(|| read_cache(app, FILE));
     f(store)
 }
@@ -375,7 +376,7 @@ fn entry_of(item: &Value) -> Entry {
 async fn anissia_catalog(app: &Arc<App>) -> Result<Value, String> {
     const CATALOG: &str = "anissia-catalog.json";
     let known = {
-        let mut slot = display(app).anissia.lock().unwrap();
+        let mut slot = display(app).anissia.lock();
         if slot.is_none() {
             *slot = Some(Value::Object(read_cache(app, CATALOG))).filter(|v| v.as_object().is_some_and(|o| !o.is_empty()));
         }
@@ -388,7 +389,7 @@ async fn anissia_catalog(app: &Arc<App>) -> Result<Value, String> {
         }
     }
     let load = {
-        let mut slot = display(app).anissia_load.lock().unwrap();
+        let mut slot = display(app).anissia_load.lock();
         match slot.as_ref() {
             Some(load) => load.clone(),
             None => {
@@ -420,12 +421,12 @@ async fn anissia_catalog(app: &Arc<App>) -> Result<Value, String> {
                         }
                         let items: Vec<Value> = items.into_values().collect();
                         let data = json!({ "time": json_number(now_ms()), "items": items });
-                        *display(&owner).anissia.lock().unwrap() = Some(data.clone());
+                        *display(&owner).anissia.lock() = Some(data.clone());
                         write_cache(&owner, CATALOG, data.as_object().unwrap_or(&Map::new()));
                         Ok(Value::Array(items))
                     }
                     .await;
-                    *display(&owner).anissia_load.lock().unwrap() = None;
+                    *display(&owner).anissia_load.lock() = None;
                     result
                 }
                 .boxed()
@@ -437,7 +438,7 @@ async fn anissia_catalog(app: &Arc<App>) -> Result<Value, String> {
     };
     match load.await {
         Ok(items) => Ok(items),
-        Err(e) => items_of(&display(app).anissia.lock().unwrap().clone()).ok_or(e),
+        Err(e) => items_of(&display(app).anissia.lock().clone()).ok_or(e),
     }
 }
 
@@ -714,7 +715,7 @@ pub async fn variants(app: &Arc<App>, query: &str) -> Result<Vec<String>, String
         return Ok(Vec::new());
     }
     let work = {
-        let mut cache = display(app).variants.lock().unwrap();
+        let mut cache = display(app).variants.lock();
         match cache.get(&text).filter(|(at, _)| now_ms() - at < 300_000.0) {
             Some((_, work)) => work.clone(),
             None => {
@@ -725,7 +726,7 @@ pub async fn variants(app: &Arc<App>, query: &str) -> Result<Vec<String>, String
                 let work: Variants = async move {
                     let result = lookup_variants(&owner, &wanted).await;
                     if result.is_err() {
-                        display(&owner).variants.lock().unwrap().remove(&wanted);
+                        display(&owner).variants.lock().remove(&wanted);
                     }
                     result
                 }

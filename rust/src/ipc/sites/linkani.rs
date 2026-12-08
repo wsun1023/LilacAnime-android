@@ -402,4 +402,35 @@ mod tests {
         assert_eq!(list[0]["score"], json!(8.5));
         assert_eq!(list[0]["images"]["webp"]["large_image_url"], json!(format!("{WEB}/p.jpg")));
     }
+
+    #[test]
+    fn html_fixture_resilience() {
+        assert!(items("").is_empty());
+        assert!(items("<html><body><div>no cards here</div></body></html>").is_empty());
+        let fixture = r#"
+            <div class="vod-list">
+                <div class="vod-item">
+                    <a href="/ani/501/"><img src="https://cdn.example/a.webp" /></a>
+                    <div class="vod-item-title">장송의 프리렌</div>
+                    <div class="vod-item-desc">28화 2023</div>
+                </div>
+                <div class="vod-item">
+                    <a href="/not-ani/999/"></a>
+                    <div class="vod-item-title">무시됨</div>
+                </div>
+                <div class="vod-item">
+                    <a href="/ani/502/"><div data-original="/b.jpg"></div></a>
+                    <div class="vod-item-title">던전밥</div>
+                    <div class="vod-item-desc">24 / 24 2024</div>
+                    <span class="vod-item-score">N/A</span>
+                </div>
+            </div>
+        "#;
+        let parsed = items(fixture);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0]["title"], json!("장송의 프리렌"));
+        assert_eq!(parsed[0]["year"], json!("2023"));
+        assert_eq!(parsed[1]["title"], json!("던전밥"));
+        assert_eq!(parsed[1]["availableEpisodes"], json!(24));
+    }
 }

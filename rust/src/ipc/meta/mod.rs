@@ -16,7 +16,8 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::time::Duration;
 use titles::{compare_key, compare_key_of, has_hangul, js_len, js_trim};
 
@@ -241,7 +242,7 @@ pub(crate) fn write_cache(app: &App, name: &str, data: &Map<String, Value>) {
     let number = meta(app).write_number.fetch_add(1, Ordering::SeqCst) + 1;
     let written = meta(app).written.clone();
     tokio::task::spawn_blocking(move || {
-        let mut written = written.lock().unwrap();
+        let mut written = written.lock();
         if written.get(&file).is_some_and(|&n| n > number) {
             return;
         }
@@ -270,7 +271,7 @@ async fn overview(app: &App, anime: &Map<String, Value>) -> Result<Value, ApiErr
     }
     let key = work_key(anime);
     {
-        let mut disk = meta(app).overview.lock().unwrap();
+        let mut disk = meta(app).overview.lock();
         let data = disk.get_or_insert_with(|| read_cache(app, "tmdb-overview-cache.json"));
         if let Some(entry) = cached_entry(data, &key, |e| if e.get("text").is_some_and(truthy) { 30.0 } else { 7.0 }) {
             return Ok(entry.get("text").cloned().unwrap_or(Value::Null));
@@ -322,7 +323,7 @@ async fn overview(app: &App, anime: &Map<String, Value>) -> Result<Value, ApiErr
     if !has_hangul(&story) {
         story.clear();
     }
-    let mut disk = meta(app).overview.lock().unwrap();
+    let mut disk = meta(app).overview.lock();
     let data = disk.get_or_insert_with(Map::new);
     data.insert(key, json!({ "text": story, "time": json_number(now_ms()) }));
     write_cache(app, "tmdb-overview-cache.json", data);
@@ -344,7 +345,7 @@ async fn artwork(app: &App, anime: &Map<String, Value>) -> Result<Value, ApiErro
         if anime.get("anilistId").is_some_and(truthy) { ":al" } else { "" }
     );
     {
-        let mut disk = meta(app).artwork.lock().unwrap();
+        let mut disk = meta(app).artwork.lock();
         let data = disk.get_or_insert_with(|| read_cache(app, "artwork-cache.json"));
         let entry = data.get(&key).filter(|e| truthy(e) && e.get("logos").is_some_and(Value::is_array));
         if let Some(entry) = entry {
@@ -397,7 +398,7 @@ async fn artwork(app: &App, anime: &Map<String, Value>) -> Result<Value, ApiErro
         };
     }
     if !banner.is_empty() || !logos.is_empty() || answered {
-        let mut disk = meta(app).artwork.lock().unwrap();
+        let mut disk = meta(app).artwork.lock();
         let data = disk.get_or_insert_with(Map::new);
         data.insert(key, json!({ "banner": banner, "logos": logos, "time": json_number(now_ms()) }));
         write_cache(app, "artwork-cache.json", data);
@@ -566,7 +567,7 @@ fn episode_number(title: &str) -> Option<f64> {
 async fn thumbnails(app: &Arc<App>, anime: Map<String, Value>) -> Result<Value, String> {
     let key = format!("{}|{}", js_string(anime.get("provider")), js_string(work_id(&anime)));
     let work = {
-        let mut thumbs = meta(app).thumbs.lock().unwrap();
+        let mut thumbs = meta(app).thumbs.lock();
         match thumbs.get(&key) {
             Some((_, work)) => work.clone(),
             None => {
@@ -575,7 +576,7 @@ async fn thumbnails(app: &Arc<App>, anime: Map<String, Value>) -> Result<Value, 
                 let task = tokio::spawn(async move {
                     let result = episode_thumbnails(&owner, &anime).await;
                     if result.is_err() {
-                        let mut thumbs = meta(&owner).thumbs.lock().unwrap();
+                        let mut thumbs = meta(&owner).thumbs.lock();
                         if thumbs.get(&key_owned).is_some_and(|(n, _)| *n == id) {
                             thumbs.remove(&key_owned);
                         }
@@ -773,7 +774,7 @@ async fn extras(app: &Arc<App>, anime: Map<String, Value>) -> Result<Value, Stri
         if anime.get("title_japanese").is_some_and(truthy) { "ja" } else { "" }
     );
     let work = {
-        let mut cache = meta(app).extras.lock().unwrap();
+        let mut cache = meta(app).extras.lock();
         match cache.get(&key).filter(|(at, _, _)| now_ms() - at < 30.0 * 60000.0) {
             Some((_, _, work)) => work.clone(),
             None => {
@@ -782,7 +783,7 @@ async fn extras(app: &Arc<App>, anime: Map<String, Value>) -> Result<Value, Stri
                 let task = tokio::spawn(async move {
                     let result = load_extras(&owner, &anime).await;
                     if result.is_err() {
-                        let mut cache = meta(&owner).extras.lock().unwrap();
+                        let mut cache = meta(&owner).extras.lock();
                         if cache.get(&key_owned).is_some_and(|(_, n, _)| *n == id) {
                             cache.shift_remove(&key_owned);
                         }

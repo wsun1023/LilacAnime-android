@@ -9,7 +9,8 @@ use crate::server::App;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 
@@ -161,7 +162,7 @@ pub fn models(app: &App) -> Vec<Value> {
         Some(Value::Object(map)) => map,
         _ => Map::new(),
     };
-    let downloads = app.ipc.translate.local.downloads.lock().unwrap().iter().map(|(k, v)| (k.clone(), (v.0, v.1))).collect::<HashMap<_, _>>();
+    let downloads = app.ipc.translate.local.downloads.lock().iter().map(|(k, v)| (k.clone(), (v.0, v.1))).collect::<HashMap<_, _>>();
     let memory = memory();
     let mut list = android_presets();
     for item in added(app) {
@@ -279,7 +280,7 @@ pub async fn install_model(app: &App, id: &str, progress: &(dyn Fn(f64, f64) + S
     let size = model["size"].as_f64().unwrap_or(0.0);
     let abort = Arc::new(Abort::default());
     {
-        let mut downloads = app.ipc.translate.local.downloads.lock().unwrap();
+        let mut downloads = app.ipc.translate.local.downloads.lock();
         if downloads.contains_key(id) {
             return Err("이미 받는 중입니다.".into());
         }
@@ -288,7 +289,7 @@ pub async fn install_model(app: &App, id: &str, progress: &(dyn Fn(f64, f64) + S
     let url = format!("https://huggingface.co/{}/resolve/main/{}?download=true", js_string(model.get("repo")), crate::files::encode_component(&js_string(model.get("file"))));
     let report = |done: f64, total: f64| {
         let total = if total != 0.0 { total } else { size };
-        if let Some(entry) = app.ipc.translate.local.downloads.lock().unwrap().get_mut(id) {
+        if let Some(entry) = app.ipc.translate.local.downloads.lock().get_mut(id) {
             entry.0 = done;
             entry.1 = total;
         }
@@ -299,7 +300,7 @@ pub async fn install_model(app: &App, id: &str, progress: &(dyn Fn(f64, f64) + S
         result = download(app, &url, &target, &report) => result,
         _ = abort.wait() => Err(String::new()),
     };
-    app.ipc.translate.local.downloads.lock().unwrap().remove(id);
+    app.ipc.translate.local.downloads.lock().remove(id);
     if abort.is() && result.is_err() {
         return Err("받기를 멈췄습니다. 다시 받으면 이어서 받습니다.".into());
     }
@@ -307,7 +308,7 @@ pub async fn install_model(app: &App, id: &str, progress: &(dyn Fn(f64, f64) + S
 }
 
 pub fn cancel_install(app: &App, id: &str) {
-    if let Some(entry) = app.ipc.translate.local.downloads.lock().unwrap().get(id) {
+    if let Some(entry) = app.ipc.translate.local.downloads.lock().get(id) {
         entry.2.abort();
     }
 }

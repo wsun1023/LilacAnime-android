@@ -24,7 +24,8 @@ mod window;
 
 use crate::server::App;
 use serde_json::Value;
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 
 /// What the ported channels keep between calls.
 #[derive(Default)]

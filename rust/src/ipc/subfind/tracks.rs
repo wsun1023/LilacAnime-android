@@ -13,7 +13,8 @@ use futures_util::future::{BoxFuture, FutureExt, Shared};
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, LazyLock, Mutex};
+use parking_lot::Mutex;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 const DAY: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
@@ -376,13 +377,13 @@ fn anime_titles(anime: &Map<String, Value>) -> Vec<String> {
 }
 
 fn cross_store_get(app: &App, key: &str) -> Option<Value> {
-    let mut slot = state(app).cross_disk.lock().unwrap();
+    let mut slot = state(app).cross_disk.lock();
     let disk = slot.get_or_insert_with(|| read_cache(app, CROSS_SITE_FILE));
     disk.get(key).cloned()
 }
 
 fn cross_store_save(app: &App, key: String, entry: Value) {
-    let mut slot = state(app).cross_disk.lock().unwrap();
+    let mut slot = state(app).cross_disk.lock();
     let disk = slot.get_or_insert_with(|| read_cache(app, CROSS_SITE_FILE));
     disk.insert(key, entry);
     write_cache(app, CROSS_SITE_FILE, disk);
@@ -400,7 +401,7 @@ where
         }
     }
     let future = {
-        let mut pending = state(app).cross_pending.lock().unwrap();
+        let mut pending = state(app).cross_pending.lock();
         if let Some(existing) = pending.get(&key) {
             existing.clone()
         } else {
@@ -420,7 +421,7 @@ where
         }
     };
     let result = future.await;
-    state(app).cross_pending.lock().unwrap().remove(&key);
+    state(app).cross_pending.lock().remove(&key);
     result
 }
 
@@ -534,7 +535,7 @@ pub async fn cross_site_tracks(app: &Arc<App>, anime_in: &Map<String, Value>, ep
     let entry_id = js_number(entry.get("id"));
     let key = format!("{provider}>{}:{}", js_number_format(entry_id), js_number_format(number));
     let future = {
-        let mut cache = state(app).track_cache.lock().unwrap();
+        let mut cache = state(app).track_cache.lock();
         if let Some((at, fut)) = cache.get(&key) {
             if now_ms() - *at < 30.0 * 60.0 * 1000.0 {
                 fut.clone()
@@ -552,7 +553,7 @@ pub async fn cross_site_tracks(app: &Arc<App>, anime_in: &Map<String, Value>, ep
     };
     let result = future.await?;
     if result.get("tracks").and_then(Value::as_array).is_some_and(Vec::is_empty) {
-        let mut cache = state(app).track_cache.lock().unwrap();
+        let mut cache = state(app).track_cache.lock();
         cache.remove(&key);
     }
     Ok(result)
@@ -619,13 +620,13 @@ fn spawn_cross_tracks(app: Arc<App>, provider: String, entry: Value, number: f64
 // --- koreanSiteSubtitles (korean-site-subtitles.json) --------------------------------------------------------------
 
 fn korean_store_get(app: &App, key: &str) -> Option<Value> {
-    let mut slot = state(app).korean_disk.lock().unwrap();
+    let mut slot = state(app).korean_disk.lock();
     let disk = slot.get_or_insert_with(|| read_cache(app, KOREAN_SITE_FILE));
     disk.get(key).cloned()
 }
 
 fn korean_store_save(app: &App, key: String, entry: Value) {
-    let mut slot = state(app).korean_disk.lock().unwrap();
+    let mut slot = state(app).korean_disk.lock();
     let disk = slot.get_or_insert_with(|| read_cache(app, KOREAN_SITE_FILE));
     disk.insert(key, entry);
     write_cache(app, KOREAN_SITE_FILE, disk);
@@ -634,7 +635,7 @@ fn korean_store_save(app: &App, key: String, entry: Value) {
 async fn korean_site_detail(app: &Arc<App>, site: &str, ref_id: &str) -> Result<Value, String> {
     let key = format!("{site}:{ref_id}");
     let future = {
-        let mut details = state(app).korean_details.lock().unwrap();
+        let mut details = state(app).korean_details.lock();
         if let Some((at, fut)) = details.get(&key) {
             if now_ms() - *at < 10.0 * 60.0 * 1000.0 {
                 fut.clone()
@@ -652,7 +653,7 @@ async fn korean_site_detail(app: &Arc<App>, site: &str, ref_id: &str) -> Result<
     };
     let res = future.await;
     if res.is_err() {
-        state(app).korean_details.lock().unwrap().remove(&key);
+        state(app).korean_details.lock().remove(&key);
     }
     res
 }
@@ -707,7 +708,7 @@ async fn korean_site_show(app: &Arc<App>, site: &str, work_anilist: i64, work_na
         }
     }
     let future = {
-        let mut pending = state(app).korean_pending.lock().unwrap();
+        let mut pending = state(app).korean_pending.lock();
         if let Some(existing) = pending.get(&key) {
             existing.clone()
         } else {
@@ -780,7 +781,7 @@ async fn korean_site_show(app: &Arc<App>, site: &str, work_anilist: i64, work_na
         }
     };
     let res = future.await.ok().flatten();
-    state(app).korean_pending.lock().unwrap().remove(&key);
+    state(app).korean_pending.lock().remove(&key);
     res.and_then(|v| v.as_str().map(str::to_string))
 }
 
@@ -791,7 +792,7 @@ async fn korean_site_track(app: &Arc<App>, site: &str, work_anilist: i64, work_n
     let ep = episode_of(episodes, number)?;
     let key = format!("{site}:{ref_id}:{}", js_number_format(number));
     let future = {
-        let mut files = state(app).korean_files.lock().unwrap();
+        let mut files = state(app).korean_files.lock();
         if let Some((at, fut)) = files.get(&key) {
             if now_ms() - *at < 30.0 * 60.0 * 1000.0 {
                 fut.clone()
@@ -809,7 +810,7 @@ async fn korean_site_track(app: &Arc<App>, site: &str, work_anilist: i64, work_n
     };
     let result = future.await.ok().filter(|v| !v.is_null());
     if result.is_none() {
-        state(app).korean_files.lock().unwrap().remove(&key);
+        state(app).korean_files.lock().remove(&key);
     }
     result
 }

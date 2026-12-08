@@ -12,7 +12,8 @@ use axum::http::{HeaderMap, Method, Response, StatusCode};
 use futures_util::TryStreamExt;
 use serde_json::{json, Map, Value};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Playlists read whole to be rewritten; anything larger is relayed as it comes.
@@ -117,7 +118,7 @@ fn token() -> String {
 /// The gateway's base address (`http://<ip>:<port>/c/<token>`), started when it is not running on this network yet.
 fn ensure(app: &Arc<App>) -> Result<String, String> {
     let ip = lan_ip()?;
-    let mut running = app.ipc.cast.running.lock().unwrap();
+    let mut running = app.ipc.cast.running.lock();
     if let Some(current) = running.as_ref() {
         if current.ip == ip {
             return Ok(current.origin.clone());
@@ -222,7 +223,7 @@ fn note(app: &App, method: &Method, target: &str, response: &Response<Body>) {
     let kind = response.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("-");
     let line = format!("{method} {} {name} [{kind}]", response.status().as_u16());
     log::info!("[cast] {line}");
-    let mut recent = state.recent.lock().unwrap();
+    let mut recent = state.recent.lock();
     recent.push_back(line);
     while recent.len() > 6 {
         recent.pop_front();
@@ -232,12 +233,12 @@ fn note(app: &App, method: &Method, target: &str, response: &Response<Body>) {
 /// cast:stats: the receiver's requests so far (PoC diagnostics).
 pub fn stats(app: &App) -> Answer {
     let state = &app.ipc.cast;
-    let recent: Vec<String> = state.recent.lock().unwrap().iter().cloned().collect();
+    let recent: Vec<String> = state.recent.lock().iter().cloned().collect();
     Ok(json!({ "hits": state.hits.load(std::sync::atomic::Ordering::Relaxed), "recent": recent }))
 }
 
 fn subtitle_file(app: &App, name: &str) -> Response<Body> {
-    let (rev, vtt) = app.ipc.cast.subtitle.lock().unwrap().clone();
+    let (rev, vtt) = app.ipc.cast.subtitle.lock().clone();
     if rev == 0 || name != format!("{rev}.vtt") {
         return status_only(StatusCode::NOT_FOUND);
     }
@@ -252,7 +253,7 @@ fn subtitle_file(app: &App, name: &str) -> Response<Body> {
 fn keep_subtitle(app: &App, origin: &str, subtitle: Option<&Value>) -> Option<Value> {
     let subtitle = subtitle?.as_object()?;
     let vtt = subtitle.get("vtt").and_then(Value::as_str).filter(|v| v.trim_start_matches('\u{feff}').starts_with("WEBVTT"))?;
-    let mut kept = app.ipc.cast.subtitle.lock().unwrap();
+    let mut kept = app.ipc.cast.subtitle.lock();
     kept.0 += 1;
     kept.1 = vtt.to_string();
     Some(json!({
@@ -443,13 +444,13 @@ pub async fn load(app: &Arc<App>, request: Option<&Value>) -> Answer {
     }
     let origin = ensure(app)?;
     app.ipc.cast.hits.store(0, std::sync::atomic::Ordering::Relaxed);
-    app.ipc.cast.recent.lock().unwrap().clear();
+    app.ipc.cast.recent.lock().clear();
     app.ipc.cast.ts_segments.store(false, std::sync::atomic::Ordering::Relaxed);
     let url = receiver_url(app, &origin, &src).ok_or_else(|| "이 영상은 TV로 보낼 수 없습니다.".to_string())?;
     let decoded = percent_encoding::percent_decode_str(&url).decode_utf8_lossy().to_ascii_lowercase();
     let hls = request.get("hls").is_some_and(truthy) || decoded.contains(".m3u8") || decoded.contains("/__flix/");
     let hid = url::Url::parse(&url).ok().and_then(|u| u.query_pairs().find(|(k, _)| k == "h").map(|(_, v)| v.into_owned()));
-    app.streams.headers.lock().unwrap().set_cast(Some(hid.unwrap_or_default()));
+    app.streams.headers.lock().set_cast(Some(hid.unwrap_or_default()));
     let mut payload = json!({
         "url": url,
         "src": src,
@@ -481,10 +482,10 @@ pub async fn load(app: &Arc<App>, request: Option<&Value>) -> Answer {
 
 /// cast:stop: the gateway closed (the receiver keeps what it has buffered).
 pub fn stop(app: &App) -> Answer {
-    if let Some(running) = app.ipc.cast.running.lock().unwrap().take() {
+    if let Some(running) = app.ipc.cast.running.lock().take() {
         let _ = running.stop.send(());
     }
-    app.streams.headers.lock().unwrap().set_cast(None);
+    app.streams.headers.lock().set_cast(None);
     Ok(Value::Bool(true))
 }
 

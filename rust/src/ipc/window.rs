@@ -24,14 +24,14 @@ fn paint(app: &App, state: &WindowButtons) {
 }
 
 pub fn theme(app: &App, light: bool) -> Answer {
-    let mut state = app.ipc.window.lock().unwrap();
+    let mut state = app.ipc.window.lock();
     state.light = light;
     paint(app, &state);
     Ok(Value::Null)
 }
 
 pub fn buttons(app: &App, mode: &str) -> Answer {
-    let mut state = app.ipc.window.lock().unwrap();
+    let mut state = app.ipc.window.lock();
     state.mode = match mode {
         "player" => "player",
         "hidden" => "hidden",
@@ -50,7 +50,7 @@ pub fn fullscreen(app: &App, enabled: bool) -> Answer {
 pub fn stream_use(app: &App, episode: &Value, stream: &Value) -> Answer {
     let player = matches!(episode.get("provider").and_then(Value::as_str), Some("miruro") | Some("ohli24"));
     let headers = if player { stream.get("headers").and_then(Value::as_object).cloned() } else { None };
-    app.streams.headers.lock().unwrap().set_player(headers);
+    app.streams.headers.lock().set_player(headers);
     Ok(Value::Bool(true))
 }
 
@@ -67,13 +67,13 @@ fn read_desktop(app: &App) -> serde_json::Map<String, Value> {
 }
 
 pub fn desktop_settings(app: &App) -> Answer {
-    let _guard = app.ipc.desktop.lock().unwrap();
+    let _guard = app.ipc.desktop.lock();
     let state = read_desktop(app);
     Ok(json!({ "trayEnabled": state.get("trayEnabled").is_some_and(truthy) }))
 }
 
 pub fn desktop_tray(app: &App, enabled: bool) -> Answer {
-    let _guard = app.ipc.desktop.lock().unwrap();
+    let _guard = app.ipc.desktop.lock();
     let mut state = read_desktop(app);
     state.insert("trayEnabled".into(), Value::Bool(enabled));
     let file = desktop_file(app);

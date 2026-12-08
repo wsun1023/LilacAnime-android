@@ -53,7 +53,7 @@ fn exists(value: &Value) -> bool {
 
 /// The store, read from disk the first time.
 fn with_data<T>(app: &App, f: impl FnOnce(&mut Data) -> T) -> T {
-    let mut guard = app.ipc.subtitles.lock().unwrap();
+    let mut guard = app.ipc.subtitles.lock();
     let data = guard.get_or_insert_with(|| {
         std::fs::read(store_file(app))
             .ok()

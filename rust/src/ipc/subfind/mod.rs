@@ -20,7 +20,8 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use parking_lot::Mutex;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use unicode_normalization::UnicodeNormalization;
 
@@ -39,7 +40,7 @@ fn state(app: &App) -> &State {
 }
 
 pub fn clear_korean_title_cache(app: &App) {
-    state(app).korean_titles.lock().unwrap().clear();
+    state(app).korean_titles.lock().clear();
 }
 
 pub fn clear_korean_title_for(app: &App, anime: &Map<String, Value>) {
@@ -62,7 +63,7 @@ pub fn clear_korean_title_for(app: &App, anime: &Map<String, Value>) {
         keys.push(format!("v2:free:{s}"));
     }
     {
-        let mut mem = state(app).korean_titles.lock().unwrap();
+        let mut mem = state(app).korean_titles.lock();
         for k in &keys {
             mem.remove(k);
         }
@@ -81,7 +82,7 @@ pub fn clear_korean_title_for(app: &App, anime: &Map<String, Value>) {
 
 /// Every Korean subtitle title, in memory and on disk (titles:reset-all).
 pub fn clear_korean_titles(app: &App) {
-    state(app).korean_titles.lock().unwrap().clear();
+    state(app).korean_titles.lock().clear();
     write_cache(app, KOREAN_TITLE_FILE, &Map::new());
 }
 
@@ -168,13 +169,13 @@ pub async fn korean_title_candidates(app: &Arc<App>, title: &str, anime: &Map<St
     let has_tmdb = !tmdb_key(app).is_empty();
     let id_or_orig = anime.get("id").filter(|v| truthy(v)).map(|v| js_string(Some(v))).unwrap_or_else(|| original.clone());
     let key = format!("v2:{}:{id_or_orig}", if has_tmdb { "tmdb" } else { "free" });
-    if let Some(hit) = state(app).korean_titles.lock().unwrap().get(&key).cloned() {
+    if let Some(hit) = state(app).korean_titles.lock().get(&key).cloned() {
         return Ok(hit);
     }
     let mut disk = read_cache(app, KOREAN_TITLE_FILE);
     if let Some(arr) = disk.get(&key).and_then(Value::as_array).filter(|a| !a.is_empty()) {
         let list: Vec<String> = arr.iter().map(|v| js_string(Some(v))).collect();
-        state(app).korean_titles.lock().unwrap().insert(key, list.clone());
+        state(app).korean_titles.lock().insert(key, list.clone());
         return Ok(list);
     }
     let mut found: Vec<String> = Vec::new();
@@ -238,7 +239,7 @@ pub async fn korean_title_candidates(app: &Arc<App>, title: &str, anime: &Map<St
     }
     let result = if !found.is_empty() { found.clone() } else { vec![original] };
     if !found.is_empty() || !unanswered {
-        state(app).korean_titles.lock().unwrap().insert(key.clone(), result.clone());
+        state(app).korean_titles.lock().insert(key.clone(), result.clone());
     }
     if !found.is_empty() {
         disk.insert(key, json!(found));
