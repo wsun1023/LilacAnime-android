@@ -231,6 +231,11 @@ pub fn hls_folder(file_path: &str) -> Option<String> {
     (parent.len() > 4 && parent.as_bytes()[parent.len() - 4..].eq_ignore_ascii_case(b".hls")).then_some(parent)
 }
 
+/// The series folder an episode is in (an HLS episode's stem leaves its .hls folder).
+fn series_dir(file_path: &str) -> String {
+    dirname(&stem(file_path))
+}
+
 fn track_dir(file_path: &str) -> String {
     format!("{}_자막트랙", stem(file_path))
 }
@@ -974,7 +979,11 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
         "downloads:open-folder" => open_folder(app).await,
         "downloads:root" => Ok(manager(app).inner.lock().root.clone().map(Value::String).unwrap_or(Value::Null)),
         "downloads:choose-root" => choose_root(app).await,
-        "downloads:clear" => Ok(json!(clear(app))),
+        "downloads:reset-root" => {
+            let default_root = manager(app).default_root.clone();
+            set_root(app, &default_root)
+        }
+        "downloads:clear" => clear(app).await,
         // For Node's oped:get (the OP/ED times saved with a download).
         "downloads:job" => Ok(manager(app).inner.lock().jobs.iter().find(|job| job.get("id") == Some(arg(0))).cloned().map(Value::Object).unwrap_or(Value::Null)),
         _ => return None,
@@ -1157,7 +1166,7 @@ async fn remove(app: &Arc<App>, id: &Value) -> Answer {
     let file_path = ftext(&job, "filePath");
     clean_transfer(&file_path);
     if !file_path.is_empty() {
-        let series = dirname(&stem(&file_path));
+        let series = series_dir(&file_path);
         let _ = remove_owned_folder(&track_dir(&file_path), &series);
         // An HLS episode's folder (its playlist and segments) goes with it.
         if let Some(folder) = hls_folder(&file_path) {
@@ -1175,14 +1184,25 @@ async fn remove(app: &Arc<App>, id: &Value) -> Answer {
     Ok(json!(true))
 }
 
-/// 목록 비우기: every entry not downloading now leaves the list; its files stay on disk.
-fn clear(app: &Arc<App>) -> usize {
-    let mut inner = manager(app).inner.lock();
-    let before = inner.jobs.len();
-    inner.jobs.retain(|job| ACTIVE.contains(&job.get("status").and_then(Value::as_str).unwrap_or("")));
-    let removed = before - inner.jobs.len();
-    save(app, &mut inner);
-    removed
+/// 전체 삭제: every entry not downloading now is removed with its files, and the series folders left empty go too.
+async fn clear(app: &Arc<App>) -> Answer {
+    let (ids, series): (Vec<Value>, Vec<String>) = {
+        let inner = manager(app).inner.lock();
+        let done = inner.jobs.iter().filter(|job| !ACTIVE.contains(&job.get("status").and_then(Value::as_str).unwrap_or("")));
+        done.map(|job| (job.get("id").cloned().unwrap_or(Value::Null), series_dir(&ftext(&Value::Object(job.clone()), "filePath")))).unzip()
+    };
+    let mut removed = 0;
+    for id in ids.iter().filter(|id| !id.is_null()) {
+        if remove(app, id).await? == json!(true) {
+            removed += 1;
+        }
+    }
+    let root = current_root(app).unwrap_or_default();
+    for folder in series.iter().filter(|f| !f.is_empty() && *f != "." && **f != root) {
+        // remove_dir only takes an empty folder: one holding the user's own files stays.
+        let _ = std::fs::remove_dir(folder);
+    }
+    Ok(json!(removed))
 }
 
 async fn open_folder(app: &Arc<App>) -> Answer {
@@ -1309,6 +1329,8 @@ mod tests {
         assert_eq!(stem(&hls), format!("{sep}d{sep}시리즈{sep}001화"));
         assert_eq!(track_dir(&hls), format!("{sep}d{sep}시리즈{sep}001화_자막트랙"));
         assert_eq!(hls_folder(&hls), Some(format!("{sep}d{sep}시리즈{sep}001화.hls")));
+        assert_eq!(series_dir(&hls), format!("{sep}d{sep}시리즈"));
+        assert_eq!(series_dir(&format!("{sep}d{sep}시리즈{sep}001화.mp4")), format!("{sep}d{sep}시리즈"));
         // Non-ASCII folder/file endings must never panic on len - 4 byte boundary checks.
         let korean_dir = format!("{sep}storage{sep}emulated{sep}0{sep}Download{sep}어메이징기{sep}001화.mp4");
         assert_eq!(hls_folder(&korean_dir), None);

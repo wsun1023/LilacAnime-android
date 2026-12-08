@@ -137,6 +137,7 @@
     openDownloadsFolder: () => invoke('downloads:open-folder'),
     downloadRoot: () => invoke('downloads:root'),
     chooseDownloadRoot: () => invoke('downloads:choose-root'),
+    resetDownloadRoot: () => invoke('downloads:reset-root'),
     clearDownloads: () => invoke('downloads:clear'),
     onDownloadsChanged: (callback) => addListener('downloads:changed', callback),
     findSubtitle: (source, title, episode, anime, options) => invoke('subtitle:find', source, title, episode, anime, options),

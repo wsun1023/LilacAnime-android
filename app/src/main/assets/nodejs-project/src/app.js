@@ -1471,14 +1471,15 @@ $('#seeAllSeason').onclick=()=>showHomeList(state.current,'이번 시즌 신작'
 $('#seeAllAiring').onclick=()=>showHomeList(state.airing,'방영 중');
 $('#seeAllTop').onclick=()=>showHomeList(state.top,'인기 애니메이션');
 $$('[data-library-tab]').forEach(button=>button.onclick=()=>{$$('[data-library-tab]').forEach(x=>x.classList.toggle('selected',x===button));$('#savedLibraryPanel').classList.toggle('hidden',button.dataset.libraryTab!=='saved');$('#downloadsPanel').classList.toggle('hidden',button.dataset.libraryTab!=='downloads')});
-// 목록 비우기: the list only; the videos stay in the folder, and episodes being downloaded stay in the list.
+// 전체 삭제: the finished episodes and their files; episodes being downloaded stay in the list.
 const renderDownloadRoot=()=>window.lilac.downloadRoot().then(root=>{$('#downloadRootText').textContent=root?`저장 폴더: ${root}`:'저장 폴더를 선택해 주세요.';$('#downloadRootText').title=root||''}).catch(()=>{});
 renderDownloadRoot();
 $('#changeDownloadRoot').onclick=async()=>{try{const result=await window.lilac.chooseDownloadRoot();if(!result)return;renderDownloadRoot();toast(result.found?`옮긴 회차 ${result.found}개를 새 폴더에서 찾았어요.${result.missing?` ${result.missing}개는 아직 못 찾았어요.`:''}`:result.missing?`이 폴더에서 못 찾은 회차가 ${result.missing}개 있어요. 작품 폴더째 옮겼는지 확인해 주세요.`:'저장 폴더를 바꿨어요. 새로 받는 회차는 여기에 저장돼요.')}catch(error){toast(`폴더를 바꾸지 못했습니다: ${ipcMessage(error)}`)}};
-$('#clearDownloads').onclick=()=>{const count=state.downloads.filter(job=>!['queued','resolving','downloading'].includes(job.status)).length;if(!count){toast('비울 다운로드가 없어요.');return}$('#clearDownloadsText').textContent=`다운로드 ${count}개를 목록에서 지울까요?`;$('#clearDownloadsDialog').showModal()};
+$('#resetDownloadRoot').onclick=async()=>{try{const result=await window.lilac.resetDownloadRoot();renderDownloadRoot();toast(result?.missing?`기본 폴더로 되돌렸어요. 이 폴더에서 못 찾은 회차가 ${result.missing}개 있어요.`:'기본 폴더로 되돌렸어요. 새로 받는 회차는 여기에 저장돼요.')}catch(error){toast(`되돌리지 못했습니다: ${ipcMessage(error)}`)}};
+$('#clearDownloads').onclick=()=>{const count=state.downloads.filter(job=>!['queued','resolving','downloading'].includes(job.status)).length;if(!count){toast('삭제할 다운로드가 없어요.');return}$('#clearDownloadsText').textContent=`다운로드한 회차 ${count}개를 모두 삭제할까요?`;$('#clearDownloadsDialog').showModal()};
 $('#clearDownloadsCancel').onclick=()=>$('#clearDownloadsDialog').close();
 $('#confirmCancel').onclick=()=>$('#confirmDialog').close();$('#confirmOk').onclick=()=>$('#confirmDialog').close('ok');
-$('#clearDownloadsList').onclick=async()=>{$('#clearDownloadsDialog').close();try{const count=await window.lilac.clearDownloads();toast(`다운로드 목록 ${count}개를 비웠어요. 영상 파일은 폴더에 남아 있어요.`)}catch(error){toast(`비우지 못했습니다: ${ipcMessage(error)}`)}};
+$('#clearDownloadsList').onclick=async()=>{$('#clearDownloadsDialog').close();try{const count=await window.lilac.clearDownloads();toast(`다운로드한 회차 ${count}개를 삭제했어요.`)}catch(error){toast(`삭제하지 못했습니다: ${ipcMessage(error)}`)}};
 window.lilac.onDownloadsChanged(downloads=>{state.downloads=downloads;renderDownloads()});
 $('#globalSearch').addEventListener('keydown',e=>{if(e.key==='Enter')doSearch(e.target.value)});$('#pageSearch').addEventListener('keydown',e=>{if(e.key==='Enter')doSearch(e.target.value)});$('#searchButton').onclick=()=>doSearch($('#pageSearch').value);
 applyTheme(localStorage.getItem('theme')||'system');matchMedia('(prefers-color-scheme: light)').addEventListener('change',()=>{if((localStorage.getItem('theme')||'system')==='system')applyTheme('system')});
