@@ -24,7 +24,7 @@ android {
         versionName = "0.0.9"
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            abiFilters += listOf("arm64-v8a")
         }
 
         externalNativeBuild {
@@ -118,7 +118,7 @@ val buildRust by tasks.registering(Exec::class) {
     val cargoBin = File(System.getProperty("user.home"), ".cargo/bin")
     val windows = System.getProperty("os.name").lowercase().contains("windows")
     val cargo = File(cargoBin, if (windows) "cargo.exe" else "cargo").takeIf { it.exists() }?.path ?: "cargo"
-    commandLine(cargo, "ndk", "-t", "arm64-v8a", "-t", "armeabi-v7a", "-P", "26", "-o", rustJniLibs.get().asFile.path, "build", "--release", "--lib")
+    commandLine(cargo, "ndk", "-t", "arm64-v8a", "-P", "26", "-o", rustJniLibs.get().asFile.path, "build", "--release", "--lib")
     environment("PATH", cargoBin.path + File.pathSeparator + System.getenv("PATH"))
     doFirst { environment("ANDROID_NDK_HOME", android.ndkDirectory.path) }
 }
