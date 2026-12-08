@@ -1,115 +1,119 @@
-// JNI door to whisper.cpp (CPU, linked in statically with its own ggml) for WhisperNative.kt.
-// init(model, threads) -> handle, transcribe(handle, 16 kHz mono samples, threads) -> UTF-8 JSON [[t0, t1, "text"], ...]
-// with t0/t1 in seconds (null when it failed or was aborted), abort(handle), free(handle).
+// JNI door to whisper.cpp for WhisperNative.kt. whisper.cpp itself is in libwhisperimpl.so (see whisper_impl.cpp),
+// on llama's libggml*.so: it is dlopened by the first init, after the backends' environment (Hexagon, OpenCL) is set,
+// since ggml reads it once when its devices are first listed, and dlclosed when the last session is freed.
+// init(model, device, envKeys, envValues) -> handle (0 when it failed), transcribe(handle, 16 kHz mono samples,
+// threads) -> UTF-8 JSON [[t0, t1, "text"], ...] with t0/t1 in seconds (null when it failed or was aborted),
+// abort(handle), free(handle).
 #include <jni.h>
 #include <android/log.h>
-#include <atomic>
-#include <cstdio>
-#include <string>
-#include "whisper.h"
+#include <dlfcn.h>
+#include <cstdlib>
+#include <mutex>
 
 namespace {
 
-struct Session {
-    whisper_context * ctx = nullptr;
-    std::atomic<bool> stop{false};
-};
+using InitFn = void * (*)(const char *, const char *);
+using TranscribeFn = const char * (*)(void *, const float *, int, int, int *);
+using HandleFn = void (*)(void *);
 
-void on_log(ggml_log_level level, const char * text, void *) {
-    if (level == GGML_LOG_LEVEL_ERROR || level == GGML_LOG_LEVEL_WARN) {
-        __android_log_print(level == GGML_LOG_LEVEL_ERROR ? ANDROID_LOG_ERROR : ANDROID_LOG_WARN, "LilacWhisper", "%s", text);
+std::mutex lock;
+void * lib = nullptr;
+int sessions = 0;
+InitFn lw_init = nullptr;
+TranscribeFn lw_transcribe = nullptr;
+HandleFn lw_abort = nullptr;
+HandleFn lw_free = nullptr;
+
+bool open_lib() {
+    if (lib) return true;
+    lib = dlopen("libwhisperimpl.so", RTLD_NOW | RTLD_LOCAL);
+    if (!lib) {
+        const char * err = dlerror();
+        __android_log_print(ANDROID_LOG_ERROR, "LilacWhisper", "dlopen(libwhisperimpl.so): %s", err ? err : "?");
+        return false;
+    }
+    lw_init = reinterpret_cast<InitFn>(dlsym(lib, "lw_init"));
+    lw_transcribe = reinterpret_cast<TranscribeFn>(dlsym(lib, "lw_transcribe"));
+    lw_abort = reinterpret_cast<HandleFn>(dlsym(lib, "lw_abort"));
+    lw_free = reinterpret_cast<HandleFn>(dlsym(lib, "lw_free"));
+    if (lw_init && lw_transcribe && lw_abort && lw_free) return true;
+    __android_log_print(ANDROID_LOG_ERROR, "LilacWhisper", "libwhisperimpl.so is missing lw_* functions");
+    dlclose(lib);
+    lib = nullptr;
+    return false;
+}
+
+void close_lib_if_unused() {
+    if (lib && sessions == 0) {
+        dlclose(lib);
+        lib = nullptr;
     }
 }
 
-bool should_abort(void * data) {
-    return static_cast<Session *>(data)->stop.load();
-}
-
-void quote(std::string & out, const char * text) {
-    out += '"';
-    for (const unsigned char * p = reinterpret_cast<const unsigned char *>(text); *p; ++p) {
-        switch (*p) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default:
-                if (*p < 0x20) {
-                    char buf[8];
-                    snprintf(buf, sizeof buf, "\\u%04x", *p);
-                    out += buf;
-                } else {
-                    out += static_cast<char>(*p);
-                }
+void set_env(JNIEnv * env, jobjectArray keys, jobjectArray values) {
+    if (!keys || !values) return;
+    jsize count = env->GetArrayLength(keys) < env->GetArrayLength(values) ? env->GetArrayLength(keys) : env->GetArrayLength(values);
+    for (jsize i = 0; i < count; ++i) {
+        auto key = static_cast<jstring>(env->GetObjectArrayElement(keys, i));
+        auto value = static_cast<jstring>(env->GetObjectArrayElement(values, i));
+        if (key && value) {
+            const char * k = env->GetStringUTFChars(key, nullptr);
+            const char * v = env->GetStringUTFChars(value, nullptr);
+            if (k && v) {
+                if (*v) setenv(k, v, 1); else unsetenv(k);
+            }
+            if (k) env->ReleaseStringUTFChars(key, k);
+            if (v) env->ReleaseStringUTFChars(value, v);
         }
+        if (key) env->DeleteLocalRef(key);
+        if (value) env->DeleteLocalRef(value);
     }
-    out += '"';
 }
 
 } // namespace
 
 extern "C" JNIEXPORT jlong JNICALL
-Java_com_lilac_anime_android_WhisperNative_init(JNIEnv * env, jclass, jstring model) {
-    whisper_log_set(on_log, nullptr);
+Java_com_lilac_anime_android_WhisperNative_init(JNIEnv * env, jclass, jstring model, jstring device, jobjectArray envKeys, jobjectArray envValues) {
+    std::lock_guard<std::mutex> guard(lock);
+    if (!lib) set_env(env, envKeys, envValues);
+    if (!open_lib()) return 0;
     const char * path = env->GetStringUTFChars(model, nullptr);
-    whisper_context_params params = whisper_context_default_params();
-    params.use_gpu = false;
-    whisper_context * ctx = whisper_init_from_file_with_params(path, params);
+    const char * dev = device ? env->GetStringUTFChars(device, nullptr) : nullptr;
+    void * session = lw_init(path, dev ? dev : "cpu");
     env->ReleaseStringUTFChars(model, path);
-    if (!ctx) return 0;
-    auto * session = new Session();
-    session->ctx = ctx;
+    if (dev) env->ReleaseStringUTFChars(device, dev);
+    if (!session) {
+        close_lib_if_unused();
+        return 0;
+    }
+    ++sessions;
     return reinterpret_cast<jlong>(session);
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_lilac_anime_android_WhisperNative_transcribe(JNIEnv * env, jclass, jlong handle, jfloatArray samples, jint threads) {
-    auto * session = reinterpret_cast<Session *>(handle);
-    if (!session) return nullptr;
-    session->stop = false;
-    whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
-    params.n_threads = threads > 0 ? threads : 4;
-    params.language = "ja";
-    params.detect_language = false;
-    params.no_context = true;
-    params.temperature = 0.0f;
-    params.print_progress = false;
-    params.print_realtime = false;
-    params.print_special = false;
-    params.print_timestamps = false;
-    params.abort_callback = should_abort;
-    params.abort_callback_user_data = session;
+    if (!handle || !lw_transcribe) return nullptr;
     jsize count = env->GetArrayLength(samples);
     jfloat * data = env->GetFloatArrayElements(samples, nullptr);
-    int status = whisper_full(session->ctx, params, data, count);
+    int length = 0;
+    const char * out = lw_transcribe(reinterpret_cast<void *>(handle), data, count, threads, &length);
     env->ReleaseFloatArrayElements(samples, data, JNI_ABORT);
-    if (status != 0 || session->stop.load()) return nullptr;
-    std::string out = "[";
-    int segments = whisper_full_n_segments(session->ctx);
-    for (int i = 0; i < segments; ++i) {
-        char times[64];
-        snprintf(times, sizeof times, "%s[%.2f,%.2f,", i ? "," : "",
-                 whisper_full_get_segment_t0(session->ctx, i) / 100.0, whisper_full_get_segment_t1(session->ctx, i) / 100.0);
-        out += times;
-        quote(out, whisper_full_get_segment_text(session->ctx, i));
-        out += ']';
-    }
-    out += ']';
-    jbyteArray result = env->NewByteArray(static_cast<jsize>(out.size()));
-    env->SetByteArrayRegion(result, 0, static_cast<jsize>(out.size()), reinterpret_cast<const jbyte *>(out.data()));
+    if (!out) return nullptr;
+    jbyteArray result = env->NewByteArray(length);
+    env->SetByteArrayRegion(result, 0, length, reinterpret_cast<const jbyte *>(out));
     return result;
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_lilac_anime_android_WhisperNative_abort(JNIEnv *, jclass, jlong handle) {
-    if (auto * session = reinterpret_cast<Session *>(handle)) session->stop = true;
+    if (handle && lw_abort) lw_abort(reinterpret_cast<void *>(handle));
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_lilac_anime_android_WhisperNative_free(JNIEnv *, jclass, jlong handle) {
-    auto * session = reinterpret_cast<Session *>(handle);
-    if (!session) return;
-    whisper_free(session->ctx);
-    delete session;
+    std::lock_guard<std::mutex> guard(lock);
+    if (!handle || !lw_free) return;
+    lw_free(reinterpret_cast<void *>(handle));
+    --sessions;
+    close_lib_if_unused();
 }

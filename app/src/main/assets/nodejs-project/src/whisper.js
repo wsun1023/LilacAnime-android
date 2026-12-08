@@ -36,6 +36,22 @@ async function renderWhisperSettings(value) {
     }
     return row;
   }));
+  // 가속 방식 (Android): the choices this phone has; one whisper.cpp stopped on with the model in use is marked.
+  const accels = value.accels || [], choices = $('#whisperAccelChoices');
+  if (choices) {
+    choices.closest('.setting-block').classList.toggle('hidden', !accels.length);
+    choices.replaceChildren(...accels.map(accel => {
+      const button = document.createElement('button'), selected = accel.id === value.accel;
+      button.type = 'button'; button.dataset.value = accel.id; button.className = selected ? 'selected' : '';
+      button.setAttribute('aria-pressed', String(selected));
+      button.textContent = accel.failed ? `${accel.label} (이 모델에서 실패)` : accel.label;
+      button.onclick = async () => {
+        try { renderWhisperSettings(await window.lilac.whisperAccel(accel.id)); }
+        catch (error) { toast(`가속 방식을 바꾸지 못했습니다: ${ipcMessage(error)}`); }
+      };
+      return button;
+    }));
+  }
   $('#whisperAuto').checked = whisperAuto();
 }
 async function downloadWhisperModel(id) {

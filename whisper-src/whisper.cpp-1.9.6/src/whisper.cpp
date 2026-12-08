@@ -953,6 +953,31 @@ static void read_safe(whisper_model_loader * loader, T & dest) {
     BYTESWAP_VALUE(dest);
 }
 
+// LilacAnime: the first of `backends` that can write into the cache (a CPY of up to n_rows rows of n_state into a view
+// of it, as the graphs do): the Hexagon NPU cannot at these sizes (whether it can depends on the shape), and a cache
+// in its buffer stopped ggml ("pre-allocated tensor ... in a buffer (HTP0) that cannot run the operation (CPY)").
+// The CPU backend, last, always can.
+static ggml_backend_t whisper_kv_cache_backend(const std::vector<ggml_backend_t> & backends, ggml_type wtype, int64_t n_state, int64_t n_rows) {
+    std::vector<uint8_t> buf(8*ggml_tensor_overhead());
+    struct ggml_init_params params = { buf.size(), buf.data(), true };
+    struct ggml_context * ctx = ggml_init(params);
+    ggml_tensor * cache = ggml_new_tensor_1d(ctx, wtype, n_state*n_rows);
+    ggml_tensor * one   = ggml_cpy(ctx, ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_state, 1),      ggml_view_1d(ctx, cache, n_state, 0));
+    ggml_tensor * all   = ggml_cpy(ctx, ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_state, n_rows), ggml_view_1d(ctx, cache, n_state*n_rows, 0));
+    ggml_backend_t result = backends.back();
+    for (ggml_backend_t backend : backends) {
+        if (ggml_backend_supports_op(backend, one) && ggml_backend_supports_op(backend, all)) {
+            result = backend;
+            break;
+        }
+    }
+    ggml_free(ctx);
+    if (result != backends[0]) {
+        WHISPER_LOG_INFO("%s: %s cannot write the KV cache: kept in %s\n", __func__, ggml_backend_name(backends[0]), ggml_backend_name(result));
+    }
+    return result;
+}
+
 static bool whisper_kv_cache_init(
              struct whisper_kv_cache & cache,
                       ggml_backend_t   backend,
@@ -3470,7 +3495,7 @@ struct whisper_state * whisper_init_state(whisper_context * ctx) {
     // at this point, we don't know yet how many decoders will be used
     // later during decoding, if more decoders are used, we will recreate the KV cache respectively
     state->kv_self_n_dec = 1;
-    if (!whisper_kv_cache_init(state->kv_self, state->backends[0], ctx->itype,
+    if (!whisper_kv_cache_init(state->kv_self, whisper_kv_cache_backend(state->backends, ctx->itype, ctx->model.hparams.n_text_state, ctx->model.hparams.n_audio_ctx), ctx->itype,
                 ctx->model.hparams.n_text_state,
                 ctx->model.hparams.n_text_layer,
                 GGML_PAD(ctx->model.hparams.n_text_ctx, 256))) {
@@ -3484,7 +3509,7 @@ struct whisper_state * whisper_init_state(whisper_context * ctx) {
         WHISPER_LOG_INFO("%s: kv self size  = %7.2f MB\n", __func__, memory_size / 1e6);
     }
 
-    if (!whisper_kv_cache_init(state->kv_cross, state->backends[0], ctx->itype,
+    if (!whisper_kv_cache_init(state->kv_cross, whisper_kv_cache_backend(state->backends, ctx->itype, ctx->model.hparams.n_text_state, ctx->model.hparams.n_audio_ctx), ctx->itype,
                 ctx->model.hparams.n_text_state,
                 ctx->model.hparams.n_text_layer,
                 GGML_PAD(ctx->model.hparams.n_audio_ctx, 256))) {
@@ -3498,7 +3523,7 @@ struct whisper_state * whisper_init_state(whisper_context * ctx) {
         WHISPER_LOG_INFO("%s: kv cross size = %7.2f MB\n", __func__, memory_size / 1e6);
     }
 
-    if (!whisper_kv_cache_init(state->kv_pad, state->backends[0], ctx->itype,
+    if (!whisper_kv_cache_init(state->kv_pad, whisper_kv_cache_backend(state->backends, ctx->itype, ctx->model.hparams.n_text_state, ctx->model.hparams.n_audio_ctx), ctx->itype,
                 ctx->model.hparams.n_audio_state,
                 1,
                 GGML_PAD(ctx->model.hparams.n_audio_ctx, 256))) {
@@ -7335,7 +7360,7 @@ int whisper_full_with_state(
                     // overallocate to workaround KV cache fragmentation issues
                     const int factor = n_decoders_cur > 1 ? n_decoders_cur + 2 : 1;
 
-                    if (!whisper_kv_cache_init(state->kv_self, state->backends[0], ctx->itype,
+                    if (!whisper_kv_cache_init(state->kv_self, whisper_kv_cache_backend(state->backends, ctx->itype, ctx->model.hparams.n_text_state, ctx->model.hparams.n_audio_ctx), ctx->itype,
                                 ctx->model.hparams.n_text_state,
                                 ctx->model.hparams.n_text_layer,
                                 GGML_PAD(ctx->model.hparams.n_text_ctx, 256)*factor)) {

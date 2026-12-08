@@ -22,23 +22,31 @@ if(ANDROID_ABI STREQUAL "arm64-v8a")
     )
 endif()
 
-# Whisper 음성 인식 (arm64-v8a, CPU): whisper.cpp with its own ggml linked in statically and every symbol but the
-# JNI ones hidden, so it never mixes with llama's libggml*.so.
+# Whisper 음성 인식 (arm64-v8a): whisper.cpp 1.9.6 built against llama's ggml (b12952 headers in
+# whisper-src/ggml-b12952) and linked to the same prebuilt libggml*.so, so it gets the CPU, Adreno OpenCL and
+# Hexagon NPU backends (Vulkan loaded on demand). libwhisperimpl.so holds whisper and its four lw_* functions;
+# libwhisperjni.so (Java_* only, no ggml) dlopens it when a model is loaded and dlcloses it when it is freed, after
+# setting the backends' environment.
 if(ANDROID_ABI STREQUAL "arm64-v8a")
-    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
-    set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-    set(WHISPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-    set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-    set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
-    set(WHISPER_ALL_WARNINGS OFF CACHE BOOL "" FORCE)
-    set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
-    set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
-    set(GGML_CPU_ARM_ARCH "armv8.2-a+dotprod+fp16" CACHE STRING "" FORCE)
-    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../../../whisper-src/whisper.cpp-1.9.6" whisper EXCLUDE_FROM_ALL)
+    set(WHISPER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/../../../../whisper-src/whisper.cpp-1.9.6")
+    set(GGML_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/../../../../whisper-src/ggml-b12952/include")
+    set(GGML_LIBS "${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}")
+    add_library(lw_ggml SHARED IMPORTED)
+    set_target_properties(lw_ggml PROPERTIES IMPORTED_LOCATION "${GGML_LIBS}/libggml.so")
+    add_library(lw_ggml_base SHARED IMPORTED)
+    set_target_properties(lw_ggml_base PROPERTIES IMPORTED_LOCATION "${GGML_LIBS}/libggml-base.so")
+
+    add_library(whisperimpl SHARED
+        whisper_impl.cpp
+        "${WHISPER_SRC}/src/whisper.cpp"
+        "${WHISPER_SRC}/src/aneforge/whisper-aneforge.cpp")
+    target_include_directories(whisperimpl PRIVATE "${WHISPER_SRC}/include" "${WHISPER_SRC}/src" "${GGML_INCLUDE}")
+    target_compile_definitions(whisperimpl PRIVATE WHISPER_VERSION="1.9.6")
+    target_compile_options(whisperimpl PRIVATE -O3)
+    target_link_options(whisperimpl PRIVATE "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/whisper_impl.map")
+    target_link_libraries(whisperimpl lw_ggml lw_ggml_base ${log-lib} dl)
+
     add_library(whisperjni SHARED whisper_jni.cpp)
-    target_link_options(whisperjni PRIVATE
-        "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/whisper_jni.map"
-        "-Wl,--exclude-libs,ALL"
-    )
-    target_link_libraries(whisperjni whisper ${log-lib})
+    target_link_options(whisperjni PRIVATE "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/whisper_jni.map")
+    target_link_libraries(whisperjni ${log-lib} dl)
 endif()

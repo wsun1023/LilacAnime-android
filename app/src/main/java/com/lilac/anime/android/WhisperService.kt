@@ -8,6 +8,7 @@ import android.os.Build
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -22,9 +23,9 @@ import kotlin.math.sqrt
 /**
  * Whisper AI 자막 on Android (the PC runs whisper-server fed by FFmpeg), driven by the Rust backend (ipc/whisper.rs).
  * One job reads a part of an episode's audio (a file, an address MediaExtractor can read, or a stretch of HLS segments
- * Rust fetched into a file), makes it 16 kHz mono, cuts it at quiet moments into pieces of at most 30 s and runs each
+ * Rust fetched into a file), makes it 16 kHz mono, cuts it at quiet moments into pieces of at most `piece` s (30; Kotoba 15) and runs each
  * through whisper.cpp; status() hands over the lines found since the last call (seconds of the episode) and how far it
- * has got. `last`: false when more of the episode follows in another file: the tail under 30 s is left to that one.
+ * has got. `last`: false when more of the episode follows in another file: the tail under a piece is left to that one.
  * The model stays loaded for a minute after the last job.
  */
 class WhisperService {
@@ -48,6 +49,12 @@ class WhisperService {
     private val timer = Executors.newSingleThreadScheduledExecutor()
     @Volatile private var handle = 0L
     private var loadedModel: String? = null
+    private var loadedDevice: String? = null
+    /** "<device>:<model file>" that failed to load or to run a piece: not tried again. Kept in whisper/accel.json. */
+    private val failedDevices = HashSet<String>()
+    /** Those that ran a piece: no "trying" mark needed. */
+    private val goodDevices = HashSet<String>()
+    private var accelFile: File? = null
     private var idle: ScheduledFuture<*>? = null
 
     fun start(body: JSONObject): JSONObject {
@@ -58,19 +65,25 @@ class WhisperService {
         if (model.isEmpty() || (path.isEmpty() && url.isEmpty())) return JSONObject().put("error", "model and path or url required")
         val headers = HashMap<String, String>()
         body.optJSONObject("headers")?.let { obj -> obj.keys().forEach { k -> obj.optString(k).takeIf { it.isNotEmpty() }?.let { headers[k] = it } } }
+        val devices = body.optJSONArray("devices")?.let { list -> (0 until list.length()).map { list.optString(it) }.filter { it.isNotEmpty() } }.orEmpty().ifEmpty { listOf("cpu") }
+        val env = HashMap<String, String>()
+        body.optJSONObject("env")?.let { obj -> obj.keys().forEach { k -> env[k] = obj.optString(k) } }
         val job = Job(ids.incrementAndGet())
         jobs[job.id] = job
         synchronized(this) { idle?.cancel(false); idle = null }
         executor.execute {
             try {
                 DebugLog.d(TAG) { "job ${job.id} start model=$model from=${body.optDouble("from", 0.0)} to=${body.optDouble("to", 0.0)} source=${path.ifEmpty { url }.take(160)}" }
-                run(job, model, path, url, headers, body.optDouble("from", 0.0), body.optDouble("to", 0.0),
-                    if (body.has("offset")) body.optDouble("offset", 0.0) else null, body.optBoolean("last", true))
+                run(job, model, devices, env, path, url, headers, body.optDouble("from", 0.0), body.optDouble("to", 0.0),
+                    if (body.has("offset")) body.optDouble("offset", 0.0) else null, body.optBoolean("last", true),
+                    body.optInt("piece", 30).coerceIn(5, 30))
             } catch (e: Throwable) {
                 if (!job.canceled) Log.w(TAG, "whisper job failed", e)
                 job.error = if (job.canceled) "canceled" else (e.message ?: e.javaClass.simpleName)
             } finally {
-                DebugLog.d(TAG) { "job ${job.id} done (error=${job.error})" }
+                DebugLog.d(TAG) { "job ${job.id} done (error=${job.error}) device=$loadedDevice" }
+                // Still here: whatever was being tried did not stop the app.
+                saveAccel(null)
                 job.done = true
                 scheduleRelease()
             }
@@ -82,6 +95,7 @@ class WhisperService {
         val job = jobs[body.optInt("id")] ?: return JSONObject().put("error", "no such job")
         val out = JSONObject().put("ok", true).put("done", job.done).put("reached", job.reached)
         job.status?.let { out.put("status", it) }
+        loadedDevice?.let { out.put("device", it) }
         synchronized(job.lines) {
             val lines = JSONArray()
             for (i in 0 until job.lines.length()) lines.put(job.lines.get(i))
@@ -112,19 +126,93 @@ class WhisperService {
     /** On the executor thread only. */
     private fun release() {
         if (handle != 0L) WhisperNative.free(handle)
-        handle = 0L; loadedModel = null
+        handle = 0L; loadedModel = null; loadedDevice = null
     }
 
-    /** On the executor thread only. */
-    private fun contextFor(model: String, job: Job): Long {
-        if (handle != 0L && loadedModel == model) return handle
+    /** MemAvailable from /proc/meminfo in bytes, 0 when it cannot be read. */
+    private fun memAvailable(): Long = try {
+        File("/proc/meminfo").useLines { lines ->
+            lines.firstOrNull { it.startsWith("MemAvailable:") }?.split(Regex("\\s+"))?.getOrNull(1)?.toLongOrNull()?.times(1024) ?: 0L
+        }
+    } catch (_: Exception) { 0L }
+
+    /** VmRSS of this process in MB (debug logs only). */
+    private fun rssMb(): Long = try {
+        File("/proc/self/status").useLines { lines -> lines.firstOrNull { it.startsWith("VmRSS:") }?.split(Regex("\\s+"))?.getOrNull(1)?.toLongOrNull()?.div(1024) ?: 0L }
+    } catch (_: Exception) { 0L }
+
+    private fun deviceLabel(device: String) = when {
+        device.startsWith("HTP") -> "Hexagon NPU"
+        device == "GPUOpenCL" -> "Adreno GPU"
+        device.startsWith("Vulkan") -> "GPU(Vulkan)"
+        else -> "CPU"
+    }
+
+    private fun key(device: String, model: String) = "$device:${File(model).name}"
+
+    /**
+     * whisper/accel.json: {failed, good, trying}. A GPU or NPU backend can stop the whole app (a ggml assertion, a
+     * driver crash) where no error can be caught: "trying" is written before a device is used for a model and
+     * cleared once it has run a piece, so a start that finds it still there counts that device as failed.
+     */
+    private fun loadAccel(model: String) {
+        if (accelFile != null) return
+        val file = File(File(model).parentFile?.parentFile ?: return, "accel.json")
+        accelFile = file
+        val saved = try { JSONObject(file.readText()) } catch (_: Exception) { JSONObject() }
+        saved.optJSONArray("failed")?.let { list -> for (i in 0 until list.length()) failedDevices.add(list.optString(i)) }
+        saved.optJSONArray("good")?.let { list -> for (i in 0 until list.length()) goodDevices.add(list.optString(i)) }
+        saved.optString("trying").takeIf { it.isNotEmpty() && it !in goodDevices }?.let {
+            Log.w(TAG, "whisper stopped the app on $it last time: not trying it again")
+            failedDevices.add(it)
+        }
+        saveAccel(null)
+    }
+
+    private fun saveAccel(trying: String?) {
+        val file = accelFile ?: return
+        try {
+            val out = JSONObject().put("failed", JSONArray(failedDevices.toList())).put("good", JSONArray(goodDevices.toList()))
+            trying?.let { out.put("trying", it) }
+            file.writeText(out.toString())
+        } catch (e: Exception) {
+            Log.w(TAG, "could not write ${file.name}", e)
+        }
+    }
+
+    private fun markFailed(device: String, model: String) {
+        failedDevices.add(key(device, model)); saveAccel(null)
+    }
+
+    /** On the executor thread only. The first of `devices` (ggml device names, "cpu" last) that loads the model. */
+    private fun contextFor(model: String, devices: List<String>, env: Map<String, String>, job: Job): Long {
+        loadAccel(model)
+        val wanted = devices.filter { it == "cpu" || key(it, model) !in failedDevices }.ifEmpty { listOf("cpu") }
+        if (handle != 0L && loadedModel == model && loadedDevice == wanted.first()) return handle
         release()
-        job.status = "Whisper 모델 불러오는 중"
-        val loaded = WhisperNative.init(model)
-        job.status = null
-        if (loaded == 0L) throw IllegalStateException("Whisper 모델을 불러오지 못했습니다. 모델을 다시 받아 주세요.")
-        handle = loaded; loadedModel = model
-        return handle
+        // whisper.cpp reads the whole model into memory, plus a few hundred MB to work in (Kotoba: large-v3's encoder):
+        // asked of a phone without it, Android would close the app instead of whisper_init failing.
+        val need = File(model).length() + 300L * 1024 * 1024
+        val free = memAvailable()
+        if (free in 1 until need) {
+            throw IllegalStateException("메모리가 부족해 이 Whisper 모델을 쓸 수 없습니다 (필요 약 ${need shr 20}MB, 여유 ${free shr 20}MB). 다른 앱을 닫거나 더 작은 모델을 골라 주세요.")
+        }
+        val keys = env.keys.toTypedArray()
+        val values = keys.map { env[it] ?: "" }.toTypedArray()
+        for (device in wanted) {
+            job.status = "Whisper 모델 불러오는 중 (${deviceLabel(device)})"
+            val loadStart = System.nanoTime()
+            if (device != "cpu" && key(device, model) !in goodDevices) saveAccel(key(device, model))
+            val loaded = WhisperNative.init(model, device, keys, values)
+            job.status = null
+            DebugLog.d(TAG) { "load ${File(model).name} on $device ${if (loaded == 0L) "FAILED" else "ok"} ${(System.nanoTime() - loadStart) / 1_000_000} ms free=${free shr 20}MB rss=${rssMb()}MB" }
+            if (loaded != 0L) {
+                handle = loaded; loadedModel = model; loadedDevice = device
+                return handle
+            }
+            if (device != "cpu") markFailed(device, model)
+        }
+        throw IllegalStateException("Whisper 모델을 불러오지 못했습니다. 메모리가 부족하거나 파일이 손상됐을 수 있으니 다시 받거나 더 작은 모델을 골라 주세요.")
     }
 
     /** 16 kHz mono samples, growing. */
@@ -148,8 +236,8 @@ class WhisperService {
         return at
     }
 
-    private fun run(job: Job, model: String, path: String, url: String, headers: Map<String, String>, from: Double, to: Double, offset: Double?, last: Boolean) {
-        val ctx = contextFor(model, job)
+    private fun run(job: Job, model: String, devices: List<String>, env: Map<String, String>, path: String, url: String, headers: Map<String, String>, from: Double, to: Double, offset: Double?, last: Boolean, maxPiece: Int) {
+        var ctx = contextFor(model, devices, env, job)
         val threads = min(4, max(1, Runtime.getRuntime().availableProcessors()))
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
@@ -179,7 +267,7 @@ class WhisperService {
             val recentEnd = if (to > 0) to else Double.POSITIVE_INFINITY
 
             fun decodeMore() {
-                while (!ended && buffer.size < RATE * 30) {
+                while (!ended && buffer.size < RATE * maxPiece) {
                     if (job.canceled) throw InterruptedException("canceled")
                     if (!inputDone) {
                         val index = decoder.dequeueInputBuffer(10000)
@@ -232,18 +320,33 @@ class WhisperService {
                 decodeMore()
                 if (job.canceled) throw InterruptedException("canceled")
                 if (buffer.size == 0 || base.isNaN()) break
-                // More of the episode follows in the next file: a tail under 30 s waits for it (a cut there could split a word).
-                if (ended && !last && buffer.size < RATE * 30) break
-                val cut = if (buffer.size <= RATE * 30) buffer.size else quietCut(buffer.data, 18, 30)
+                // More of the episode follows in the next file: a tail under a piece waits for it (a cut there could split a word).
+                if (ended && !last && buffer.size < RATE * maxPiece) break
+                val cut = if (buffer.size <= RATE * maxPiece) buffer.size else quietCut(buffer.data, maxPiece * 3 / 5, maxPiece)
                 val piece = buffer.data.copyOf(cut)
                 var energy = 0.0
                 for (v in piece) energy += v.toDouble() * v
                 // A piece with next to no sound is left out: Whisper invents lines over silence.
                 if (sqrt(energy / piece.size) >= 0.004) {
-                    val answer = WhisperNative.transcribe(ctx, piece, threads)
+                    val pieceStart = System.nanoTime()
+                    var answer = WhisperNative.transcribe(ctx, piece, threads)
+                    // A GPU or NPU that fails on a piece is left for the next device (the CPU at the end), the piece run again.
+                    while (answer == null && !job.canceled && loadedDevice != null && loadedDevice != "cpu") {
+                        Log.w(TAG, "whisper piece failed on $loadedDevice: trying the next device")
+                        markFailed(loadedDevice!!, model)
+                        ctx = contextFor(model, devices, env, job)
+                        answer = WhisperNative.transcribe(ctx, piece, threads)
+                    }
                     if (job.canceled) throw InterruptedException("canceled")
                     answer ?: throw IllegalStateException("Whisper 음성 인식에 실패했습니다.")
+                    loadedDevice?.takeIf { it != "cpu" && key(it, model) !in goodDevices }?.let { goodDevices.add(key(it, model)); saveAccel(null) }
                     val segments = JSONArray(String(answer, Charsets.UTF_8))
+                    DebugLog.d(TAG) {
+                        val ms = (System.nanoTime() - pieceStart) / 1_000_000
+                        val seconds = cut.toDouble() / RATE
+                        "piece at=${round2(base)} len=${round2(seconds)}s device=$loadedDevice took=${ms}ms speed=${round2(seconds * 1000 / ms.coerceAtLeast(1))}x threads=$threads rss=${rssMb()}MB lines=${segments.length()} " +
+                            (0 until segments.length()).joinToString(" | ") { segments.getJSONArray(it).getString(2).trim() }
+                    }
                     synchronized(job.lines) {
                         for (i in 0 until segments.length()) {
                             val seg = segments.getJSONArray(i)

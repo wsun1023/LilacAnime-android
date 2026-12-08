@@ -1,4 +1,4 @@
-//! Whisper AI 자막 (whisper.cjs, main.cjs' whisper:*) on Android: the models (tiny and base only, from Hugging Face),
+//! Whisper AI 자막 (whisper.cjs, main.cjs' whisper:*) on Android: the models (base and Kotoba-Whisper, from Hugging Face),
 //! and a run that makes the episode's Japanese speech into a subtitle, from where it is playing, then the beginning.
 //! WhisperService.kt reads the audio and runs whisper.cpp (/whisper/start|status|cancel); an HLS stream is fetched
 //! here two minutes of segments at a time. Lines are filtered, kept and saved as the PC does.
@@ -22,16 +22,48 @@ struct Model {
     file: &'static str,
     size: u64,
     note: &'static str,
+    /// Where the file is (its folder, the file's name added).
+    repo: &'static str,
+    /// The file's SHA-256 (as Hugging Face lists it): a download that differs is thrown away.
+    sha256: &'static str,
+    /// The longest piece of audio given to it at once (seconds; cut at the quietest moment past 60% of it).
+    /// Kotoba-Whisper does better on short pieces (its makers found 15 s chunks better than 30 s ones).
+    piece: u32,
 }
 
-const MODELS: [Model; 2] = [
-    Model { id: "tiny", label: "Tiny", file: "ggml-tiny.bin", size: 77691713, note: "가장 빠르지만 자주 틀려요" },
-    Model { id: "base", label: "Base", file: "ggml-base.bin", size: 147951465, note: "빠름 · 대사를 반복해 만들어 내는 일이 있어요" },
+const WHISPER_CPP: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/";
+// Kotoba-Whisper v2.2 (v2.0's weights: large-v3's encoder, 2 decoder layers, Japanese only), quantized for whisper.cpp.
+const KOTOBA: &str = "https://huggingface.co/Pomni/kotoba-whisper-v2.2-ggml-allquants/resolve/main/";
+const MODELS: [Model; 3] = [
+    Model { id: "base", label: "Base", file: "ggml-base.bin", size: 147951465, note: "빠름 · 대사를 반복해 만들어 내는 일이 있어요", repo: WHISPER_CPP, sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe", piece: 30 },
+    Model { id: "kotoba-v2.2-q8", label: "Kotoba v2.2 Q8_0", file: "ggml-kotoba-v2.2-q8_0.bin", size: 818305955, note: "일본어 특화 · 가장 정확 · 메모리를 많이 써 고사양 폰 전용", repo: KOTOBA, sha256: "c4071b2f8f0129d463c6c7fd2e72c82f7276f9882a8f9cd9474e0c2b699100c4", piece: 15 },
+    Model { id: "kotoba-v2.2-q5", label: "Kotoba v2.2 Q5_0", file: "ggml-kotoba-v2.2-q5_0.bin", size: 537819875, note: "일본어 특화 · Q8_0보다 가벼움 · Base보다 느려요", repo: KOTOBA, sha256: "4a3b92192b5d3578ff854a5876213e2e27af0c2d357492c2d14271e82c303658", piece: 15 },
 ];
 const DEFAULT_MODEL: &str = "base";
+/// Files of models no longer offered (Tiny): removed from the models folder.
+const DROPPED: [&str; 1] = ["ggml-tiny.bin"];
 
-fn models_url() -> String {
-    std::env::var("LILAC_WHISPER_MODELS").unwrap_or_else(|_| "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/".into())
+/// LILAC_WHISPER_MODELS (a test's model server) stands in for every model's folder; its files are not checked.
+fn model_url(model: &Model) -> (String, bool) {
+    match std::env::var("LILAC_WHISPER_MODELS") {
+        Ok(folder) => (format!("{folder}{}", model.file), false),
+        Err(_) => (format!("{}{}", model.repo, model.file), true),
+    }
+}
+
+fn sha256_of(file: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut input = std::fs::File::open(file)?;
+    let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buffer = vec![0u8; 1 << 20];
+    loop {
+        let read = input.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        context.update(&buffer[..read]);
+    }
+    Ok(context.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// whisper.cpp is built into the app for 64-bit ARM only (libwhisperjni.so).
@@ -43,6 +75,8 @@ fn runtime() -> bool {
 pub struct State {
     current: Mutex<Option<Arc<Run>>>,
     downloads: Mutex<HashMap<String, tokio::sync::watch::Receiver<Option<Result<(), String>>>>>,
+    /// The ggml device the last run used (WhisperService's /whisper/status "device").
+    device: Mutex<Option<String>>,
 }
 
 fn state(app: &App) -> &State {
@@ -52,7 +86,11 @@ fn state(app: &App) -> &State {
 pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answer> {
     let arg = |i: usize| js_string(args.get(i).filter(|v| truthy(v)));
     Some(match channel {
-        "whisper:status" | "whisper:install" => Ok(status(app)),
+        "whisper:status" | "whisper:install" => {
+            crate::ipc::translate::local::probe(app).await;
+            Ok(status(app))
+        }
+        "whisper:accel" => select_accel(app, &arg(0)),
         "whisper:select" => select(app, &arg(0)),
         "whisper:download" => download(app, &arg(0)).await,
         "whisper:remove" => {
@@ -112,6 +150,11 @@ fn picked(app: &App) -> String {
 }
 
 fn status(app: &App) -> Value {
+    for file in DROPPED {
+        let file = root(app).join("models").join(file);
+        let _ = std::fs::remove_file(part_of(&file));
+        let _ = std::fs::remove_file(file);
+    }
     let downloads = state(app).downloads.lock();
     let running = state(app).current.lock().as_ref().map(|run| run.key.clone());
     let models: Vec<Value> = MODELS
@@ -121,22 +164,94 @@ fn status(app: &App) -> Value {
             json!({ "id": m.id, "label": m.label, "file": m.file, "size": m.size, "note": m.note, "installed": installed(app, m.id), "partial": partial, "downloading": downloads.contains_key(m.id) })
         })
         .collect();
+    let hw = crate::ipc::translate::local::probed(app).unwrap_or(Value::Null);
+    let devices = devices_of(&hw);
+    let file = MODELS.iter().find(|m| m.id == picked(app)).map_or("", |m| m.file);
+    let failed = failed_devices(app);
+    let accels: Vec<Value> = ACCELS
+        .iter()
+        .filter(|(id, _)| match *id {
+            "npu" => devices.contains(&"HTP0"),
+            _ => true,
+        })
+        .map(|(id, label)| {
+            let device = match *id {
+                "npu" => Some("HTP0"),
+                _ => None,
+            };
+            let failed = device.is_some_and(|d| failed.iter().any(|f| *f == format!("{d}:{file}")));
+            json!({ "id": id, "label": label, "failed": failed })
+        })
+        .collect();
+    let engine = match state(app).device.lock().as_deref() {
+        Some(device) => format!("{}(whisper.cpp)", device_label(device)),
+        None => "휴대폰(whisper.cpp)".into(),
+    };
     json!({
         "runtime": runtime(), "installing": false, "model": picked(app), "running": running,
-        "native": false, "gpu": null, "engine": "휴대폰 CPU(whisper.cpp)", "installSize": 0, "models": models,
+        "native": false, "gpu": null, "engine": engine, "installSize": 0, "models": models,
+        "accel": accel_setting(app), "accels": accels,
     })
+}
+
+fn save_setting(app: &App, key: &str, value: &str) -> Result<(), String> {
+    let file = root(app).join("settings.json");
+    let mut settings = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<Map<String, Value>>(&t).ok()).unwrap_or_default();
+    settings.insert(key.into(), json!(value));
+    let _ = std::fs::create_dir_all(root(app));
+    std::fs::write(&file, Value::Object(settings).to_string()).map_err(|e| e.to_string())
 }
 
 fn select(app: &App, id: &str) -> Answer {
     if !MODELS.iter().any(|m| m.id == id) {
         return Err("지원하지 않는 Whisper 모델입니다.".into());
     }
-    let file = root(app).join("settings.json");
-    let mut settings = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<Map<String, Value>>(&t).ok()).unwrap_or_default();
-    settings.insert("model".into(), json!(id));
-    let _ = std::fs::create_dir_all(root(app));
-    std::fs::write(&file, Value::Object(settings).to_string()).map_err(|e| e.to_string())?;
+    save_setting(app, "model", id)?;
     Ok(status(app))
+}
+
+// --- Acceleration ---------------------------------------------------------------------------------------------------
+
+/// The choices of 가속 방식: auto tries the NPU, then the GPU, then the CPU.
+const ACCELS: [(&str, &str); 3] = [("auto", "자동 (NPU → CPU)"), ("npu", "Snapdragon Hexagon NPU"), ("cpu", "CPU만")];
+
+fn accel_setting(app: &App) -> String {
+    let saved = std::fs::read_to_string(root(app).join("settings.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let accel = saved.as_ref().and_then(|s| s.get("accel")).and_then(Value::as_str).unwrap_or("auto");
+    if ACCELS.iter().any(|(id, _)| *id == accel) { accel.to_string() } else { "auto".into() }
+}
+
+fn select_accel(app: &App, id: &str) -> Answer {
+    if !ACCELS.iter().any(|(accel, _)| *accel == id) {
+        return Err("지원하지 않는 가속 방식입니다.".into());
+    }
+    save_setting(app, "accel", id)?;
+    Ok(status(app))
+}
+
+/// The ggml devices this phone has, in the order auto tries them (the local AI's probe).
+fn devices_of(hw: &Value) -> Vec<&'static str> {
+    let mut devices = Vec::new();
+    if hw.get("hexagon").is_some_and(truthy) && hw.get("hexagonDir").is_some_and(truthy) {
+        devices.push("HTP0");
+    }
+    // No GPU: OpenCL crashes in libggml-opencl.so on whisper's encoder, and Vulkan stutters the screen.
+    devices
+}
+
+fn device_label(device: &str) -> &'static str {
+    match device {
+        d if d.starts_with("HTP") => "Snapdragon Hexagon NPU",
+        "GPUOpenCL" => "Adreno GPU(OpenCL)",
+        d if d.starts_with("Vulkan") => "GPU(Vulkan)",
+        _ => "휴대폰 CPU",
+    }
+}
+
+/// The devices WhisperService.kt found failing (whisper/accel.json "failed": "<device>:<model file>").
+fn failed_devices(app: &App) -> Vec<String> {
+    let saved = std::fs::read_to_string(root(app).join("accel.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    saved.as_ref().and_then(|s| s.get("failed")).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(String::from).collect()
 }
 
 /// One download per model; a second ask waits for the first.
@@ -178,9 +293,10 @@ async fn fetch_model(app: &App, id: &str) -> Result<(), String> {
     let partial = part_of(&target);
     let progress = |value: f64| app.send("whisper:progress", &json!({ "kind": "model", "id": id, "progress": json_number(value) }));
     let cut = || "다운로드가 중간에 끊겼습니다. 다시 받으면 이어서 받습니다.".to_string();
+    let (url, check) = model_url(model);
     loop {
         let mut have = std::fs::metadata(&partial).map_or(0, |m| m.len());
-        let mut request = app.web.get(format!("{}{}", models_url(), model.file)).header("User-Agent", "LilacAnime-Android");
+        let mut request = app.web.get(&url).header("User-Agent", "LilacAnime-Android");
         if have > 0 {
             request = request.header("Range", format!("bytes={have}-"));
         }
@@ -211,10 +327,57 @@ async fn fetch_model(app: &App, id: &str) -> Result<(), String> {
         if total > have && done != total {
             return Err(cut());
         }
+        if check {
+            app.send("whisper:progress", &json!({ "kind": "model", "id": id, "progress": 1, "status": "받은 파일 확인 중" }));
+            let file = partial.clone();
+            let sha = tokio::task::spawn_blocking(move || sha256_of(&file)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+            if sha != model.sha256 {
+                let _ = std::fs::remove_file(&partial);
+                return Err("받은 모델 파일이 올바르지 않습니다(SHA-256 불일치). 다시 받아 주세요.".into());
+            }
+        }
         std::fs::rename(&partial, &target).map_err(|e| e.to_string())?;
         progress(1.0);
         return Ok(());
     }
+}
+
+/// The ggml devices whisper.cpp tries, as the local AI (translate/llama.rs) does: the Hexagon NPU, then the Adreno GPU
+/// (OpenCL) or another GPU (Vulkan), then the CPU (as 가속 방식 allows); with the environment those backends read when
+/// first listed.
+async fn accel(app: &App) -> Value {
+    let hw = crate::ipc::translate::local::probe(app).await;
+    let field = |key: &str| hw.get(key).filter(|v| truthy(v)).map(|v| js_string(Some(v))).unwrap_or_default();
+    let setting = accel_setting(app);
+    let mut devices: Vec<&str> = devices_of(&hw)
+        .into_iter()
+        .filter(|d| match setting.as_str() {
+            "npu" => *d == "HTP0",
+            "cpu" => false,
+            _ => true,
+        })
+        .collect();
+    let mut env = Map::new();
+    // The environment for every device the phone has, whatever is tried now: ggml reads it once, when libwhisperimpl.so
+    // is first loaded, and 가속 방식 may change before it is unloaded.
+    let all = devices_of(&hw);
+    let hex_dir = field("hexagonDir");
+    if all.contains(&"HTP0") {
+        let dsp = format!("{hex_dir};/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp;/system/lib/rfsa/adsp;/dsp");
+        for (k, v) in [("GGML_HEXAGON_LIBHTP_DIR", hex_dir.as_str()), ("ADSP_LIBRARY_PATH", dsp.as_str()), ("CDSP_LIBRARY_PATH", dsp.as_str()), ("GGML_HEXAGON_POWER_MODE", "sustained_high_performance"), ("GGML_HEXAGON_DEVICES", "HTP0")] {
+            env.insert(k.into(), json!(v));
+        }
+    }
+    let cache = field("openclCacheDir");
+    if all.contains(&"GPUOpenCL") && !cache.is_empty() {
+        env.insert("GGML_OPENCL_KERNEL_CACHE_DIR".into(), json!(cache));
+    }
+    let lib_dir = field("nativeLibDir");
+    if !lib_dir.is_empty() {
+        env.insert("LILAC_NATIVE_LIB_DIR".into(), json!(lib_dir));
+    }
+    devices.push("cpu");
+    json!({ "devices": devices, "env": env })
 }
 
 // --- Lines ---------------------------------------------------------------------------------------------------------
@@ -399,6 +562,8 @@ async fn transcribe(app: &Arc<App>, request: &Value) -> Answer {
         run: &run,
         id: request.get("id").map(|v| json!(js_number(Some(v)))).map(|v| if v.as_f64().is_some_and(f64::is_nan) { json!(0) } else { v }).unwrap_or(json!(0)),
         model: model_file(app, &model).unwrap().to_string_lossy().into_owned(),
+        piece: MODELS.iter().find(|m| m.id == model).map_or(30, |m| m.piece),
+        accel: accel(app).await,
         file: file.clone(),
         duration: if duration.is_nan() { 0.0 } else { duration },
         lines: Vec::new(),
@@ -436,6 +601,9 @@ struct Work<'a> {
     run: &'a Run,
     id: Value,
     model: String,
+    piece: u32,
+    /// {devices, env} for WhisperService.kt: the ggml devices to try in order and the backends' environment.
+    accel: Value,
     file: PathBuf,
     duration: f64,
     lines: Vec<Line>,
@@ -530,9 +698,9 @@ impl Work<'_> {
     /// minutes of segments at a time for an HLS stream.
     async fn part(&mut self, input: &Input, start: f64, to: f64, piece: &Abort, reached: &mut f64) -> Result<(), String> {
         let mut recent = Vec::new();
-        let model = self.model.clone();
+        let (model, max_piece, accel) = (self.model.clone(), self.piece, self.accel.clone());
         let body = |source: Value, from: f64, to: f64, offset: Option<f64>, last: bool| {
-            let mut body = json!({ "model": model, "from": from, "to": to, "last": last });
+            let mut body = json!({ "model": model, "piece": max_piece, "devices": accel["devices"], "env": accel["env"], "from": from, "to": to, "last": last });
             if let (Some(body), Value::Object(source)) = (body.as_object_mut(), source) {
                 body.extend(source);
                 if let Some(offset) = offset {
@@ -632,6 +800,9 @@ impl Work<'_> {
             if let Some(message) = state.get("status").filter(|s| truthy(s)) {
                 self.event(json!({ "status": message }));
             }
+            if let Some(device) = state.get("device").and_then(Value::as_str) {
+                *self.app.ipc.whisper.device.lock() = Some(device.to_string());
+            }
             if done {
                 return match state.get("error").filter(|e| truthy(e)).map(crate::ipc::sites::js_text) {
                     Some(error) if error == "canceled" => Err(canceled()),
@@ -670,5 +841,25 @@ mod tests {
         spans.add(160.0, f64::INFINITY);
         assert_eq!(spans.gap_from(120.0, 0.0), None);
         assert_eq!(spans.length(1000.0), 900.0);
+    }
+
+    #[test]
+    fn accel_devices() {
+        assert_eq!(devices_of(&json!({ "hexagon": true, "hexagonDir": "/h", "opencl": true, "vulkan": true })), ["HTP0"]);
+        assert!(devices_of(&json!({ "hexagon": true, "vulkan": true })).is_empty());
+        assert!(devices_of(&Value::Null).is_empty());
+        assert_eq!(device_label("HTP0"), "Snapdragon Hexagon NPU");
+        assert_eq!(device_label("cpu"), "휴대폰 CPU");
+    }
+
+    #[test]
+    fn models_and_sha256() {
+        assert_eq!(MODELS.map(|m| m.id), ["base", "kotoba-v2.2-q8", "kotoba-v2.2-q5"]);
+        assert!(MODELS.iter().any(|m| m.id == DEFAULT_MODEL));
+        assert!(MODELS.iter().all(|m| m.sha256.len() == 64 && m.repo.ends_with('/') && (5..=30).contains(&m.piece)));
+        let file = std::env::temp_dir().join(format!("lilac-whisper-sha-{}.bin", std::process::id()));
+        std::fs::write(&file, b"abc").unwrap();
+        assert_eq!(sha256_of(&file).unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        let _ = std::fs::remove_file(&file);
     }
 }

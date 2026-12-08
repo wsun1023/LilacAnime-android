@@ -2,7 +2,7 @@ package com.lilac.anime.android
 
 import android.util.Log
 
-/** whisper.cpp through libwhisperjni.so (arm64-v8a only; see whisper_jni.cpp). */
+/** whisper.cpp through libwhisperjni.so, which loads libwhisperimpl.so on llama's ggml (arm64-v8a only; see whisper_jni.cpp). */
 object WhisperNative {
     private const val TAG = "LilacWhisperNative"
 
@@ -16,7 +16,8 @@ object WhisperNative {
         }
     }
 
-    @JvmStatic external fun init(model: String): Long
+    /** device: "cpu" or a ggml device name ("HTP0", "GPUOpenCL", "Vulkan0"); env: set before whisper.cpp is first loaded. 0 when it failed. */
+    @JvmStatic external fun init(model: String, device: String, envKeys: Array<String>, envValues: Array<String>): Long
     /** UTF-8 JSON [[t0, t1, "text"], ...] in seconds of the samples, or null when it failed or was aborted. */
     @JvmStatic external fun transcribe(handle: Long, samples: FloatArray, threads: Int): ByteArray?
     @JvmStatic external fun abort(handle: Long)

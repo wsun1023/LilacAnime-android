@@ -108,6 +108,7 @@
     providerResolve: (episode) => invoke('provider:resolve', episode),
     whisperStatus: () => invoke('whisper:status'),
     whisperSelect: (id) => invoke('whisper:select', id),
+    whisperAccel: (id) => invoke('whisper:accel', id),
     whisperInstall: () => invoke('whisper:install'),
     whisperDownload: (id) => invoke('whisper:download', id),
     whisperRemove: (id) => invoke('whisper:remove', id),

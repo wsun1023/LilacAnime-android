@@ -365,6 +365,11 @@ fn target_url(url: &str) -> String {
     target(url)
 }
 
+/// The hardware probe if it has been asked already.
+pub fn probed(app: &App) -> Option<Value> {
+    app.ipc.translate.local.probe.get().cloned()
+}
+
 /// The hardware probe (asked once; a failed one is kept as unsupported).
 pub async fn probe(app: &App) -> Value {
     app.ipc
