@@ -62,6 +62,10 @@ android {
         }
         debug {
             isMinifyEnabled = false
+            // Installs beside the release app (own package, own data) and shows as "LilacAnime-debug"
+            // (src/debug/res/values/strings.xml); the version reads e.g. 0.0.10-debug.
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
         }
     }
 
