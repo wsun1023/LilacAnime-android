@@ -89,12 +89,22 @@ jobs:
       - name: Build Release APK
         if: steps.signing.outputs.ready == 'true'
         run: gradle assembleRelease --no-daemon
+      # Named as build-apk.bat names it (LilacAnime-v<versionName>.apk); Gradle's own app-release.apk is left as is.
+      - name: Name Release APK
+        id: release
+        if: steps.signing.outputs.ready == 'true'
+        run: |
+          version=$(sed -n 's/^[[:space:]]*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts | head -n1)
+          if [ -z "$version" ]; then echo "::error::versionName not found in app/build.gradle.kts"; exit 1; fi
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/LilacAnime-v$version.apk"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Upload Release APK
         if: steps.signing.outputs.ready == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: LilacAnime-release-${{ github.sha }}
-          path: app/build/outputs/apk/release/*.apk
+          name: LilacAnime-v${{ steps.release.outputs.version }}-release-${{ github.sha }}
+          path: dist/LilacAnime-v${{ steps.release.outputs.version }}.apk
           if-no-files-found: error
           retention-days: 14
       - name: Remove release signing files
