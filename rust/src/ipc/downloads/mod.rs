@@ -701,7 +701,14 @@ fn pump(app: &Arc<App>) {
 async fn run(app: Arc<App>, id: String, cancel: Cancel, done: watch::Sender<bool>) {
     let manager = manager(&app);
     let stopped = || cancel.is() || !manager.has(&id);
+    let started = std::time::Instant::now();
+    log::debug!("[downloads] {id} start");
     let result = transfer_episode(&app, &id, &cancel).await;
+    match &result {
+        Ok(()) => log::debug!("[downloads] {id} finished in {} s", started.elapsed().as_secs()),
+        Err(error) if stopped() => log::debug!("[downloads] {id} stopped after {} s: {error}", started.elapsed().as_secs()),
+        Err(error) => log::warn!("[downloads] {id} failed after {} s: {error}", started.elapsed().as_secs()),
+    }
     if let Err(error) = result {
         if !stopped() {
             let mut inner = manager.inner.lock();
@@ -725,6 +732,7 @@ async fn run(app: Arc<App>, id: String, cancel: Cancel, done: watch::Sender<bool
                 }
             }
             if let Some(seconds) = retry_in {
+                log::debug!("[downloads] {id} retry in {seconds} s");
                 let retry_app = app.clone();
                 let retry_id = id.clone();
                 let timer = tokio::spawn(async move {

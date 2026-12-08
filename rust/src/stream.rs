@@ -375,7 +375,10 @@ impl StreamProxy {
         let headers = self.request_headers(&target, &hid, range, cast);
         let upstream = match self.fetch(method, &target, &headers).await {
             Ok(upstream) => upstream,
-            Err(error) => return text_response(StatusCode::BAD_GATEWAY, format!("Proxy error: {error}")),
+            Err(error) => {
+                log::warn!("[stream] {method} {target}: {error}");
+                return text_response(StatusCode::BAD_GATEWAY, format!("Proxy error: {error}"));
+            }
         };
         let status = StatusCode::from_u16(upstream.status()).unwrap_or(StatusCode::BAD_GATEWAY);
         let content_type = upstream.header("content-type").unwrap_or_default();
@@ -388,6 +391,15 @@ impl StreamProxy {
             || has_extension(&final_url, &["m3u8"])
             || final_url.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase().ends_with("/master.txt")
             || (!segment && lower_type.contains("text/plain") && (content_length == 0 || content_length < 1024 * 1024));
+        log::debug!(
+            "[stream] {method} {} {} {content_length} B range={} cast={cast} playlist={playlist} {final_url}",
+            status.as_u16(),
+            content_type,
+            range.unwrap_or("-")
+        );
+        if !status.is_success() {
+            log::warn!("[stream] upstream {} for {final_url}", status.as_u16());
+        }
 
         if playlist && status.is_success() && method != Method::HEAD {
             let body = match upstream.bytes().await {

@@ -44,6 +44,9 @@ pub struct Config {
     /// Per-process authentication token shared with Kotlin; empty disables auth (PC testing).
     #[serde(default)]
     pub token: String,
+    /// Debug builds: log every IPC call (channel, time, outcome) to logcat as LilacRust.
+    #[serde(default)]
+    pub debug_log: bool,
 }
 
 fn yes() -> bool {
@@ -88,7 +91,7 @@ impl App {
         let web = web_client();
         let bridge = Bridge::new(String::new(), local.clone(), String::new());
         Arc::new(Self {
-            config: Config { root: dir.clone(), user_data: dir.clone(), downloads: dir, temp: None, bridge: String::new(), version: "0.0.8".into(), ports: None, announce: false, token: String::new() },
+            config: Config { root: dir.clone(), user_data: dir.clone(), downloads: dir, temp: None, bridge: String::new(), version: "0.0.8".into(), ports: None, announce: false, token: String::new(), debug_log: false },
             port,
             bridge: bridge.clone(),
             events: broadcast::channel(16).0,
@@ -156,6 +159,10 @@ pub fn web_client() -> reqwest::Client {
 
 /// Starts the server on a thread of its own (once per process).
 pub fn start(config: Config) -> Result<Started, String> {
+    if config.debug_log {
+        log::set_max_level(log::LevelFilter::Debug);
+        log::debug!("debug logging on (version {}, root {})", config.version, config.root.display());
+    }
     let result = STARTED.get_or_init(|| {
         let ports = config.ports.clone().unwrap_or_else(|| APP_PORTS.to_vec());
         let listener = bind(&ports)?;
@@ -421,7 +428,15 @@ async fn handle(State(app): State<Arc<App>>, request: Request) -> Response<Body>
     if let Some(channel) = path.strip_prefix("/__lilac_ipc/") {
         if method == Method::POST {
             let channel = channel.to_string();
-            return ipc(&app, &channel, body().await).await;
+            if !app.config.debug_log {
+                return ipc(&app, &channel, body().await).await;
+            }
+            let started = std::time::Instant::now();
+            let raw = body().await;
+            let size = raw.len();
+            let response = ipc(&app, &channel, raw).await;
+            log::debug!("[ipc] {channel} ({size} B in) {} ms", started.elapsed().as_millis());
+            return response;
         }
     }
     match inside(&root.join("src"), path.trim_start_matches('/')) {
@@ -475,7 +490,12 @@ async fn ipc(app: &Arc<App>, channel: &str, raw: Bytes) -> Response<Body> {
             files::rewrite_file_urls(&mut result, app.port);
             cors_json(StatusCode::OK, serde_json::json!({ "ok": true, "result": result }).to_string())
         }
-        Err(error) => cors_json(StatusCode::OK, serde_json::json!({ "ok": false, "error": error }).to_string()),
+        Err(error) => {
+            if app.config.debug_log {
+                log::warn!("[ipc] {channel} failed: {error}");
+            }
+            cors_json(StatusCode::OK, serde_json::json!({ "ok": false, "error": error }).to_string())
+        }
     }
 }
 
@@ -492,6 +512,7 @@ fn stream_answer(app: &App, channel: &str, args: &[Value], result: &mut Value) {
     }
     let Some(object) = result.as_object_mut() else { return };
     let Some(url) = object.get("url").and_then(Value::as_str).filter(|u| !u.is_empty()).map(str::to_string) else { return };
+    log::debug!("[play] {channel} -> {url}");
     let mut headers: Map<String, Value> = object.get("headers").and_then(Value::as_object).cloned().unwrap_or_default();
     if let Some(referer) = object.get("referer").and_then(Value::as_str).filter(|r| !r.is_empty()) {
         if !headers.contains_key("Referer") && !headers.contains_key("referer") {

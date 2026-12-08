@@ -12,13 +12,14 @@ import org.json.JSONObject
  */
 class AppUpdater(private val context: Context) {
     companion object {
-        private const val TAG = "AppUpdater"
+        private const val TAG = "LilacUpdater"
         private const val FALLBACK_URL = "https://github.com/wsun1023/LilacAnime-android/releases"
     }
 
     fun install(body: JSONObject): JSONObject {
         val rawUrl = body.optString("url", "").trim()
         val targetUrl = if (isAllowedReleaseUrl(rawUrl)) rawUrl else FALLBACK_URL
+        DebugLog.d(TAG) { "open release page $targetUrl (asked: $rawUrl)" }
         return try {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

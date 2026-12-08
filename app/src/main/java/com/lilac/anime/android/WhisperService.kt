@@ -29,7 +29,7 @@ import kotlin.math.sqrt
  */
 class WhisperService {
     companion object {
-        private const val TAG = "WhisperService"
+        private const val TAG = "LilacWhisper"
         private const val RATE = 16000
     }
 
@@ -63,12 +63,14 @@ class WhisperService {
         synchronized(this) { idle?.cancel(false); idle = null }
         executor.execute {
             try {
+                DebugLog.d(TAG) { "job ${job.id} start model=$model from=${body.optDouble("from", 0.0)} to=${body.optDouble("to", 0.0)} source=${path.ifEmpty { url }.take(160)}" }
                 run(job, model, path, url, headers, body.optDouble("from", 0.0), body.optDouble("to", 0.0),
                     if (body.has("offset")) body.optDouble("offset", 0.0) else null, body.optBoolean("last", true))
             } catch (e: Throwable) {
                 if (!job.canceled) Log.w(TAG, "whisper job failed", e)
                 job.error = if (job.canceled) "canceled" else (e.message ?: e.javaClass.simpleName)
             } finally {
+                DebugLog.d(TAG) { "job ${job.id} done (error=${job.error})" }
                 job.done = true
                 scheduleRelease()
             }

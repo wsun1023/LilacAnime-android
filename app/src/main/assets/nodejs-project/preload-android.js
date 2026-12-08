@@ -4,6 +4,23 @@
   // Mark document as Android
   document.documentElement.classList.add('android');
 
+  // Uncaught errors and rejected promises reach logcat (LilacWeb, error level) with where they came from.
+  window.addEventListener('error', (e) => {
+    if (e.target && e.target !== window) {
+      const t = e.target;
+      console.error('[load-error]', t.tagName, t.src || t.href || '');
+      return;
+    }
+    console.error('[uncaught]', e.message, `${e.filename}:${e.lineno}:${e.colno}`, e.error && e.error.stack ? e.error.stack : '');
+  }, true);
+  window.addEventListener('unhandledrejection', (e) => {
+    const r = e.reason;
+    console.error('[unhandled-rejection]', r && r.stack ? r.stack : String(r));
+  });
+  window.addEventListener('securitypolicyviolation', (e) => {
+    console.warn('[csp]', e.violatedDirective, e.blockedURI);
+  });
+
   document.addEventListener('DOMContentLoaded', () => {
     const aiState = document.getElementById('localAiState');
     if (aiState) {

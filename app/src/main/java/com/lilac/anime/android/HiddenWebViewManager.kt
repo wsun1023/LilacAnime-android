@@ -32,7 +32,7 @@ class HiddenWebViewManager(
     private val container: FrameLayout
 ) {
     companion object {
-        private const val TAG = "HiddenWebView"
+        private const val TAG = "LilacHiddenWebView"
 
         // Injected at document_start into the top frame AND every cross-origin iframe
         // (e.g. flixcloud.cc, nested Animenosub/Linkkf players) via WebViewCompat.
@@ -218,6 +218,12 @@ class HiddenWebViewManager(
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                     addJavascriptInterface(EvalBridge(), "__lilacHiddenBridge")
                     webChromeClient = object : WebChromeClient() {
+                        // Debug builds only: the scraped sites' console goes to logcat as LilacHiddenWeb.
+                        override fun onConsoleMessage(cm: android.webkit.ConsoleMessage?): Boolean {
+                            if (!BuildConfig.DEBUG || cm == null) return false // release: WebView's default handling, as before
+                            Log.d("LilacHiddenWeb", "#$id [${cm.messageLevel()}] ${cm.message()} (${cm.sourceId()}:${cm.lineNumber()})")
+                            return true
+                        }
                         override fun onJsAlert(view: WebView?, url: String?, message: String?, result: android.webkit.JsResult?): Boolean {
                             result?.cancel(); return true
                         }
@@ -231,6 +237,7 @@ class HiddenWebViewManager(
                     webViewClient = object : WebViewClient() {
                         // Unhandled, a killed renderer takes the whole app process with it (see MainActivity).
                         override fun onRenderProcessGone(view: WebView?, detail: android.webkit.RenderProcessGoneDetail?): Boolean {
+                            Log.w(TAG, "hidden #$id render process gone (crash: ${detail?.didCrash()})")
                             view?.let {
                                 (it.parent as? ViewGroup)?.removeView(it)
                                 it.destroy()
@@ -244,7 +251,9 @@ class HiddenWebViewManager(
                         ): Boolean {
                             val u = request?.url?.toString() ?: return false
                             // Block non-HTTP(S) ad redirects (intent://, market://, etc.)
-                            return !(u.startsWith("http://") || u.startsWith("https://") || u.startsWith("about:") || u.startsWith("data:"))
+                            val blocked = !(u.startsWith("http://") || u.startsWith("https://") || u.startsWith("about:") || u.startsWith("data:"))
+                            if (blocked) DebugLog.d(TAG) { "hidden #$id blocked navigation: $u" }
+                            return blocked
                         }
 
                         override fun shouldInterceptRequest(
@@ -261,6 +270,7 @@ class HiddenWebViewManager(
                                     lower.contains(".m3u8") || lower.contains("master.txt") -> "xhr"
                                     else -> "other"
                                 }
+                                if (resType != "other") DebugLog.d(TAG) { "hidden #$id $resType request: $reqUrl" }
                                 postEventToApp(
                                     JSONObject()
                                         .put("id", id)
@@ -276,6 +286,7 @@ class HiddenWebViewManager(
 
                         override fun onPageFinished(view: WebView?, url: String?) {
                             super.onPageFinished(view, url)
+                            DebugLog.d(TAG) { "hidden #$id page finished: $url" }
                             postEventToApp(
                                 JSONObject()
                                     .put("id", id)
@@ -290,6 +301,7 @@ class HiddenWebViewManager(
                             error: WebResourceError?
                         ) {
                             super.onReceivedError(view, request, error)
+                            DebugLog.w(TAG) { "hidden #$id load error ${error?.errorCode} ${error?.description} for ${request?.url} (main frame: ${request?.isForMainFrame})" }
                             if (request?.isForMainFrame == true) {
                                 postEventToApp(
                                     JSONObject()
@@ -332,6 +344,7 @@ class HiddenWebViewManager(
                                             existing.url = url
                                             existing.replyProxy = replyProxy
                                         } else {
+                                            DebugLog.d(TAG) { "hidden #$id frame $fid registered ($origin, main=$isMainFrame)" }
                                             managed.frames[fid] = FrameRecord(fid, url, isMainFrame, replyProxy, origin)
                                         }
                                         postEventToApp(
@@ -374,6 +387,7 @@ class HiddenWebViewManager(
 
                 container.addView(wv)
                 webViews[id] = managed
+                DebugLog.d(TAG) { "hidden #$id created (${width}x${height})" }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to create hidden WebView $id", e)
             } finally {
@@ -399,9 +413,13 @@ class HiddenWebViewManager(
         val done = CompletableFuture<Unit>()
         mainHandler.post {
             try {
-                val managed = webViews[id] ?: return@post
+                val managed = webViews[id] ?: run {
+                    Log.w(TAG, "load: hidden #$id does not exist")
+                    return@post
+                }
                 val wv = managed.webView
                 managed.frames.clear()
+                DebugLog.d(TAG) { "hidden #$id load ${url.take(200)} (referer=$referer)" }
                 if (userAgent.isNotEmpty()) {
                     wv.settings.userAgentString = userAgent
                 }
@@ -457,6 +475,7 @@ class HiddenWebViewManager(
             return try {
                 future.get(15, TimeUnit.SECONDS)
             } catch (_: Exception) {
+                Log.w(TAG, "hidden #$id frame $frameId eval timed out: ${code.take(120)}")
                 pendingEvals.remove(callId)
                 JSONObject().put("error", "Frame JS eval timeout")
             }
@@ -489,6 +508,7 @@ class HiddenWebViewManager(
         return try {
             future.get(30, TimeUnit.SECONDS)
         } catch (_: Exception) {
+            Log.w(TAG, "hidden #$id eval timed out: ${code.take(120)}")
             pendingEvals.remove(callId)
             JSONObject().put("error", "JS eval timeout")
         }
@@ -497,6 +517,7 @@ class HiddenWebViewManager(
     fun destroy(id: Int) {
         mainHandler.post {
             val managed = webViews.remove(id) ?: return@post
+            DebugLog.d(TAG) { "hidden #$id destroyed" }
             managed.frames.clear()
             val wv = managed.webView
             try {

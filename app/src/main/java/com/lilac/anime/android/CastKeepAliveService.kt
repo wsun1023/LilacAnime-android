@@ -26,11 +26,12 @@ import com.google.android.gms.cast.framework.SessionManagerListener
  */
 class CastKeepAliveService : Service() {
     companion object {
-        private const val TAG = "CastKeepAlive"
+        private const val TAG = "LilacCastKeepAlive"
         private const val CHANNEL = "cast_keepalive"
         private const val NOTIFICATION_ID = 7301
 
         fun start(context: Context) {
+            DebugLog.d(TAG) { "start" }
             try {
                 context.startForegroundService(Intent(context, CastKeepAliveService::class.java))
             } catch (e: Exception) {
@@ -39,6 +40,7 @@ class CastKeepAliveService : Service() {
         }
 
         fun stop(context: Context) {
+            DebugLog.d(TAG) { "stop" }
             context.stopService(Intent(context, CastKeepAliveService::class.java))
         }
     }
@@ -50,7 +52,10 @@ class CastKeepAliveService : Service() {
     // The service outlives MainActivity (the app swiped away from recents: a process with no foreground service is
     // killed then, and the TV's stream with it), so it ends with the cast session itself.
     private val sessionListener = object : SessionManagerListener<CastSession> {
-        override fun onSessionEnded(session: CastSession, error: Int) = stopSelf()
+        override fun onSessionEnded(session: CastSession, error: Int) {
+            DebugLog.d(TAG) { "cast session ended (error=$error): stopping" }
+            stopSelf()
+        }
         override fun onSessionStarted(session: CastSession, sessionId: String) {}
         override fun onSessionStartFailed(session: CastSession, error: Int) {}
         override fun onSessionStarting(session: CastSession) {}
@@ -58,7 +63,9 @@ class CastKeepAliveService : Service() {
         override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {}
         override fun onSessionResumeFailed(session: CastSession, error: Int) {}
         override fun onSessionResuming(session: CastSession, sessionId: String) {}
-        override fun onSessionSuspended(session: CastSession, reason: Int) {}
+        override fun onSessionSuspended(session: CastSession, reason: Int) {
+            DebugLog.d(TAG) { "cast session suspended (reason=$reason)" }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -83,6 +90,7 @@ class CastKeepAliveService : Service() {
             return START_NOT_STICKY
         }
         if (sessions?.currentCastSession?.isConnected != true) {
+            DebugLog.d(TAG) { "no connected cast session: stopping" }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -107,6 +115,7 @@ class CastKeepAliveService : Service() {
     }
 
     override fun onDestroy() {
+        DebugLog.d(TAG) { "onDestroy" }
         sessions?.removeSessionManagerListener(sessionListener, CastSession::class.java)
         sessions = null
         wifiLock?.takeIf { it.isHeld }?.release()

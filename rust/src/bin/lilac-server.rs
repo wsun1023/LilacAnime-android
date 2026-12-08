@@ -15,6 +15,7 @@ fn main() {
         ports: Some(vec![port]),
         announce: false,
         token: std::env::var("LILAC_TOKEN").unwrap_or_default(),
+        debug_log: std::env::var_os("LILAC_DEBUG_LOG").is_some(),
     };
     let started = lilac_rust::server::start(config).expect("server");
     println!("LILAC_RUST_PORT={}", started.port);

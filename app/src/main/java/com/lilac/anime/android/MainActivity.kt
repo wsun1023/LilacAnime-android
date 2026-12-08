@@ -13,6 +13,7 @@ import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.provider.Settings
@@ -28,6 +29,7 @@ import android.webkit.ConsoleMessage
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -105,6 +107,13 @@ class MainActivity : AppCompatActivity() {
         // Edge to edge on every version (Android 15 forces it anyway): the bars, the cutout and the keyboard are kept clear by
         // the root's padding (the insets listener below), so in fullscreen the video can reach the camera cutout's side too.
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        createdAt = SystemClock.elapsedRealtime()
+        if (BuildConfig.DEBUG) {
+            // Debug builds: every WebView (main and hidden) shows up in chrome://inspect on a PC over adb.
+            WebView.setWebContentsDebuggingEnabled(true)
+            Log.i(TAG, "debug build ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) on ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
+            Log.i(TAG, "onCreate restored=${savedInstanceState != null} action=${intent?.action} WebView=${WebView.getCurrentWebViewPackage()?.versionName}")
+        }
         rootLayout = FrameLayout(this)
         // First paint follows the system's light/dark mode; the page's saved theme then calls applyTheme again.
         applyTheme((resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) != Configuration.UI_MODE_NIGHT_YES)
@@ -146,12 +155,19 @@ class MainActivity : AppCompatActivity() {
             webChromeClient = object : WebChromeClient() {
                 override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
                     if (cm != null) {
-                        Log.d("LilacWeb", "[${cm.messageLevel()}] ${cm.message()} (${cm.sourceId()}:${cm.lineNumber()})")
+                        val line = "[${cm.messageLevel()}] ${cm.message()} (${cm.sourceId()}:${cm.lineNumber()})"
+                        // The page's errors and warnings at logcat's own levels, so `adb logcat *:W` shows them too.
+                        when (cm.messageLevel()) {
+                            ConsoleMessage.MessageLevel.ERROR -> Log.e("LilacWeb", line)
+                            ConsoleMessage.MessageLevel.WARNING -> Log.w("LilacWeb", line)
+                            else -> Log.d("LilacWeb", line)
+                        }
                     }
                     return true
                 }
 
                 override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                    DebugLog.d(TAG) { "custom view shown (already=${customView != null})" }
                     if (customView != null) {
                         callback?.onCustomViewHidden()
                         return
@@ -169,6 +185,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 override fun onHideCustomView() {
+                    DebugLog.d(TAG) { "custom view hidden" }
                     customView?.let { rootLayout.removeView(it) }
                     customView = null
                     customViewCallback?.onCustomViewHidden()
@@ -186,9 +203,27 @@ class MainActivity : AppCompatActivity() {
                          host == "linkani.tv" || host.endsWith(".linkani.tv") ||
                          host == "reanime.cz" || host.endsWith(".reanime.cz"))
                     ) {
+                        DebugLog.d("LilacWeb") { "proxied: $uri" }
                         return bridgeServer.fetchForWebView(uri.toString(), request.requestHeaders ?: emptyMap())
                     }
                     return null
+                }
+
+                override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                    super.onReceivedError(view, request, error)
+                    DebugLog.w("LilacWeb") {
+                        "load error ${error?.errorCode} ${error?.description} for ${request?.url} (main frame: ${request?.isForMainFrame})"
+                    }
+                }
+
+                override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, response: WebResourceResponse?) {
+                    super.onReceivedHttpError(view, request, response)
+                    DebugLog.w("LilacWeb") { "HTTP ${response?.statusCode} for ${request?.method} ${request?.url}" }
+                }
+
+                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                    super.onPageStarted(view, url, favicon)
+                    DebugLog.d("LilacWeb") { "page started: $url" }
                 }
 
                 // HyperOS kills the WebView renderer when the app is swiped from recents; unhandled, WebView kills the whole
@@ -202,6 +237,7 @@ class MainActivity : AppCompatActivity() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val u = request?.url?.toString() ?: return false
                     if (u.startsWith("http://127.0.0.1:")) return false
+                    DebugLog.d("LilacWeb") { "navigation leaves the app: $u" }
                     if (u.startsWith("http://") || u.startsWith("https://")) {
                         openExternalUrl(u)
                         return true
@@ -217,6 +253,7 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
+                    DebugLog.i("LilacWeb") { "page finished: $url (${SystemClock.elapsedRealtime() - createdAt} ms after onCreate)" }
                     if (url != null && url.startsWith("http://127.0.0.1:")) {
                         if (splashView.visibility == View.VISIBLE) {
                             splashView.animate()
@@ -317,6 +354,7 @@ class MainActivity : AppCompatActivity() {
                 // The top is left to the page: the home hero runs up behind the status bar (edge to edge), and the
                 // page keeps everything else clear of it with --lilac-status-top (pushStatusBarInset).
                 view.setPadding(bars.left, 0, bars.right, maxOf(bars.bottom, ime.bottom))
+                if (statusBarTopPx != bars.top) DebugLog.d(TAG) { "insets bars=$bars ime=${ime.bottom}" }
                 statusBarTopPx = bars.top
             }
             pushStatusBarInset()
@@ -341,6 +379,7 @@ class MainActivity : AppCompatActivity() {
                 get() = this@MainActivity.hiddenWebViews
 
             override fun onServerReady(port: Int, url: String) {
+                DebugLog.i(TAG) { "app server ready on port $port, ${SystemClock.elapsedRealtime() - createdAt} ms after onCreate" }
                 runOnUiThread {
                     val cm = CookieManager.getInstance()
                     cm.setCookie("http://127.0.0.1:$port", "${LocalAuth.COOKIE}=${LocalAuth.token}; Path=/; HttpOnly; SameSite=Strict") {
@@ -353,9 +392,11 @@ class MainActivity : AppCompatActivity() {
 
             override fun onStatus(msg: String) {
                 // Keep splash logo-only during normal startup
+                DebugLog.d(TAG) { "status: $msg" }
             }
 
             override fun onError(err: String) {
+                Log.e(TAG, "backend error: $err")
                 runOnUiThread {
                     splashStatus.text = "오류: $err"
                     splashStatus.visibility = View.VISIBLE
@@ -393,8 +434,10 @@ class MainActivity : AppCompatActivity() {
             try {
                 val pInfo = packageManager.getPackageInfo(packageName, 0)
                 val stamp = "${pInfo.versionName}-${pInfo.longVersionCode}-${pInfo.lastUpdateTime}"
+                val bootStart = SystemClock.elapsedRealtime()
                 val projectDir = AssetExtractor.ensureExtracted(this, "nodejs-project", stamp) {}
                 val hexagonDir = AssetExtractor.ensureExtracted(this, "hexagon", stamp) {}
+                DebugLog.d(TAG) { "assets ready in ${SystemClock.elapsedRealtime() - bootStart} ms ($projectDir)" }
                 val userDataDir = File(filesDir, "userdata").apply { mkdirs() }
                 val downloadsDir = File(getExternalFilesDir(null) ?: filesDir, "Downloads").apply { mkdirs() }
                 val tempDir = File(cacheDir, "tmp").apply { mkdirs() }
@@ -415,8 +458,11 @@ class MainActivity : AppCompatActivity() {
                         .put("bridge", "http://127.0.0.1:${bridgeServer.port}")
                         .put("version", pInfo.versionName ?: "0.0.8")
                         .put("token", LocalAuth.token)
+                        .put("debugLog", BuildConfig.DEBUG)
                 )
+                DebugLog.d(TAG) { "rust server start -> $rustServer (${SystemClock.elapsedRealtime() - bootStart} ms since boot)" }
                 if (rustServer == null) {
+                    Log.e(TAG, "rust server did not start")
                     runOnUiThread {
                         splashStatus.text = "시작 실패: 앱 서버를 열지 못했습니다."
                         splashStatus.visibility = View.VISIBLE
@@ -436,10 +482,12 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (customView != null) {
+                    DebugLog.d(TAG) { "back: leave custom view" }
                     mainWebView.webChromeClient?.onHideCustomView()
                     return
                 }
                 mainWebView.evaluateJavascript("window.__lilacAndroidBack ? window.__lilacAndroidBack() : false") { res ->
+                    DebugLog.d(TAG) { "back: page handled=$res" }
                     if (res == "true") return@evaluateJavascript
                     val now = System.currentTimeMillis()
                     if (now - lastBackPress < 2000) {
@@ -464,15 +512,18 @@ class MainActivity : AppCompatActivity() {
         pendingPickerFuture = future
         runOnUiThread {
             try {
+                DebugLog.d(TAG) { "file picker open ($opts)" }
                 openDocumentLauncher.launch(arrayOf("*/*"))
             } catch (e: Exception) {
+                Log.w(TAG, "file picker failed to open", e)
                 pendingPickerFuture = null
                 future.complete(null)
             }
         }
         return try {
-            future.get(300, TimeUnit.SECONDS)
-        } catch (_: Exception) {
+            future.get(300, TimeUnit.SECONDS).also { DebugLog.d(TAG) { "file picker -> $it" } }
+        } catch (e: Exception) {
+            DebugLog.w(TAG, e) { "file picker gave nothing" }
             pendingPickerFuture = null
             null
         }
@@ -500,20 +551,25 @@ class MainActivity : AppCompatActivity() {
                 input.copyTo(output, 262144)
             }
         } ?: return null
+        DebugLog.d(TAG) { "picked file copied: $outFile (${outFile.length()} B)" }
         return outFile
     }
 
     private fun openExternalUrl(url: String) {
         if (url.isBlank()) return
+        DebugLog.d(TAG) { "open external: $url" }
         runOnUiThread {
             try {
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
             } catch (e: Exception) {
+                Log.w(TAG, "no app for $url", e)
                 Toast.makeText(this, "링크를 열 수 없습니다: $url", Toast.LENGTH_SHORT).show()
             }
         }
     }
 
+    /** elapsedRealtime at onCreate, for the debug log's startup timings. */
+    private var createdAt = 0L
     private var isPlayerFullscreen = false
     /** The theme's background (applyTheme); in the player's fullscreen the window is black instead. */
     private var themeBackground = Color.parseColor("#121212")
@@ -530,6 +586,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyKeepScreenOn(enabled: Boolean) {
+        DebugLog.d(TAG) { "keep screen on: $enabled" }
         isVideoKeepScreenOn = enabled
         syncKeepScreenOn()
     }
@@ -571,6 +628,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyFullscreen(enabled: Boolean) {
+        DebugLog.d(TAG) { "fullscreen: $enabled" }
         isPlayerFullscreen = enabled
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         if (enabled) {
@@ -589,6 +647,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyTheme(light: Boolean) {
+        DebugLog.d(TAG) { "theme: ${if (light) "light" else "dark"}" }
         val bg = if (light) Color.parseColor("#F5F4F8") else Color.parseColor("#121212")
         themeBackground = bg
         window.statusBarColor = bg
@@ -622,6 +681,7 @@ class MainActivity : AppCompatActivity() {
     // this activity; DownloadKeepAliveService sends ACTION_OPEN_DOWNLOADS; the launcher and recents send MAIN.
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        DebugLog.d(TAG) { "onNewIntent action=${intent.action}" }
         setIntent(intent)
         if (intent.action == DownloadKeepAliveService.ACTION_OPEN_DOWNLOADS) {
             openDownloadsTab()
@@ -636,6 +696,7 @@ class MainActivity : AppCompatActivity() {
             if (askedNotificationPermission) return@runOnUiThread
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return@runOnUiThread
             askedNotificationPermission = true
+            DebugLog.d(TAG) { "asking POST_NOTIFICATIONS" }
             try {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             } catch (e: Exception) {
@@ -645,6 +706,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openDownloadsTab() {
+        DebugLog.d(TAG) { "open downloads tab" }
         runOnUiThread {
             val script = """
                 (function() {
@@ -683,7 +745,33 @@ class MainActivity : AppCompatActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    override fun onStart() {
+        super.onStart()
+        DebugLog.d(TAG) { "onStart" }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        DebugLog.d(TAG) { "onResume" }
+    }
+
+    override fun onPause() {
+        DebugLog.d(TAG) { "onPause" }
+        super.onPause()
+    }
+
+    override fun onStop() {
+        DebugLog.d(TAG) { "onStop" }
+        super.onStop()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        DebugLog.w(TAG) { "onTrimMemory level=$level" }
+    }
+
     override fun onDestroy() {
+        DebugLog.d(TAG) { "onDestroy finishing=$isFinishing changingConfig=$isChangingConfigurations" }
         super.onDestroy()
         castManager.release()
         if (isFinishing) {

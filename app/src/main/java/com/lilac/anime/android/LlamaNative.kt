@@ -3,7 +3,7 @@ package com.lilac.anime.android
 import android.util.Log
 
 object LlamaNative {
-    private const val TAG = "LlamaNative"
+    private const val TAG = "LilacLlama"
 
     @Volatile
     private var loaded = false

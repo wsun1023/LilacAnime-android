@@ -26,7 +26,7 @@ import kotlin.math.sqrt
  */
 class SpeechDetector {
     companion object {
-        private const val TAG = "SpeechDetector"
+        private const val TAG = "LilacSpeech"
         private const val FRAME_SEC = 0.01
     }
 
@@ -51,6 +51,7 @@ class SpeechDetector {
         body.optJSONObject("headers")?.let { obj -> obj.keys().forEach { k -> obj.optString(k).takeIf { it.isNotEmpty() }?.let { headers[k] = it } } }
         val job = Job(ids.incrementAndGet())
         jobs[job.id] = job
+        DebugLog.d(TAG) { "job ${job.id} start source=${path.ifEmpty { url }.take(160)} duration=${body.optDouble("duration", 0.0)}" }
         executor.execute {
             try {
                 run(job, path, url, headers, body.optDouble("duration", 0.0))
@@ -58,6 +59,7 @@ class SpeechDetector {
                 Log.w(TAG, "speech job failed", e)
                 job.error = if (job.canceled) "canceled" else (e.message ?: e.javaClass.simpleName)
             } finally {
+                DebugLog.d(TAG) { "job ${job.id} done (error=${job.error})" }
                 job.done = true
             }
         }

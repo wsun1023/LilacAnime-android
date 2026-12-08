@@ -69,6 +69,11 @@ android {
         }
     }
 
+    buildFeatures {
+        // BuildConfig.DEBUG gates the debug-only logcat output and WebView inspection.
+        buildConfig = true
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

@@ -17,7 +17,7 @@ import java.util.UUID
 
 class LocalAiManager(private val appContext: Context) {
     companion object {
-        private const val TAG = "LocalAiManager"
+        private const val TAG = "LilacLocalAi"
     }
 
     private val lock = Any()
@@ -121,6 +121,7 @@ class LocalAiManager(private val appContext: Context) {
         val statusFile = File(workDir, "run_$runId.status.json")
         if (statusFile.exists()) statusFile.delete()
 
+        DebugLog.i(TAG) { "start run $runId: ${argsList.joinToString(" ")} env=$envKeys" }
         synchronized(lock) {
             currentRunId = runId
             currentLogFile = logFile
@@ -266,6 +267,7 @@ class LocalAiManager(private val appContext: Context) {
     }
 
     fun stop(): JSONObject {
+        DebugLog.d(TAG) { "stop (run=$currentRunId)" }
         val conn: ServiceConnection?
         val binder: IBinder?
         val statusFile: File?

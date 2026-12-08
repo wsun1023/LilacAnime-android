@@ -27,7 +27,20 @@ fn to_jstring(env: &JNIEnv, text: &str) -> jstring {
 
 #[cfg(target_os = "android")]
 fn init_logging() {
-    android_logger::init_once(android_logger::Config::default().with_tag("LilacRust").with_max_level(log::LevelFilter::Info));
+    // Debug lines are this crate's own (not reqwest's and the like), and they pass only once server::start turns them on
+    // (Config::debug_log, set by debug builds); until then the ceiling is Info, as before.
+    android_logger::init_once(
+        android_logger::Config::default()
+            .with_tag("LilacRust")
+            .with_max_level(log::LevelFilter::Debug)
+            .with_filter(
+                android_logger::FilterBuilder::new()
+                    .filter_level(log::LevelFilter::Info)
+                    .filter_module("lilac_rust", log::LevelFilter::Debug)
+                    .build(),
+            ),
+    );
+    log::set_max_level(log::LevelFilter::Info);
 }
 #[cfg(not(target_os = "android"))]
 fn init_logging() {}

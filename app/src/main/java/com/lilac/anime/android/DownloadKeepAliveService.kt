@@ -23,7 +23,7 @@ import org.json.JSONObject
  */
 class DownloadKeepAliveService : Service() {
     companion object {
-        private const val TAG = "DownloadKeepAlive"
+        private const val TAG = "LilacDownloadSvc"
         private const val CHANNEL_PROGRESS = "video_download"
         private const val CHANNEL_DONE = "video_download_done"
         private const val NOTIFICATION_ID = 7302
@@ -52,6 +52,7 @@ class DownloadKeepAliveService : Service() {
             val shouldStop: Boolean
             val notification: Notification?
 
+            DebugLog.d(TAG) { "update seq=$seq active=$nowActive progress=${payload.optInt("progress", -1)} title=${payload.optString("title")}" }
             synchronized(stateLock) {
                 if (seq >= 0L && seq < lastSeq) return
                 if (seq >= 0L) lastSeq = seq
@@ -180,6 +181,7 @@ class DownloadKeepAliveService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        DebugLog.d(TAG) { "onStartCommand startId=$startId" }
         val (stillActive, notification) = synchronized(stateLock) {
             serviceRunning = true
             active to buildProgressNotificationLocked(this)
@@ -198,6 +200,7 @@ class DownloadKeepAliveService : Service() {
             return START_NOT_STICKY
         }
         if (!stillActive) {
+            DebugLog.d(TAG) { "no download active any more: stopping" }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -227,6 +230,7 @@ class DownloadKeepAliveService : Service() {
     }
 
     override fun onDestroy() {
+        DebugLog.d(TAG) { "onDestroy (wake lock held=${wakeLock?.isHeld}, wifi lock held=${wifiLock?.isHeld})" }
         synchronized(stateLock) {
             serviceRunning = false
         }

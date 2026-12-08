@@ -4,7 +4,7 @@ import android.util.Log
 
 /** whisper.cpp through libwhisperjni.so (arm64-v8a only; see whisper_jni.cpp). */
 object WhisperNative {
-    private const val TAG = "WhisperNative"
+    private const val TAG = "LilacWhisperNative"
 
     val available: Boolean by lazy {
         try {

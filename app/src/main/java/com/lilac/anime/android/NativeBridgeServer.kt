@@ -36,7 +36,7 @@ class NativeBridgeServer private constructor() {
     }
 
     companion object {
-        private const val TAG = "NativeBridgeServer"
+        private const val TAG = "LilacBridgeServer"
 
         @Volatile
         private var instance: NativeBridgeServer? = null
@@ -82,6 +82,7 @@ class NativeBridgeServer private constructor() {
         val snapUrl: String
         val snapStatus: String
         val snapError: String
+        DebugLog.d(TAG) { "delegate attached" }
         synchronized(stateLock) {
             activeDelegate = delegate
             snapPort = readyPort
@@ -103,11 +104,13 @@ class NativeBridgeServer private constructor() {
         synchronized(stateLock) {
             if (activeDelegate === delegate) {
                 activeDelegate = null
+                DebugLog.d(TAG) { "delegate detached" }
             }
         }
     }
 
     fun start() {
+        DebugLog.i(TAG) { "native bridge listening on 127.0.0.1:$port" }
         executor.execute {
             while (running) {
                 try {
@@ -163,6 +166,7 @@ class NativeBridgeServer private constructor() {
                 }
             }
             if (!LocalAuth.matches(authToken)) {
+                Log.w(TAG, "rejected $path: bad token")
                 respond(sock, 403, "Forbidden", JSONObject().put("error", "forbidden"))
                 return
             }
@@ -184,7 +188,14 @@ class NativeBridgeServer private constructor() {
                 JSONObject()
             }
 
+            val started = if (BuildConfig.DEBUG) System.nanoTime() else 0L
             val responseJson = dispatch(path, bodyJson)
+            if (BuildConfig.DEBUG) {
+                val ms = (System.nanoTime() - started) / 1_000_000
+                val error = responseJson.optString("error", "")
+                if (error.isEmpty()) Log.d("LilacBridge", "$path ${ms}ms")
+                else Log.w("LilacBridge", "$path ${ms}ms error: $error")
+            }
             respond(sock, 200, "OK", responseJson)
         }
     }
@@ -403,6 +414,7 @@ class NativeBridgeServer private constructor() {
             val stream = if (code in 200..399) conn.inputStream else conn.errorStream
             val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
             conn.disconnect()
+            DebugLog.d(TAG) { "webview fetch $code $mime ${bytes.size} B: $targetUrl" }
             WebResourceResponse(
                 mime,
                 charset,

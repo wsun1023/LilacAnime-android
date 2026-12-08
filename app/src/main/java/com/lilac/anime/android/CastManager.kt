@@ -65,7 +65,7 @@ class CastOptionsProvider : OptionsProvider {
  */
 class CastManager(private val activity: AppCompatActivity, private val appPort: () -> Int) {
     companion object {
-        private const val TAG = "CastManager"
+        private const val TAG = "LilacCast"
         private const val PROGRESS_MS = 1000L
         private const val SUBTITLE_TRACK = 1L
     }
@@ -79,12 +79,16 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
     private val events = Executors.newSingleThreadExecutor()
 
     private val sessionListener = object : SessionManagerListener<CastSession> {
-        override fun onSessionStarted(session: CastSession, sessionId: String) = connected(session)
+        override fun onSessionStarted(session: CastSession, sessionId: String) {
+            Log.i(TAG, "session started on ${session.castDevice?.friendlyName} (${session.castDevice?.modelName})")
+            connected(session)
+        }
         override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {
             Log.i(TAG, "session resumed (suspended: $wasSuspended)")
             connected(session)
         }
         override fun onSessionStartFailed(session: CastSession, error: Int) {
+            Log.w(TAG, "session start failed ($error)")
             pending = null
             toast("TV 연결 실패 (코드 $error)")
         }
@@ -92,9 +96,15 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
             Log.i(TAG, "session ended ($error)")
             disconnected()
         }
-        override fun onSessionStarting(session: CastSession) {}
-        override fun onSessionEnding(session: CastSession) {}
-        override fun onSessionResuming(session: CastSession, sessionId: String) {}
+        override fun onSessionStarting(session: CastSession) {
+            DebugLog.d(TAG) { "session starting" }
+        }
+        override fun onSessionEnding(session: CastSession) {
+            DebugLog.d(TAG) { "session ending" }
+        }
+        override fun onSessionResuming(session: CastSession, sessionId: String) {
+            DebugLog.d(TAG) { "session resuming" }
+        }
         override fun onSessionResumeFailed(session: CastSession, error: Int) {
             Log.w(TAG, "session resume failed ($error)")
         }
@@ -103,10 +113,14 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
         }
     }
 
-    private val stateListener = CastStateListener { post(stateJson()) }
+    private val stateListener = CastStateListener { state ->
+        DebugLog.d(TAG) { "cast state $state" }
+        post(stateJson())
+    }
 
     private val mediaCallback = object : RemoteMediaClient.Callback() {
         override fun onStatusUpdated() {
+            DebugLog.d(TAG) { "media status: player=${watched?.playerState} idle=${watched?.idleReason}" }
             post(mediaJson().put("type", "status"))
         }
 
@@ -216,12 +230,14 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
     }
 
     private fun choose(cast: CastContext) {
+        DebugLog.d(TAG) { "device dialog (connected=${session() != null})" }
         if (session() != null) MediaRouteControllerDialog(activity).show()
         else MediaRouteChooserDialog(activity).apply { routeSelector = cast.mergedSelector!! }.show()
     }
 
     private fun load(cast: CastContext, body: JSONObject): JSONObject {
         val session = session()
+        DebugLog.d(TAG) { "load asked (connected=${session != null})" }
         if (session != null) {
             loadInto(session, body)
             return JSONObject().put("ok", true).put("state", "loading")
@@ -233,6 +249,7 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
 
     private fun control(cast: CastContext, body: JSONObject): JSONObject {
         val action = body.optString("action")
+        DebugLog.d(TAG) { "control $action $body" }
         if (action == "disconnect") {
             cast.sessionManager.endCurrentSession(true)
             return JSONObject().put("ok", true)
@@ -252,6 +269,7 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
     }
 
     private fun connected(session: CastSession) {
+        DebugLog.d(TAG) { "connected (pending load=${pending != null})" }
         CastKeepAliveService.start(activity.applicationContext)
         acquireWifi()
         watchNetwork()
@@ -263,6 +281,7 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
     }
 
     private fun disconnected() {
+        DebugLog.d(TAG) { "disconnected" }
         pending = null
         unwatch()
         CastKeepAliveService.stop(activity.applicationContext)
@@ -396,6 +415,7 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
     private fun acquireWifi() {
         if (wifiLock?.isHeld == true) return
         val wifi = activity.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+        DebugLog.d(TAG) { "wifi lock acquired" }
         wifiLock = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "LilacCast").apply {
             setReferenceCounted(false)
             acquire()
@@ -403,6 +423,7 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
     }
 
     private fun releaseWifi() {
+        if (wifiLock?.isHeld == true) DebugLog.d(TAG) { "wifi lock released" }
         wifiLock?.takeIf { it.isHeld }?.release()
         wifiLock = null
     }

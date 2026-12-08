@@ -6,7 +6,7 @@ import org.json.JSONObject
 // The Rust backend (rust/, built into liblilac_rust.so by Gradle): serves the app page and answers all IPC channels
 // (see rust/src/lib.rs).
 object RustNative {
-    private const val TAG = "RustNative"
+    private const val TAG = "LilacRustNative"
 
     @Volatile
     private var loaded = false
@@ -18,6 +18,7 @@ object RustNative {
             try {
                 System.loadLibrary("lilac_rust")
                 loaded = true
+                DebugLog.d(TAG) { "liblilac_rust loaded: ${runCatching { nativeVersion() }.getOrNull()}" }
                 true
             } catch (t: Throwable) {
                 Log.e(TAG, "Failed to load liblilac_rust.so", t)
@@ -41,6 +42,7 @@ object RustNative {
             val answer = JSONObject(nativeStartServer(config.toString()))
             val port = answer.optInt("port", 0)
             if (port > 0) {
+                DebugLog.i(TAG) { "rust server on port $port" }
                 Server(port)
             } else {
                 Log.e(TAG, "Rust server failed: ${answer.optString("error")}")

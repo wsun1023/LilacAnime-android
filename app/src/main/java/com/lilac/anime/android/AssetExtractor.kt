@@ -17,6 +17,7 @@ object AssetExtractor {
         val targetDir = File(context.filesDir, assetSubdir)
         val stampFile = File(targetDir, STAMP_NAME)
         if (stampFile.exists() && stampFile.readText().trim() == versionStamp) {
+            DebugLog.d("LilacAssets") { "$assetSubdir up to date ($versionStamp)" }
             return targetDir
         }
 
@@ -26,7 +27,9 @@ object AssetExtractor {
         }
         targetDir.mkdirs()
 
+        val started = android.os.SystemClock.elapsedRealtime()
         copyAssetTree(context.assets, assetSubdir, targetDir)
+        DebugLog.i("LilacAssets") { "$assetSubdir extracted in ${android.os.SystemClock.elapsedRealtime() - started} ms ($versionStamp)" }
         stampFile.writeText(versionStamp)
         return targetDir
     }

@@ -25,6 +25,7 @@ impl Bridge {
         if self.base.is_empty() {
             return None;
         }
+        let started = std::time::Instant::now();
         let mut request = self
             .client
             .post(format!("{}{}", self.base, endpoint))
@@ -36,8 +37,10 @@ impl Bridge {
         }
         match request.send().await {
             Ok(response) => match response.text().await {
-                Ok(text) if text.is_empty() => None,
-                Ok(text) => serde_json::from_str(&text).ok(),
+                Ok(text) => {
+                    log::debug!("[native-bridge] {endpoint} {} ms, {} B", started.elapsed().as_millis(), text.len());
+                    if text.is_empty() { None } else { serde_json::from_str(&text).ok() }
+                }
                 Err(error) => {
                     log::warn!("[native-bridge] {endpoint} failed: {error}");
                     None
