@@ -901,6 +901,8 @@ $('#subtitleSyncCheck').onchange=event=>localStorage.setItem('subtitleSyncCheck'
 function otherSiteTracksOn(){try{return localStorage.getItem('otherSiteTracks')!=='false'}catch{return true}}
 $('#otherSiteTracks').checked=otherSiteTracksOn();
 $('#otherSiteTracks').onchange=event=>{try{localStorage.setItem('otherSiteTracks',String(event.target.checked))}catch{}crossSiteRequests.clear();koreanSiteRequests.clear()};
+// 설정 > 테마 > 리퀴드 글래스 (off until turned on; theme-boot.js sets the class before paint).
+{const glass=$('#liquidGlass');if(glass){glass.checked=localStorage.getItem('liquidGlass')==='true';glass.onchange=event=>{localStorage.setItem('liquidGlass',String(event.target.checked));document.body.classList.toggle('glass',event.target.checked)}}}
 // 설정 > 재생 > 다음 화 미리 준비 (each on until turned off).
 for(const id of ['prepareNextVideo','prepareNextSubtitle','prepareNextTranslation','prepareNextWhisper','arrowVolume']){$(`#${id}`).checked=localStorage.getItem(id)!=='false';$(`#${id}`).onchange=event=>localStorage.setItem(id,String(event.target.checked))}
 async function ensureSubtitle(stream,title,episode,{skipSaved=false}={}){

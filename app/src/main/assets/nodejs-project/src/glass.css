@@ -1,0 +1,138 @@
+/* 리퀴드 글래스: 설정 > 테마 > 리퀴드 글래스 (body.glass, set by theme-boot.js before paint).
+   Translucent tinted fill + backdrop blur/saturation + a bright top rim and soft inner glow.
+   Android rules start with :root.android so they outrank android-mobile.css, which loads after this file. */
+
+body.glass{
+  --glass-fill:rgba(30,28,34,.46);
+  --glass-fill-strong:rgba(26,24,30,.70);
+  --glass-tint:color-mix(in srgb,var(--lilac) 10%,transparent);
+  --glass-rim:rgba(255,255,255,.22);
+  --glass-rim-top:rgba(255,255,255,.40);
+  --glass-sheen:linear-gradient(180deg,rgba(255,255,255,.13) 0%,rgba(255,255,255,.03) 42%,rgba(255,255,255,0) 60%,rgba(255,255,255,.05) 100%);
+  --glass-blur:blur(22px) saturate(180%);
+  --glass-blur-light:blur(14px) saturate(160%);
+  --glass-shadow:0 10px 34px rgba(0,0,0,.42),inset 0 1px 0 var(--glass-rim-top),inset 0 -1px 0 rgba(255,255,255,.06),inset 0 0 0 1px var(--glass-rim);
+  --glass-bead:color-mix(in srgb,var(--lilac) 26%,rgba(255,255,255,.10));
+  /* A faint lilac ambience behind everything, so the glass has colour to bend. */
+  background-image:
+    radial-gradient(60vmax 50vmax at 8% -10%,color-mix(in srgb,var(--lilac) 16%,transparent),transparent 70%),
+    radial-gradient(55vmax 45vmax at 105% 110%,color-mix(in srgb,var(--rose) 12%,transparent),transparent 70%);
+  background-attachment:fixed;
+}
+body.glass.player-mode{background-image:none}
+body.glass.light{
+  --glass-fill:rgba(255,255,255,.52);
+  --glass-fill-strong:rgba(255,255,255,.76);
+  --glass-tint:color-mix(in srgb,var(--lilac) 8%,transparent);
+  --glass-rim:rgba(255,255,255,.70);
+  --glass-rim-top:rgba(255,255,255,.95);
+  --glass-sheen:linear-gradient(180deg,rgba(255,255,255,.55) 0%,rgba(255,255,255,.12) 45%,rgba(255,255,255,0) 62%,rgba(255,255,255,.18) 100%);
+  --glass-shadow:0 10px 30px rgba(60,40,70,.14),inset 0 1px 0 var(--glass-rim-top),inset 0 -1px 0 rgba(255,255,255,.35),inset 0 0 0 1px var(--glass-rim);
+  --glass-bead:color-mix(in srgb,var(--lilac) 30%,rgba(255,255,255,.55));
+}
+
+/* ---- Shared surfaces ---- */
+body.glass .topbar,
+body.glass .toast,
+body.glass .update-banner,
+body.glass .big-search,
+body.glass .filter-panel,
+body.glass .settings-card,
+body.glass .selection-bar,
+body.glass dialog{
+  background-color:var(--glass-fill);
+  background-image:var(--glass-sheen),linear-gradient(var(--glass-tint),var(--glass-tint));
+  border-color:transparent;
+  box-shadow:var(--glass-shadow);
+  -webkit-backdrop-filter:var(--glass-blur);
+  backdrop-filter:var(--glass-blur);
+}
+/* The detail sheet carries long text: keep it more opaque. */
+body.glass dialog{background-color:var(--glass-fill-strong)}
+body.glass dialog::backdrop{background:rgba(8,8,10,.42);-webkit-backdrop-filter:blur(10px) saturate(140%);backdrop-filter:blur(10px) saturate(140%)}
+body.glass.light dialog::backdrop{background:rgba(250,248,252,.35)}
+/* The toast keeps white text in both themes, so it stays dark glass in light mode too. */
+body.glass .toast{
+  border-radius:999px;
+  color:#fff;
+  background-color:rgba(36,32,40,.72);
+  background-image:linear-gradient(180deg,rgba(255,255,255,.14) 0%,rgba(255,255,255,.03) 45%,rgba(255,255,255,0) 62%,rgba(255,255,255,.05) 100%);
+  box-shadow:0 10px 30px rgba(0,0,0,.30),inset 0 1px 0 rgba(255,255,255,.30),inset 0 0 0 1px rgba(255,255,255,.12);
+}
+
+/* Glass buttons over pictures (hero, player). */
+body.glass #homeView .hero-actions .ghost,
+body.glass :is(.player-episode,.player-skip){
+  background-color:rgba(255,255,255,.12);
+  background-image:linear-gradient(180deg,rgba(255,255,255,.22),rgba(255,255,255,.02) 55%);
+  box-shadow:0 6px 20px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.45),inset 0 0 0 1px rgba(255,255,255,.18);
+  -webkit-backdrop-filter:var(--glass-blur-light);
+  backdrop-filter:var(--glass-blur-light);
+}
+
+/* Player panels (회차, 플레이어 설정): always over video, so always dark glass whatever the theme. */
+body.glass .player-settings{
+  border-color:transparent;
+  background-color:rgba(18,16,24,.52);
+  background-image:linear-gradient(180deg,rgba(255,255,255,.12) 0%,rgba(255,255,255,.03) 40%,rgba(255,255,255,0) 62%,rgba(255,255,255,.04) 100%),linear-gradient(color-mix(in srgb,var(--lilac) 8%,transparent),color-mix(in srgb,var(--lilac) 8%,transparent));
+  box-shadow:0 24px 64px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.34),inset 0 -1px 0 rgba(255,255,255,.05),inset 0 0 0 1px rgba(255,255,255,.14);
+  -webkit-backdrop-filter:blur(26px) saturate(180%);
+  backdrop-filter:blur(26px) saturate(180%);
+}
+body.glass .player-settings .ps-head{border-color:rgba(255,255,255,.10)}
+body.glass #playerSettings .ps-tabs{background:rgba(255,255,255,.08);box-shadow:inset 0 1px 0 rgba(255,255,255,.10)}
+body.glass #playerSettings .ps-chips button:not(.selected){background:rgba(255,255,255,.10);box-shadow:inset 0 1px 0 rgba(255,255,255,.14)}
+body.glass .player-settings .episode-pick.current{
+  background:color-mix(in srgb,var(--lilac) 22%,rgba(255,255,255,.06));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.22),inset 0 0 0 1px rgba(255,255,255,.08);
+}
+:root.android body.glass .player-settings{border-radius:24px !important}
+
+/* Library tabs: one glass track with a bead under the chosen tab. */
+body.glass .library-tabs{border-bottom:0}
+
+/* ---- Android ---- */
+:root.android body.glass .sidebar,
+:root.android body.glass.ott-scrolled .sidebar,
+:root.android body.glass:not(.ott-home) .sidebar{
+  left:12px !important;
+  right:12px !important;
+  bottom:calc(10px + env(safe-area-inset-bottom,0px)) !important;
+  width:auto !important;
+  height:var(--nav-height) !important;
+  padding:4px !important;
+  border:0 !important;
+  border-radius:calc(var(--nav-height) / 2) !important;
+  background-color:var(--glass-fill) !important;
+  background-image:var(--glass-sheen),linear-gradient(var(--glass-tint),var(--glass-tint)) !important;
+  box-shadow:var(--glass-shadow) !important;
+  -webkit-backdrop-filter:var(--glass-blur) !important;
+  backdrop-filter:var(--glass-blur) !important;
+}
+:root.android body.glass .sidebar .nav{border-radius:calc(var(--nav-height) / 2 - 4px) !important;transition:background-color .22s ease,color .22s ease !important}
+:root.android body.glass .sidebar .nav.active{
+  background-color:var(--glass-bead) !important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.35),inset 0 0 0 1px rgba(255,255,255,.12) !important;
+}
+:root.android body.glass .sidebar .nav.active i{background:transparent !important}
+:root.android body.glass .sidebar .nav:active{transform:scale(.94)}
+
+:root.android body.glass .toast{bottom:calc(var(--nav-height) + 24px + env(safe-area-inset-bottom,0px)) !important}
+:root.android body.glass .update-banner{bottom:calc(var(--nav-height) + 22px + env(safe-area-inset-bottom,0px)) !important}
+:root.android body.glass dialog#detailDialog{border-radius:24px !important}
+:root.android body.glass #searchView .big-search{border-radius:999px !important;padding-left:16px !important}
+:root.android body.glass #searchView .big-search button{border-radius:999px !important}
+:root.android body.glass .filter-panel{border-radius:20px !important}
+
+/* People who asked the system for less transparency get solid panels back. */
+@media (prefers-reduced-transparency:reduce){
+  body.glass{background-image:none}
+  body.glass :is(.topbar,.toast,.update-banner,.big-search,.filter-panel,.settings-card,.selection-bar,dialog),
+  :root.android body.glass .sidebar{
+    background-color:var(--panel) !important;
+    -webkit-backdrop-filter:none !important;
+    backdrop-filter:none !important;
+  }
+  body.glass .toast{background:#312f33 !important}
+  body.glass .player-settings{background:#141416f2;-webkit-backdrop-filter:none;backdrop-filter:none}
+}
