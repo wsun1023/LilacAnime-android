@@ -1,5 +1,6 @@
 package com.lilac.anime.android
 
+import android.content.Context
 import android.util.Log
 import android.webkit.CookieManager
 import android.webkit.WebResourceResponse
@@ -31,6 +32,7 @@ class NativeBridgeServer private constructor() {
         fun onVolume(value: Float?): Float
         fun onKeepScreenOn(enabled: Boolean)
         fun onCast(path: String, body: JSONObject): JSONObject
+        fun onRequestNotificationPermission()
     }
 
     companion object {
@@ -59,6 +61,8 @@ class NativeBridgeServer private constructor() {
     @Volatile
     private var activeDelegate: Delegate? = null
 
+    @Volatile
+    var appContext: Context? = null
     @Volatile
     var localAiManager: LocalAiManager? = null
     var appUpdater: AppUpdater? = null
@@ -316,6 +320,13 @@ class NativeBridgeServer private constructor() {
                 }
                 "/cast/state", "/cast/choose", "/cast/load", "/cast/control" ->
                     delegate?.onCast(path, body) ?: JSONObject().put("error", "앱 화면이 준비되지 않았습니다.")
+                "/downloads/state" -> {
+                    if (body.optBoolean("active", false)) {
+                        delegate?.onRequestNotificationPermission()
+                    }
+                    appContext?.let { DownloadKeepAliveService.update(it, body) }
+                    JSONObject().put("ok", true)
+                }
                 "/media/speech/start" -> speechDetector.start(body)
                 "/media/speech/status" -> speechDetector.status(body)
                 "/media/speech/cancel" -> speechDetector.cancel(body)

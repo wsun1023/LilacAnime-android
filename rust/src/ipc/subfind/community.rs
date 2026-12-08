@@ -1554,11 +1554,92 @@ fn aniall_clean_title(raw: &str) -> String {
     EDGE_PUNCT.replace_all(&text, "").trim().to_string()
 }
 
+const ANIALL_MAX_SEARCH_PAGES: usize = 5;
+
+fn aniall_has_trailing_season_digit(title: &str) -> bool {
+    static TRAIL_DIGIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[\s\u{feff}]+([2-9])$").unwrap());
+    let Some(cap) = TRAIL_DIGIT.captures(title) else { return false };
+    let start = cap.get(0).unwrap().start();
+    let before = title[..start].trim_end().to_lowercase();
+    if before.is_empty() {
+        return false;
+    }
+    for bad in ["season", "시즌", "part", "파트", "vol.", "vol", "제", "부", "편", "화", "회"] {
+        if before.ends_with(bad) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Normalizes a trailing bare season number (`나의 히어로 아카데미아 5` -> `나의 히어로 아카데미아 5기`)
+/// unless the queried base series title itself ends with a single digit (e.g. `페르소나 5`).
+fn aniall_normalize_trailing_season(post_title: &str, base_series: &str) -> String {
+    if aniall_has_trailing_season_digit(base_series) || !aniall_has_trailing_season_digit(post_title) {
+        return post_title.to_string();
+    }
+    format!("{post_title}기")
+}
+
+fn aniall_search_max_page(html: &str) -> usize {
+    static PAGE_NUM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[?&]page=(\d+)").unwrap());
+    let doc = Html::parse_document(html);
+    let paging_sel = Selector::parse(".paging a[href], #paging a[href]").unwrap();
+    let mut max_page = 1usize;
+    for a in doc.select(&paging_sel) {
+        let href = a.value().attr("href").unwrap_or("");
+        if let Some(c) = PAGE_NUM.captures(href) {
+            if let Ok(n) = c[1].parse::<usize>() {
+                max_page = max_page.max(n);
+            }
+        }
+    }
+    max_page
+}
+
 fn aniall_parse_search_html(html: &str, origin: &str) -> Vec<Post> {
     static POST_HREF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:https?://[^/]+)?/(\d+)(?:[?#].*)?$").unwrap());
     static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\u{feff}]+").unwrap());
 
     let doc = Html::parse_document(html);
+    let entry_sel = Selector::parse("div.entry").unwrap();
+    let entry_title_sel = Selector::parse("h2 a[href], .titlewrap a[href]").unwrap();
+
+    let entries: Vec<_> = doc.select(&entry_sel).collect();
+    if !entries.is_empty() {
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut out = Vec::new();
+        for entry in entries {
+            let Some(a) = entry.select(&entry_title_sel).next() else { continue };
+            let href = a.value().attr("href").unwrap_or("");
+            let Some(c) = POST_HREF.captures(href) else { continue };
+            let url = format!("{origin}/{}", &c[1]);
+            if !seen.insert(url.clone()) {
+                continue;
+            }
+            let raw_title = js_trim(&SPACES.replace_all(&a.text().collect::<String>(), " ")).to_string();
+            if raw_title.is_empty() || aniall_is_excluded_title(&raw_title) {
+                continue;
+            }
+            let entry_html = entry.html();
+            if !aniall_is_subtitle_page(&entry_html) {
+                continue;
+            }
+            let cleaned = aniall_clean_title(&raw_title);
+            if cleaned.is_empty() {
+                continue;
+            }
+            out.push(Post {
+                title: cleaned,
+                url,
+                html: entry_html,
+                page_title: raw_title,
+                log_no: c[1].to_string(),
+            });
+        }
+        return out;
+    }
+
     let container_sel = Selector::parse("#content_part_wrap_list.searchlist a[href], .searchlist a[href], #content ol li a[href]").unwrap();
     let fallback_sel = Selector::parse("a[href]").unwrap();
 
@@ -1595,6 +1676,23 @@ fn aniall_parse_search_html(html: &str, origin: &str) -> Vec<Post> {
     out
 }
 
+fn aniall_has_embedded_link(html: &str) -> bool {
+    if html.is_empty() {
+        return false;
+    }
+    let lower = html.to_ascii_lowercase();
+    lower.contains("fileblock")
+        || lower.contains("drive.google.com")
+        || lower.contains("docs.google.com")
+        || lower.contains(".zip")
+        || lower.contains(".7z")
+        || lower.contains(".rar")
+        || lower.contains(".smi")
+        || lower.contains(".srt")
+        || lower.contains(".ass")
+        || lower.contains(".vtt")
+}
+
 fn aniall_page_title(html: &str) -> String {
     let doc = Html::parse_document(html);
     let sel = Selector::parse("title").unwrap();
@@ -1625,11 +1723,36 @@ async fn aniall_search_posts(app: &App, query: &str) -> Vec<Post> {
             return cached;
         }
     }
-    let url = format!("{ANIALL_ORIGIN}/search/{}", enc(&key));
-    let Ok(html_v) = provider_fetch(app, &url, false, Some(&format!("{ANIALL_ORIGIN}/"))).await else {
+    let encoded = enc(&key);
+    let ref_url = format!("{ANIALL_ORIGIN}/");
+    let url = format!("{ANIALL_ORIGIN}/search/{encoded}");
+    let Ok(html_v) = provider_fetch(app, &url, false, Some(&ref_url)).await else {
         return Vec::new();
     };
-    let posts = aniall_parse_search_html(&js_text(&html_v), ANIALL_ORIGIN);
+    let page1_html = js_text(&html_v);
+    let mut posts = aniall_parse_search_html(&page1_html, ANIALL_ORIGIN);
+    let max_page = aniall_search_max_page(&page1_html).min(ANIALL_MAX_SEARCH_PAGES);
+    if max_page > 1 {
+        let mut seen: HashSet<String> = posts.iter().map(|p| p.url.clone()).collect();
+        let extra = futures_util::future::join_all((2..=max_page).map(|page| {
+            let page_url = format!("{ANIALL_ORIGIN}/search/{encoded}?page={page}");
+            let ref_u = ref_url.clone();
+            async move {
+                let Ok(v) = provider_fetch(app, &page_url, false, Some(&ref_u)).await else {
+                    return Vec::new();
+                };
+                aniall_parse_search_html(&js_text(&v), ANIALL_ORIGIN)
+            }
+        }))
+        .await;
+        for page_posts in extra {
+            for p in page_posts {
+                if seen.insert(p.url.clone()) {
+                    posts.push(p);
+                }
+            }
+        }
+    }
     let mut cache = state(app).aniall_searches.lock();
     cache.retain(|_, (at, _)| now - *at < 10.0 * 60.0 * 1000.0);
     cache.insert(key, (now, posts.clone()));
@@ -1669,7 +1792,7 @@ async fn find_aniall_subtitle(app: &Arc<App>, title: &str, episode: f64, origina
     };
 
     let mut queries = Vec::new();
-    for q in [title.to_string(), series] {
+    for q in [title.to_string(), series.clone()] {
         let q = js_trim(&q).to_string();
         if !q.is_empty() && !queries.contains(&q) {
             queries.push(q);
@@ -1694,7 +1817,8 @@ async fn find_aniall_subtitle(app: &Arc<App>, title: &str, episode: f64, origina
     let mut scored: Vec<(Post, f64, bool)> = by_url
         .into_values()
         .filter(|p| want_movie || !MOVIE.is_match(&p.title))
-        .filter_map(|p| {
+        .filter_map(|mut p| {
+            p.title = aniall_normalize_trailing_season(&p.title, &series);
             let pt = community_post_title(&p.title);
             let score = community_score(&wanted, &pt);
             if score < 0.45 {
@@ -1709,7 +1833,16 @@ async fn find_aniall_subtitle(app: &Arc<App>, title: &str, episode: f64, origina
     scored.sort_by(|a, b| round_score_diff(b.1, a.1).then_with(|| b.2.cmp(&a.2)));
 
     let mut loaded: Vec<Post> = Vec::new();
-    for (mut post, _, _) in scored.into_iter().take(6) {
+    let mut fetched = 0usize;
+    for (mut post, _, _) in scored.into_iter().take(20) {
+        if aniall_has_embedded_link(&post.html) {
+            loaded.push(post);
+            continue;
+        }
+        if fetched >= 6 {
+            continue;
+        }
+        fetched += 1;
         let Some(html) = aniall_fetch_post(app, &post.url).await else { continue };
         let full_title = aniall_page_title(&html);
         if aniall_is_excluded_title(&full_title) || !aniall_is_subtitle_page(&html) {
@@ -1968,6 +2101,83 @@ mod tests {
         assert_eq!(posts[0].title, "카구야 님은 고백받고 싶어");
         assert_eq!(posts[1].url, "https://aniall.tistory.com/4709");
         assert_eq!(posts[1].title, "카구야 님은 고백받고 싶어");
+    }
+
+    #[test]
+    fn aniall_search_entries_filter_torrent_category_and_parse_paging() {
+        let html = r#"
+            <div id="content_part_wrap_list" class="searchlist">
+              <ol>
+                <li><a href="/2093">[Ohys-Raws] 나의 히어로 아카데미아 5 (NTV 1280x720 x264 AAC)</a></li>
+                <li><a href="/2092">[Ohys-Raws] 나의 히어로 아카데미아 5 (NTV 1280x720 x264 AAC)</a></li>
+                <li><a href="/1985">[Ohys-Raws] 나의 히어로 아카데미아 (TBS 1280x720 x264 AAC)</a></li>
+                <li><a href="/1984">[Ohys-Raws] 나의 히어로 아카데미아 (TBS 1280x720 x264 AAC)</a></li>
+              </ol>
+            </div>
+            <div class="entry">
+              <div class="titlewrap">
+                <h2><a href="/2093">[Ohys-Raws] 나의 히어로 아카데미아 5 (NTV 1280x720 x264 AAC)</a></h2>
+                <span class="category"><a href="/category/%ED%86%A0%EB%A0%8C%ED%8A%B8%20%EC%9E%90%EB%A3%8C%EC%8B%A4">토렌트 자료실</a></span>
+              </div>
+              <figure class="fileblock"><a href="https://blog.kakaocdn.net/dna/a/b/c/mha5.torrent">mha5.torrent</a></figure>
+            </div>
+            <div class="entry">
+              <div class="titlewrap">
+                <h2><a href="/2092">[Ohys-Raws] 나의 히어로 아카데미아 5 (NTV 1280x720 x264 AAC)</a></h2>
+                <span class="category"><a href="/category/%EC%9E%90%EB%A7%89%EC%9E%90%EB%A3%8C%EC%8B%A4">자막자료실</a></span>
+              </div>
+              <figure class="fileblock"><a href="https://blog.kakaocdn.net/dna/a/b/c/mha5.zip">mha5.zip</a></figure>
+            </div>
+            <div class="entry">
+              <div class="titlewrap">
+                <h2><a href="/1985">[Ohys-Raws] 나의 히어로 아카데미아 (TBS 1280x720 x264 AAC)</a></h2>
+                <span class="category"><a href="/category/%ED%86%A0%EB%A0%8C%ED%8A%B8%20%EC%9E%90%EB%A3%8C%EC%8B%A4">토렌트 자료실</a></span>
+              </div>
+              <figure class="fileblock"><a href="https://blog.kakaocdn.net/dna/a/b/c/mha1.torrent">mha1.torrent</a></figure>
+            </div>
+            <div class="entry">
+              <div class="titlewrap">
+                <h2><a href="/1984">[Ohys-Raws] 나의 히어로 아카데미아 (TBS 1280x720 x264 AAC)</a></h2>
+                <span class="category"><a href="/category/%EC%9E%90%EB%A7%89%EC%9E%90%EB%A3%8C%EC%8B%A4">자막자료실</a></span>
+              </div>
+              <figure class="fileblock"><a href="https://blog.kakaocdn.net/dna/a/b/c/mha1.zip">mha1.zip</a></figure>
+            </div>
+            <div class="paging">
+              <span class="numbox">
+                <a href="/search/test?page=1" class="num"><span class="selected">1</span></a>
+                <a href="/search/test?page=2" class="num"><span>2</span></a>
+              </span>
+            </div>
+        "#;
+        assert_eq!(aniall_search_max_page(html), 2);
+        let mut posts = aniall_parse_search_html(html, ANIALL_ORIGIN);
+        assert_eq!(posts.len(), 2);
+        assert_eq!(posts[0].url, "https://aniall.tistory.com/2092");
+        assert_eq!(posts[1].url, "https://aniall.tistory.com/1984");
+        assert!(aniall_has_embedded_link(&posts[1].html));
+
+        for p in &mut posts {
+            p.title = aniall_normalize_trailing_season(&p.title, "나의 히어로 아카데미아");
+        }
+        assert_eq!(posts[0].title, "나의 히어로 아카데미아 5기");
+        assert_eq!(posts[1].title, "나의 히어로 아카데미아");
+
+        // Season 1 ep 1 and ep 5 both pick /1984, not /2092 (Season 5)
+        let s1_ep1 = rank_community_posts(&posts, "나의 히어로 아카데미아 1기", 1.0, "Boku no Hero Academia", &[], None);
+        assert_eq!(s1_ep1.len(), 1);
+        assert_eq!(s1_ep1[0].post.url, "https://aniall.tistory.com/1984");
+
+        let s1_ep5 = rank_community_posts(&posts, "나의 히어로 아카데미아 1기", 5.0, "Boku no Hero Academia", &[], None);
+        assert_eq!(s1_ep5.len(), 1);
+        assert_eq!(s1_ep5[0].post.url, "https://aniall.tistory.com/1984");
+
+        // Season 5 picks /2092
+        let s5_ep1 = rank_community_posts(&posts, "나의 히어로 아카데미아 5기", 1.0, "Boku no Hero Academia 5", &[], None);
+        assert_eq!(s5_ep1.len(), 1);
+        assert_eq!(s5_ep1[0].post.url, "https://aniall.tistory.com/2092");
+
+        // Titles legitimately ending in a digit (e.g. 페르소나 5) are preserved
+        assert_eq!(aniall_normalize_trailing_season("페르소나 5", "페르소나 5"), "페르소나 5");
     }
 
     #[test]

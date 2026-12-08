@@ -46,12 +46,22 @@ pub struct Manager {
     state_file: PathBuf,
 }
 
+#[derive(Default)]
+struct NotifyState {
+    seq: u64,
+    last_signature: String,
+    had_active: bool,
+    completed: Vec<String>,
+    failed: usize,
+}
+
 struct Inner {
     jobs: Vec<Job>,
     root: Option<String>,
     active: HashMap<String, Active>,
     retry: HashMap<String, tokio::task::AbortHandle>,
     backfilling: bool,
+    notify: NotifyState,
 }
 
 struct Active {
@@ -324,7 +334,7 @@ pub fn start(app: &Arc<App>) {
         .build()
         .expect("http client");
     let created = Manager {
-        inner: Mutex::new(Inner { jobs, root, active: HashMap::new(), retry: HashMap::new(), backfilling: false }),
+        inner: Mutex::new(Inner { jobs, root, active: HashMap::new(), retry: HashMap::new(), backfilling: false, notify: NotifyState::default() }),
         resolving: tokio::sync::Mutex::new(()),
         tracks,
         client,
@@ -338,7 +348,7 @@ pub fn start(app: &Arc<App>) {
     {
         let mut inner = manager(app).inner.lock();
         relink(&mut inner);
-        save(app, &inner);
+        save(app, &mut inner);
     }
     let app = app.clone();
     tokio::spawn(async move {
@@ -382,19 +392,19 @@ impl Manager {
         let mut inner = self.inner.lock();
         let Some(job) = inner.jobs.iter_mut().find(|job| job_id(job) == id) else {
             if save_after {
-                save(app, &inner);
+                save(app, &mut inner);
             }
             return false;
         };
         change(job);
         if save_after {
-            save(app, &inner);
+            save(app, &mut inner);
         }
         true
     }
 
     pub fn save(&self, app: &App) {
-        save(app, &self.inner.lock());
+        save(app, &mut self.inner.lock());
     }
 
     pub fn queue_track_work(&self, work: Queued) {
@@ -407,7 +417,7 @@ fn job_id(job: &Job) -> &str {
 }
 
 /// Written to downloads.json and sent to the page (downloads:changed), as save() did.
-fn save(app: &App, inner: &Inner) {
+fn save(app: &App, inner: &mut Inner) {
     let file = &manager(app).state_file;
     if let Some(dir) = file.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -419,6 +429,171 @@ fn save(app: &App, inner: &Inner) {
         }
     }
     app.send("downloads:changed", &list_of(inner));
+    sync_notification(app, inner);
+}
+
+fn job_display_label(job: &Job) -> String {
+    let shown_ko = job
+        .get("displayTitles")
+        .and_then(|v| v.get("ko"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let title = shown_ko
+        .or_else(|| job.get("title").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()))
+        .unwrap_or("애니메이션");
+    let ep_label = job.get("episodeLabel").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    match ep_label {
+        Some(label) => format!("{title} {label}"),
+        None => {
+            let num = job.get("episodeNumber").map(|v| js_number(Some(v))).filter(|n| n.is_finite() && *n > 0.0);
+            match num {
+                Some(n) if n.fract() == 0.0 => format!("{title} {}화", n as u64),
+                Some(n) => format!("{title} {n}화"),
+                None => title.to_string(),
+            }
+        }
+    }
+}
+
+fn job_progress(job: &Job) -> u64 {
+    job.get("progress")
+        .map(|v| js_number(Some(v)))
+        .filter(|n| n.is_finite() && *n >= 0.0)
+        .map(|n| (n.floor() as u64).min(100))
+        .unwrap_or(0)
+}
+
+fn build_notification_update(inner: &mut Inner) -> Option<Value> {
+    let mut downloading: Vec<&Job> = Vec::new();
+    let mut resolving: Vec<&Job> = Vec::new();
+    let mut queued: Vec<&Job> = Vec::new();
+    let mut post: Vec<&Job> = Vec::new();
+    let mut retrying: Vec<&Job> = Vec::new();
+
+    for job in &inner.jobs {
+        let status = job.get("status").and_then(Value::as_str).unwrap_or("");
+        let stage = job.get("stage").and_then(Value::as_str).unwrap_or("");
+        match status {
+            "downloading" => downloading.push(job),
+            "resolving" => resolving.push(job),
+            "queued" => queued.push(job),
+            "completed" if stage == "subtitle" || stage == "translate" => post.push(job),
+            "failed" if inner.retry.contains_key(job_id(job)) => retrying.push(job),
+            _ => {}
+        }
+    }
+
+    let total_active = downloading.len() + resolving.len() + queued.len() + post.len() + retrying.len();
+    if total_active > 0 {
+        let (title, text, sub_text, progress, indeterminate) = if !downloading.is_empty() {
+            let sum: u64 = downloading.iter().map(|j| job_progress(j)).sum();
+            let avg = (sum / downloading.len() as u64).min(100);
+            let first_label = job_display_label(downloading[0]);
+            if total_active == 1 {
+                (first_label, format!("다운로드 중 · {avg}%"), format!("{avg}%"), avg, false)
+            } else {
+                let title = format!("{first_label} 외 {}개 다운로드 중", total_active - 1);
+                let text = if downloading.len() >= 2 {
+                    format!(
+                        "{first_label} {}% · {} {}%",
+                        job_progress(downloading[0]),
+                        job_display_label(downloading[1]),
+                        job_progress(downloading[1])
+                    )
+                } else {
+                    format!("다운로드 중 · {avg}% (대기 {}개)", total_active - 1)
+                };
+                (title, text, format!("{avg}%"), avg, false)
+            }
+        } else if !resolving.is_empty() {
+            let first_label = job_display_label(resolving[0]);
+            let title = if total_active == 1 { first_label } else { format!("{first_label} 외 {}개", total_active - 1) };
+            let sub = if total_active > 1 { format!("{total_active}개 진행") } else { String::new() };
+            (title, "영상 주소 확인 중...".to_string(), sub, 0, true)
+        } else if !post.is_empty() {
+            let first_label = job_display_label(post[0]);
+            let stage = post[0].get("stage").and_then(Value::as_str).unwrap_or("");
+            let title = if total_active == 1 { first_label } else { format!("{first_label} 외 {}개", total_active - 1) };
+            let text = if stage == "translate" { "자막 번역 중..." } else { "자막 저장 중..." };
+            (title, text.to_string(), String::new(), 100, true)
+        } else if !retrying.is_empty() {
+            let first_label = job_display_label(retrying[0]);
+            let title = if total_active == 1 { first_label } else { format!("{first_label} 외 {}개", total_active - 1) };
+            (title, "연결 재시도 대기 중...".to_string(), String::new(), 0, true)
+        } else {
+            let first_label = job_display_label(queued[0]);
+            let title = if total_active == 1 { first_label } else { format!("{first_label} 외 {}개", total_active - 1) };
+            (title, "다운로드 대기 중...".to_string(), String::new(), 0, true)
+        };
+
+        inner.notify.had_active = true;
+        let signature = format!("1|{title}|{text}|{sub_text}|{progress}|{indeterminate}");
+        if signature == inner.notify.last_signature {
+            return None;
+        }
+        inner.notify.seq += 1;
+        inner.notify.last_signature = signature;
+        return Some(json!({
+            "seq": inner.notify.seq,
+            "active": true,
+            "title": title,
+            "text": text,
+            "subText": sub_text,
+            "progress": progress,
+            "indeterminate": indeterminate,
+        }));
+    }
+
+    if !inner.notify.had_active && inner.notify.last_signature.is_empty() {
+        return None;
+    }
+
+    let (done_title, done_text) = if inner.notify.had_active {
+        let completed = inner.notify.completed.len();
+        let failed = inner.notify.failed;
+        if completed > 0 && failed == 0 {
+            let text = if completed == 1 {
+                inner.notify.completed[0].clone()
+            } else {
+                format!("{} 외 {}개", inner.notify.completed[0], completed - 1)
+            };
+            ("다운로드 완료".to_string(), text)
+        } else if completed > 0 && failed > 0 {
+            ("다운로드 완료 (일부 실패)".to_string(), format!("{completed}개 완료 · {failed}개 실패"))
+        } else if failed > 0 {
+            ("다운로드 실패".to_string(), format!("{failed}개 회차 다운로드에 실패했습니다."))
+        } else {
+            (String::new(), String::new())
+        }
+    } else {
+        (String::new(), String::new())
+    };
+
+    inner.notify.had_active = false;
+    inner.notify.completed.clear();
+    inner.notify.failed = 0;
+
+    if inner.notify.last_signature == "0" && done_title.is_empty() {
+        return None;
+    }
+    inner.notify.seq += 1;
+    inner.notify.last_signature = "0".into();
+    Some(json!({
+        "seq": inner.notify.seq,
+        "active": false,
+        "doneTitle": done_title,
+        "doneText": done_text,
+    }))
+}
+
+fn sync_notification(app: &App, inner: &mut Inner) {
+    if !app.bridge.present() {
+        return;
+    }
+    if let Some(payload) = build_notification_update(inner) {
+        app.bridge.send("/downloads/state", payload);
+    }
 }
 
 /// Latest change first; a finished episode whose video is not where it was saved is marked missing.
@@ -516,7 +691,7 @@ fn pump(app: &Arc<App>) {
         let cancel = Cancel::default();
         let (done_tx, done) = watch::channel(false);
         inner.active.insert(id.clone(), Active { cancel: cancel.clone(), done });
-        save(app, &inner);
+        save(app, &mut inner);
         drop(inner);
         let app = app.clone();
         tokio::spawn(async move { run(app, id, cancel, done_tx).await });
@@ -544,6 +719,8 @@ async fn run(app: Arc<App>, id: String, cancel: Cancel, done: watch::Sender<bool
                     if retries <= 2.0 {
                         job.insert("error".into(), json!(format!("{error} · {} 뒤 다시 시도", if retries == 1.0 { "30초" } else { "2분" })));
                         retry_in = Some(if retries == 1.0 { 30 } else { 120 });
+                    } else {
+                        inner.notify.failed += 1;
                     }
                 }
             }
@@ -561,7 +738,7 @@ async fn run(app: Arc<App>, id: String, cancel: Cancel, done: watch::Sender<bool
                             job.insert("updated".into(), json!(now_ms()));
                         });
                         if requeued.is_some() {
-                            save(&retry_app, &inner);
+                            save(&retry_app, &mut inner);
                         }
                         requeued.is_some()
                     };
@@ -573,7 +750,7 @@ async fn run(app: Arc<App>, id: String, cancel: Cancel, done: watch::Sender<bool
                     old.abort();
                 }
             }
-            save(&app, &inner);
+            save(&app, &mut inner);
         }
     }
     manager.inner.lock().active.remove(&id);
@@ -703,15 +880,21 @@ async fn transfer_episode(app: &Arc<App>, id: &str, cancel: &Cancel) -> Result<(
         clean_transfer(&file_path);
     }
     let now = now_ms();
-    manager.update(app, id, true, |job| {
-        job.insert("partialPath".into(), json!(""));
-        job.insert("status".into(), json!("completed"));
-        job.insert("retries".into(), json!(0));
-        job.insert("progress".into(), json!(100));
-        job.insert("completed".into(), json!(now));
-        job.insert("updated".into(), json!(now));
-        job.insert("stage".into(), json!("subtitle"));
-    });
+    {
+        let mut inner = manager.inner.lock();
+        if let Some(job) = inner.jobs.iter_mut().find(|job| job_id(job) == id) {
+            job.insert("partialPath".into(), json!(""));
+            job.insert("status".into(), json!("completed"));
+            job.insert("retries".into(), json!(0));
+            job.insert("progress".into(), json!(100));
+            job.insert("completed".into(), json!(now));
+            job.insert("updated".into(), json!(now));
+            job.insert("stage".into(), json!("subtitle"));
+            let label = job_display_label(job);
+            inner.notify.completed.push(label);
+        }
+        save(app, &mut inner);
+    }
     attach::subtitle(app, id, &stream).await;
     manager.update(app, id, true, |job| {
         job.insert("stage".into(), json!(""));
@@ -867,7 +1050,7 @@ fn enqueue(app: &Arc<App>, request: &Value) -> Answer {
         Some(index) => inner.jobs[index] = job.clone(),
         None => inner.jobs.push(job.clone()),
     }
-    save(app, &inner);
+    save(app, &mut inner);
     drop(inner);
     pump(app);
     Ok(manager.job(job_id(&job)).unwrap_or(Value::Object(job)))
@@ -890,7 +1073,7 @@ fn cancel(app: &Arc<App>, id: &Value) -> bool {
     let job = &mut inner.jobs[index];
     job.insert("status".into(), json!("paused"));
     job.insert("updated".into(), json!(now_ms()));
-    save(app, &inner);
+    save(app, &mut inner);
     true
 }
 
@@ -912,7 +1095,7 @@ fn resume(app: &Arc<App>, id: &Value) -> bool {
         job.insert("error".into(), json!(""));
         job.insert("retries".into(), json!(0));
         job.insert("updated".into(), json!(now_ms()));
-        save(app, &inner);
+        save(app, &mut inner);
     }
     pump(app);
     true
@@ -949,7 +1132,7 @@ async fn remove(app: &Arc<App>, id: &Value) -> Answer {
             active.done.clone()
         });
         let job = inner.jobs.remove(index);
-        save(app, &inner);
+        save(app, &mut inner);
         (job, done)
     };
     if let Some(mut done) = done {
@@ -990,7 +1173,7 @@ fn clear(app: &Arc<App>) -> usize {
     let before = inner.jobs.len();
     inner.jobs.retain(|job| ACTIVE.contains(&job.get("status").and_then(Value::as_str).unwrap_or("")));
     let removed = before - inner.jobs.len();
-    save(app, &inner);
+    save(app, &mut inner);
     removed
 }
 
@@ -1026,7 +1209,7 @@ pub fn set_root(app: &Arc<App>, dir: &str) -> Answer {
         let saved = if dir == manager.default_root { "" } else { dir };
         let _ = std::fs::write(&manager.settings_file, json!({ "root": saved }).to_string());
         let found = relink(&mut inner);
-        save(app, &inner);
+        save(app, &mut inner);
         let missing = list_of(&inner).as_array().map(|jobs| jobs.iter().filter(|job| ftruthy(job, "missing")).count()).unwrap_or(0);
         json!({ "root": dir, "found": found, "missing": missing })
     };
@@ -1132,5 +1315,47 @@ mod tests {
         let request = json!({ "title": "T", "resolveKind": "linkkf", "episodeNumber": 3 });
         assert_eq!(key_of(&request), "T:linkkf:3");
         assert_eq!(key_of(&json!({})), "undefined:undefined:undefined");
+    }
+
+    #[test]
+    fn notification_payloads() {
+        let make_job = |id: &str, title: &str, ep: u64, status: &str, progress: u64| -> Job {
+            json!({ "id": id, "title": title, "episodeNumber": ep, "status": status, "progress": progress })
+                .as_object()
+                .unwrap()
+                .clone()
+        };
+        let mut inner = Inner {
+            jobs: vec![make_job("1", "귀멸의 칼날", 1, "downloading", 42)],
+            root: None,
+            active: HashMap::new(),
+            retry: HashMap::new(),
+            backfilling: false,
+            notify: NotifyState::default(),
+        };
+        let first = build_notification_update(&mut inner).expect("active update");
+        assert_eq!(first["active"], true);
+        assert_eq!(first["title"], "귀멸의 칼날 1화");
+        assert_eq!(first["text"], "다운로드 중 · 42%");
+        assert_eq!(first["progress"], 42);
+        assert_eq!(first["indeterminate"], false);
+        assert!(build_notification_update(&mut inner).is_none(), "deduplicated");
+
+        inner.jobs.push(make_job("2", "귀멸의 칼날", 2, "downloading", 18));
+        let multi = build_notification_update(&mut inner).expect("multi update");
+        assert_eq!(multi["title"], "귀멸의 칼날 1화 외 1개 다운로드 중");
+        assert_eq!(multi["progress"], 30);
+
+        inner.jobs[0].insert("status".into(), json!("completed"));
+        inner.jobs[0].insert("progress".into(), json!(100));
+        inner.notify.completed.push(job_display_label(&inner.jobs[0]));
+        inner.jobs[1].insert("status".into(), json!("completed"));
+        inner.jobs[1].insert("progress".into(), json!(100));
+        inner.notify.completed.push(job_display_label(&inner.jobs[1]));
+        let done = build_notification_update(&mut inner).expect("done update");
+        assert_eq!(done["active"], false);
+        assert_eq!(done["doneTitle"], "다운로드 완료");
+        assert_eq!(done["doneText"], "귀멸의 칼날 1화 외 1개");
+        assert!(build_notification_update(&mut inner).is_none(), "no repeat done");
     }
 }

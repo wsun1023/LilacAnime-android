@@ -1,15 +1,18 @@
 package com.lilac.anime.android
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.provider.Settings
@@ -38,6 +41,7 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -67,6 +71,12 @@ class MainActivity : AppCompatActivity() {
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var pendingPickerFuture: CompletableFuture<List<String>?>? = null
     private var lastBackPress = 0L
+    private var askedNotificationPermission = false
+    private var pendingOpenDownloads = false
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {}
 
     private val openDocumentLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -201,12 +211,18 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
-                    if (url != null && url.startsWith("http://127.0.0.1:") && splashView.visibility == View.VISIBLE) {
-                        splashView.animate()
-                            .alpha(0f)
-                            .setDuration(220L)
-                            .withEndAction { splashView.visibility = View.GONE }
-                            .start()
+                    if (url != null && url.startsWith("http://127.0.0.1:")) {
+                        if (splashView.visibility == View.VISIBLE) {
+                            splashView.animate()
+                                .alpha(0f)
+                                .setDuration(220L)
+                                .withEndAction { splashView.visibility = View.GONE }
+                                .start()
+                        }
+                        if (pendingOpenDownloads) {
+                            pendingOpenDownloads = false
+                            openDownloadsTab()
+                        }
                     }
                 }
             }
@@ -297,8 +313,13 @@ class MainActivity : AppCompatActivity() {
 
         setupBackHandler()
 
+        if (intent?.action == DownloadKeepAliveService.ACTION_OPEN_DOWNLOADS) {
+            pendingOpenDownloads = true
+        }
+
         hiddenWebViews = HiddenWebViewManager(hiddenContainer)
         bridgeServer = NativeBridgeServer.getOrStart()
+        bridgeServer.appContext = applicationContext
         if (bridgeServer.appUpdater == null) bridgeServer.appUpdater = AppUpdater(applicationContext)
         if (bridgeServer.localAiManager == null) {
             bridgeServer.localAiManager = LocalAiManager(applicationContext)
@@ -348,6 +369,7 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread { applyKeepScreenOn(enabled) }
             }
             override fun onCast(path: String, body: JSONObject): JSONObject = castManager.handle(path, body)
+            override fun onRequestNotificationPermission() = requestNotificationPermissionIfNeeded()
         }
         bridgeServer.attach(bridgeDelegate)
 
@@ -573,11 +595,56 @@ class MainActivity : AppCompatActivity() {
     }
 
     // The Cast SDK's media notification (through CastNotificationActivity) and CastKeepAliveService's (no action) open
-    // this activity; the launcher and recents send MAIN.
+    // this activity; DownloadKeepAliveService sends ACTION_OPEN_DOWNLOADS; the launcher and recents send MAIN.
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.action != Intent.ACTION_MAIN) castManager.openFromNotification()
+        if (intent.action == DownloadKeepAliveService.ACTION_OPEN_DOWNLOADS) {
+            openDownloadsTab()
+        } else if (intent.action != Intent.ACTION_MAIN) {
+            castManager.openFromNotification()
+        }
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        runOnUiThread {
+            if (askedNotificationPermission) return@runOnUiThread
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return@runOnUiThread
+            askedNotificationPermission = true
+            try {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } catch (e: Exception) {
+                Log.w(TAG, "POST_NOTIFICATIONS request failed: ${e.message}")
+            }
+        }
+    }
+
+    private fun openDownloadsTab() {
+        runOnUiThread {
+            val script = """
+                (function() {
+                    try {
+                        var go = function() {
+                            var dlg = document.getElementById('detailDialog');
+                            if (dlg && dlg.open) dlg.close();
+                            if (typeof switchView === 'function') switchView('library');
+                            var tab = document.querySelector('[data-library-tab="downloads"]');
+                            if (tab) tab.click();
+                        };
+                        var pv = document.getElementById('playerView');
+                        if (pv && pv.classList.contains('active')) {
+                            var back = document.getElementById('playerBack');
+                            if (back && back.onclick) Promise.resolve(back.onclick()).then(go, go);
+                            else go();
+                        } else {
+                            go();
+                        }
+                    } catch (e) {}
+                })();
+            """.trimIndent()
+            mainWebView.evaluateJavascript(script, null)
+        }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
