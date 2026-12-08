@@ -161,10 +161,12 @@ fn status_only(status: StatusCode) -> Response<Body> {
 
 /// A local file the receiver may read: only one under the downloads folder.
 fn downloads_file(app: &App, path: &str) -> bool {
-    let (Ok(file), Ok(root)) = (Path::new(path).canonicalize(), app.config.downloads.canonicalize()) else {
+    let Ok(file) = Path::new(path).canonicalize() else {
         return false;
     };
-    file.starts_with(root)
+    // The app's download folder (download-settings.json, default userdata/LilacAnime) and the system Downloads.
+    let roots = crate::ipc::downloads::current_root(app).map(std::path::PathBuf::from).into_iter().chain([app.config.downloads.clone()]);
+    roots.filter_map(|root| root.canonicalize().ok()).any(|root| file.starts_with(root))
 }
 
 fn allowed(app: &App, rest: &str, query: &str) -> bool {
