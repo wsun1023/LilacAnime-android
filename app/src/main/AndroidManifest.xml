@@ -7,7 +7,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:allowBackup="false"
@@ -18,7 +17,7 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:supportsRtl="true"
         android:theme="@style/Theme.LilacAnime"
-        android:usesCleartextTraffic="true">
+        android:usesCleartextTraffic="false">
 
         <!-- Authorize Qualcomm Snapdragon vendor libraries (Adreno OpenCL + Hexagon NPU FastRPC) on Android 12+ -->
         <uses-native-library
@@ -31,10 +30,6 @@
         <meta-data
             android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
             android:value="com.lilac.anime.android.CastOptionsProvider" />
-
-        <receiver
-            android:name=".UpdateInstallReceiver"
-            android:exported="false" />
 
         <service
             android:name=".LocalAiService"

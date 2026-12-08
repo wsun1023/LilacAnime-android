@@ -1,13 +1,12 @@
-//! 업데이트 (updater.cjs, main.cjs' update:*) for Android: the GitHub releases of LilacAnime-android, whose .apk is
-//! downloaded (checked against the size and SHA-256 GitHub gives) and handed to the system installer
-//! (AppUpdater.kt, /update/install), which asks the person to confirm. 자동 업데이트 on: looked for 5 s after start
-//! and every 3 hours, and downloaded at once; installing always waits for 지금 설치.
+//! 업데이트 (updater.cjs, main.cjs' update:*) for Android: checks the GitHub releases of LilacAnime-android and opens
+//! the release / APK download URL in the system browser via AppUpdater.kt (/update/install), avoiding the
+//! REQUEST_INSTALL_PACKAGES permission. 자동 업데이트 on: checks 5 s after start and every 3 hours; opening the browser
+//! always waits for the user to tap 업데이트 / 업데이트 다운로드.
 
 use crate::ipc::{js_string, Answer};
 use crate::server::App;
 use serde_json::{json, Map, Value};
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,21 +19,17 @@ const RELEASE_PAGE: &str = "https://github.com/wsun1023/LilacAnime-android/relea
 #[derive(Clone)]
 struct Asset {
     url: String,
-    size: u64,
-    digest: String,
 }
 
 #[derive(Default)]
 struct Inner {
     state: Map<String, Value>,
     asset: Option<Asset>,
-    installer: Option<PathBuf>,
 }
 
 #[derive(Default)]
 pub struct State {
     inner: Mutex<Inner>,
-    download: tokio::sync::Mutex<()>,
 }
 
 fn state(app: &App) -> &State {
@@ -46,7 +41,7 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
         "update:state" => Ok(current(app)),
         "update:notes" => Ok(notes(app).await),
         "update:check" => Ok(check(app, false).await),
-        "update:download" => Ok(download(app).await),
+        "update:download" => download(app).await,
         "update:install" => install(app).await,
         "update:auto" => Ok(set_auto(app, args.first() != Some(&json!(false)))),
         _ => return None,
@@ -206,119 +201,44 @@ async fn release(app: &Arc<App>) -> Result<Value, String> {
     }
     let assets = release.get("assets").and_then(Value::as_array).cloned().unwrap_or_default();
     let asset = apk_asset(&assets).ok_or("릴리스에 안드로이드 설치 파일(.apk)이 없습니다.")?;
-    let digest = js_string(asset.get("digest")).to_ascii_lowercase();
-    let digest = digest.strip_prefix("sha256:").filter(|d| d.len() == 64 && d.chars().all(|c| c.is_ascii_hexdigit())).unwrap_or("").to_string();
     let size = asset.get("size").and_then(Value::as_u64).unwrap_or(0);
-    state(app).inner.lock().asset = Some(Asset { url: js_string(asset.get("browser_download_url")), size, digest });
+    state(app).inner.lock().asset = Some(Asset { url: js_string(asset.get("browser_download_url")) });
     let notes = utf16_prefix(&js_string(release.get("body")), 20000);
     let value = set(app, json!({ "status": "available", "latest": latest, "notes": notes, "url": js_string(release.get("html_url")), "size": size }));
-    // Downloaded right away when updates are automatic; installing still waits for the person.
-    if auto(app) {
-        let app = app.clone();
-        tokio::spawn(async move {
-            let run: std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + '_>> = Box::pin(download(&app));
-            run.await;
-        });
-    }
     Ok(value)
 }
 
-/// (Boxed: a check it starts may start a download in turn.)
-fn download(app: &Arc<App>) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + '_>> {
-    Box::pin(download_now(app))
-}
-
-async fn download_now(app: &Arc<App>) -> Value {
-    if status_of(app) == "ready" {
-        return current(app);
-    }
-    let _turn = state(app).download.lock().await;
-    if status_of(app) == "ready" {
-        return current(app);
-    }
+async fn open_in_browser(app: &Arc<App>) -> Result<(), String> {
     if state(app).inner.lock().asset.is_none() {
-        let again: std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + '_>> = Box::pin(check(app, false));
-        again.await;
+        check(app, false).await;
     }
-    let Some(asset) = state(app).inner.lock().asset.clone() else { return current(app) };
-    if status_of(app) == "ready" {
-        return current(app);
-    }
-    let dir = dir(app);
-    let latest = js_string(current(app).get("latest").filter(|v| crate::ipc::truthy(v)));
-    let latest = if latest.is_empty() { "update".to_string() } else { latest };
-    let safe: String = latest.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-') { c } else { '_' }).collect();
-    let file = dir.join(format!("LilacAnime-{safe}.apk"));
-    let partial = PathBuf::from(format!("{}.part", file.display()));
-    set(app, json!({ "status": "downloading", "percent": 0 }));
-    match fetch(app, &asset, &dir, &partial).await {
-        Ok(()) => match std::fs::rename(&partial, &file) {
-            Ok(()) => {
-                state(app).inner.lock().installer = Some(file);
-                set(app, json!({ "status": "ready", "percent": 100 }))
-            }
-            Err(error) => {
-                let _ = std::fs::remove_file(&partial);
-                set(app, json!({ "status": "error", "error": error.to_string() }))
-            }
-        },
-        Err(error) => {
-            let _ = std::fs::remove_file(&partial);
-            set(app, json!({ "status": "error", "error": error }))
-        }
-    }
-}
-
-async fn fetch(app: &App, asset: &Asset, dir: &Path, partial: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let mut response = app
-        .web
-        .get(&asset.url)
-        .header("User-Agent", format!("LilacAnime-Android/{}", version(app)))
-        .header("Accept", "application/octet-stream")
-        .send()
-        .await
-        .map_err(|_| "fetch failed".to_string())?;
-    if !response.status().is_success() {
-        return Err(format!("다운로드 HTTP {}", response.status().as_u16()));
-    }
-    let total = response.content_length().filter(|n| *n > 0).unwrap_or(asset.size);
-    let mut out = std::fs::File::create(partial).map_err(|e| e.to_string())?;
-    let mut hash = Sha256::new();
-    let (mut received, mut last) = (0u64, None::<u64>);
-    while let Some(chunk) = response.chunk().await.map_err(|_| "다운로드가 중간에 끊겼습니다.".to_string())? {
-        out.write_all(&chunk).map_err(|e| e.to_string())?;
-        hash.update(&chunk);
-        received += chunk.len() as u64;
-        if total > 0 {
-            let percent = received * 100 / total;
-            if last != Some(percent) {
-                last = Some(percent);
-                set(app, json!({ "percent": percent }));
-            }
-        }
-    }
-    drop(out);
-    if asset.size > 0 && received != asset.size {
-        return Err("설치 파일 크기가 릴리스와 다릅니다.".into());
-    }
-    // It is installed as the app: it must be the file the release names, byte for byte.
-    if !asset.digest.is_empty() && hash.hex() != asset.digest {
-        return Err("설치 파일이 릴리스의 것과 다릅니다 (SHA-256 불일치).".into());
+    let now = current(app);
+    let asset_url = state(app).inner.lock().asset.as_ref().map(|a| a.url.clone()).unwrap_or_default();
+    let release_url = js_string(now.get("url"));
+    let target_url = if !asset_url.is_empty() {
+        asset_url
+    } else if !release_url.is_empty() {
+        release_url
+    } else {
+        RELEASE_PAGE.to_string()
+    };
+    // The new version shows these notes on its first start, even offline.
+    let saved = json!({ "version": now.get("latest").cloned().unwrap_or(Value::Null), "notes": js_string(now.get("notes")), "url": js_string(now.get("url")) });
+    let _ = std::fs::write(notes_file(app), saved.to_string());
+    let answer = app.bridge.call("/update/install", json!({ "url": target_url })).await.ok_or("이 기기에서는 브라우저를 열 수 없습니다.")?;
+    if let Some(error) = answer.get("error").filter(|e| crate::ipc::truthy(e)) {
+        return Err(crate::ipc::sites::js_text(error));
     }
     Ok(())
 }
 
+async fn download(app: &Arc<App>) -> Answer {
+    open_in_browser(app).await?;
+    Ok(current(app))
+}
+
 async fn install(app: &Arc<App>) -> Answer {
-    let installer = state(app).inner.lock().installer.clone().filter(|f| f.is_file()).ok_or("다운로드된 설치 파일이 없습니다.")?;
-    // The new version shows these notes on its first start, even offline.
-    let now = current(app);
-    let saved = json!({ "version": now.get("latest").cloned().unwrap_or(Value::Null), "notes": js_string(now.get("notes")), "url": js_string(now.get("url")) });
-    let _ = std::fs::write(notes_file(app), saved.to_string());
-    let answer = app.bridge.call("/update/install", json!({ "path": installer.to_string_lossy() })).await.ok_or("이 기기에서는 설치할 수 없습니다.")?;
-    if let Some(error) = answer.get("error").filter(|e| crate::ipc::truthy(e)) {
-        return Err(crate::ipc::sites::js_text(error));
-    }
+    open_in_browser(app).await?;
     Ok(json!(true))
 }
 
@@ -347,12 +267,14 @@ async fn notes(app: &App) -> Value {
 
 // --- SHA-256 (FIPS 180-4) ------------------------------------------------------------------------------------------
 
+#[cfg(test)]
 struct Sha256 {
     h: [u32; 8],
     buffer: Vec<u8>,
     length: u64,
 }
 
+#[cfg(test)]
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
     0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
@@ -360,6 +282,7 @@ const K: [u32; 64] = [
     0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
+#[cfg(test)]
 impl Sha256 {
     fn new() -> Self {
         Sha256 { h: [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19], buffer: Vec::with_capacity(64), length: 0 }

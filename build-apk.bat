@@ -27,7 +27,7 @@ if exist "%~dp0.cache\gradle-8.11.1\bin\gradle.bat" (
 )
 if not defined GRADLE_BAT set "GRADLE_BAT=gradle"
 
-set "APP_VER=0.0.9"
+set "APP_VER=0.0.10"
 for /f "tokens=2 delims==" %%V in ('findstr /r /c:"versionName = " "%~dp0app\build.gradle.kts" 2^>nul') do (
   set "RAW_VER=%%V"
   set "RAW_VER=!RAW_VER: =!"
