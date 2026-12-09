@@ -1585,7 +1585,7 @@ $('#checkUpdate').onclick=async()=>{updateBannerDismissed=false;const state=awai
 $('#autoUpdate').onchange=e=>window.lilac.setAutoUpdate(e.target.checked).then(renderUpdate).catch(error=>toast(`설정을 저장하지 못했습니다: ${error.message}`));
 $('#applyUpdate').onclick=runUpdateAction;$('#updateBannerAction').onclick=runUpdateAction;$('#updateBannerClose').onclick=()=>{updateBannerDismissed=true;$('#updateBanner').classList.add('hidden')};
 // TMDB key (설정 > 한국어 제목 검색): the user's own key overrides the bundled one.
-function renderTmdbState(value,message){$('#tmdbKey').value=value?.key||'';$('#tmdbKeyState').textContent=message||(value?.key?'TMDB API 키를 사용 중입니다.':'키가 없으면 AniList·Wikidata로만 찾아서 못 찾는 작품이 많습니다. themoviedb.org 설정 > API에서 발급한 키를 넣어 주세요.')}
+function renderTmdbState(value,message){$('#tmdbKey').value=value?.key||'';$('#tmdbKeyState').textContent=message||(value?.key?'TMDB API 키를 사용 중입니다.':'키가 없으면 AniList·Wikidata로만 찾아 못 찾는 작품이 많아요. themoviedb.org에서 키를 발급해 넣어 주세요.')}
 window.lilac.tmdbKey().then(value=>renderTmdbState(value)).catch(()=>{});
 window.lilac.desktopSettings().then(value=>{$('#trayMode').checked=value.trayEnabled}).catch(()=>{});
 $('#trayMode').onchange=async event=>{const input=event.target;input.disabled=true;try{input.checked=(await window.lilac.setTrayMode(input.checked)).trayEnabled}catch(error){input.checked=!input.checked;toast(`트레이 설정을 바꾸지 못했습니다: ${ipcMessage(error)}`)}finally{input.disabled=false}};

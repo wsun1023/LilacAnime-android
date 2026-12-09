@@ -24,7 +24,7 @@
   document.addEventListener('DOMContentLoaded', () => {
     const aiState = document.getElementById('localAiState');
     if (aiState) {
-      aiState.textContent = '인터넷 없이 이 기기에서 바로 번역합니다. Snapdragon 전용 llama.cpp(Hexagon NPU · Adreno GPU OpenCL · ARM64 CPU 자동 폴백)가 앱에 내장되어 있어 별도 런타임 설치 없이 모델만 받으면 바로 사용할 수 있습니다. 12GB 이상 램 기기는 Gemma 4 E4B, 8GB 기기는 Gemma 4 E2B 또는 Hy-MT2 1.8B를 권장합니다.';
+      aiState.textContent = '인터넷 없이 이 기기에서 번역합니다. 모델만 받으면 바로 쓸 수 있어요. 램 12GB 이상은 Gemma 4 E4B, 8GB는 Gemma 4 E2B나 Hy-MT2 1.8B를 권장합니다.';
     }
   });
 
