@@ -1105,8 +1105,8 @@ async fn online_skip_times(app: &App, episode: Option<&Value>, anilist: &Value, 
     request(0.0).await
 }
 
-/// oped:get: an online episode's AniSkip times; a downloaded one's saved with it (the PC's audio analysis needs FFmpeg,
-/// which the phone does not have).
+/// oped:get: an online episode's AniSkip times; a downloaded one uses saved AniSkip first, then offline audio
+/// fingerprint analysis (via Android MediaCodec, no FFmpeg needed) when enabled.
 async fn oped(app: &Arc<App>, request: &Value) -> Option<Answer> {
     static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(https?|file):").unwrap());
     let current = request.get("currentUrl").filter(|v| truthy(v)).map(js_text).unwrap_or_default();
@@ -1116,7 +1116,19 @@ async fn oped(app: &Arc<App>, request: &Value) -> Option<Answer> {
     if request.get("offline").is_some_and(truthy) {
         let id = request.get("jobId").cloned().unwrap_or(Value::Null);
         let job = crate::ipc::downloads::call(app, "downloads:job", &[id]).await.and_then(Result::ok).unwrap_or(Value::Null);
-        return Some(Ok(job.get("skipSegments").filter(|s| s.as_array().is_some_and(|s| !s.is_empty())).cloned().unwrap_or(json!([]))));
+        if let Some(saved) = job.get("skipSegments").filter(|s| s.as_array().is_some_and(|s| !s.is_empty())) {
+            return Some(Ok(saved.clone()));
+        }
+        if request.get("special").is_some_and(truthy) {
+            return Some(Ok(json!([])));
+        }
+        let audio_enabled = request.get("audioAnalysis") != Some(&json!(false));
+        if audio_enabled && job.is_object() {
+            let duration = js_number(request.get("duration"));
+            let segments = crate::ipc::oped::analyze_offline_job(app, &job, duration, true).await;
+            return Some(Ok(Value::Array(segments)));
+        }
+        return Some(Ok(json!([])));
     }
     // A special (OVA, SP) is not one of the series' numbered episodes, whose AniSkip times these would be.
     if request.get("special").is_some_and(truthy) {

@@ -36,14 +36,10 @@ pub fn media_download() -> Answer {
     Ok(Value::Null)
 }
 
-/// 설정 > OP/ED 분석 기록 지우기.
+/// 설정 > OP/ED 분석 기록 지우기 (kept as alias to oped::clear).
+#[allow(dead_code)]
 pub fn oped_clear(app: &App) -> Answer {
-    let file = app.config.user_data.join("oped-fingerprint-cache.json");
-    match std::fs::remove_file(&file) {
-        Ok(()) => Ok(json!(true)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(json!(true)),
-        Err(error) => Err(format!("{error}, unlink '{}'", file.display())),
-    }
+    crate::ipc::oped::clear(app, None)
 }
 
 /// An address on a site's old domain, on the one it lives on now (reanimeLive, ohliLive).

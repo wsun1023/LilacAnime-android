@@ -121,7 +121,7 @@
     koreanSiteSubtitleTracks: (episode, anime = null) => invoke('provider:korean-site-tracks', episode, anime),
     coverData: (url) => invoke('cover:data', url),
     opEdSkip: (request) => invoke('oped:get', request),
-    clearOpEd: () => invoke('oped:clear'),
+    clearOpEd: (mode) => invoke('oped:clear', mode),
     onOpEdStatus: (callback) => addListener('oped:status', callback),
     downloadMedia: (url, name) => invoke('media:download', url, name),
     onDownloadProgress: (callback) => addListener('download:progress', callback),

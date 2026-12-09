@@ -68,6 +68,7 @@ class NativeBridgeServer private constructor() {
     var appUpdater: AppUpdater? = null
 
     private val speechDetector = SpeechDetector()
+    private val audioFingerprintExtractor = AudioFingerprintExtractor()
     private val whisperService = WhisperService()
 
     private var readyPort: Int = 0
@@ -341,6 +342,13 @@ class NativeBridgeServer private constructor() {
                 "/media/speech/start" -> speechDetector.start(body)
                 "/media/speech/status" -> speechDetector.status(body)
                 "/media/speech/cancel" -> speechDetector.cancel(body)
+                "/media/fingerprint/start" -> audioFingerprintExtractor.start(body)
+                "/media/fingerprint/status" -> audioFingerprintExtractor.status(body)
+                "/media/fingerprint/cancel" -> audioFingerprintExtractor.cancel(body)
+                "/oped/state" -> {
+                    appContext?.let { OpEdAnalysisForegroundService.update(it, body) }
+                    JSONObject().put("ok", true)
+                }
                 "/whisper/start" -> whisperService.start(body)
                 "/whisper/status" -> whisperService.status(body)
                 "/whisper/cancel" -> whisperService.cancel(body)

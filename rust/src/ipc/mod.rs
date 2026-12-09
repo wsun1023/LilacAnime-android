@@ -9,6 +9,7 @@ pub mod downloads;
 mod files;
 mod jikan;
 pub mod meta;
+pub mod oped;
 pub mod play;
 pub(crate) mod misc;
 pub mod subfile;
@@ -44,6 +45,8 @@ pub struct State {
     pub sites: sites::Sites,
     /// Playing: the FlixCloud proxy, the hidden player pages, Miruro's track headers.
     pub play: play::State,
+    /// Offline OP/ED audio fingerprint cache and analysis lock.
+    pub oped: oped::State,
     /// 자막 자동 싱크: the one sync running and those waiting.
     pub subsync: subsync::State,
     pub translate: translate::State,
@@ -144,7 +147,7 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
         "cover:data" => misc::cover_data(arg(0)),
         "stream:alive" => misc::stream_alive(app, arg(0), opt(1)).await,
         "open:external" => misc::open_external(app, opt(0)).await,
-        "oped:clear" => misc::oped_clear(app),
+        "oped:clear" => oped::clear(app, opt(0).and_then(Value::as_str)),
         "mpv:play" => misc::mpv_play(),
         "media:download" => misc::media_download(),
         "subtitle-store:list" => subtitles::list(app, &text(arg(0))),

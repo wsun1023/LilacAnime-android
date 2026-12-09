@@ -339,8 +339,7 @@ pub async fn titles(app: &Arc<App>, id: &str) {
     }
 }
 
-/// OP/ED times for offline playback (AniSkip). (The PC's audio analysis over the other downloaded episodes needs
-/// FFmpeg, which the phone does not have.)
+/// OP/ED times for offline playback: AniSkip first, then background audio-fingerprint analysis when AniSkip has no data.
 pub async fn skips(app: &Arc<App>, id: &str) {
     let manager = manager(app);
     let Some(job) = manager.job(id) else { return };
@@ -356,6 +355,15 @@ pub async fn skips(app: &Arc<App>, id: &str) {
         return;
     }
     manager.save(app);
+    let enabled = field(&job, "opedAnalysis") != Some(&json!(false));
+    let special = field(&job, "episode").and_then(|e| e.get("special")).is_some_and(truthy);
+    if enabled && !special && app.bridge.present() {
+        let task_app = app.clone();
+        let task_job = job;
+        tokio::spawn(async move {
+            crate::ipc::oped::analyze_offline_job(&task_app, &task_job, 0.0, false).await;
+        });
+    }
 }
 
 /// The site's subtitle tracks (and the other sites') kept with the episode, one translated, after its download.
