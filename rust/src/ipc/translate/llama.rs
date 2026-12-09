@@ -31,9 +31,14 @@ fn on_gpu(backend: &str) -> bool {
     backend.starts_with("opencl") || backend.starts_with("vulkan") || backend == "litert-gpu"
 }
 
-/// 재생 중 GPU 부하 줄이기 (translation.json's gpuSmooth, on unless turned off).
-fn smooth_setting(app: &App) -> bool {
-    super::read(app).get("gpuSmooth") != Some(&json!(false))
+/// 재생 중 GPU 부하 줄이기 (translation.json's gpuSmooth): "high" (also true), "mid", "low" or "off" (unset or false).
+fn smooth_setting(app: &App) -> &'static str {
+    super::smooth_level(super::read(app).get("gpuSmooth").unwrap_or(&Value::Null))
+}
+
+/// The level a server on this backend runs at: off the GPU there is nothing to share, so "off".
+fn smooth_on(app: &App, backend: &str) -> &'static str {
+    if on_gpu(backend) { smooth_setting(app) } else { "off" }
 }
 
 /// 로컬 AI 고급 설정 (translation.json's localGen): only the values the user set.
@@ -73,7 +78,7 @@ struct Server {
     /// The Step it was loaded with ("opencl", "hexagon-nohost", "cpu", "litert-gpu", ...).
     backend: &'static str,
     /// On a GPU with 재생 중 GPU 부하 줄이기 on: one line at a time, resting between lines (GPU_REST).
-    smooth: bool,
+    smooth: &'static str,
 }
 
 #[derive(Default)]
@@ -223,7 +228,7 @@ struct Started {
     device: String,
     layers: f64,
     total: f64,
-    smooth: bool,
+    smooth: &'static str,
 }
 
 async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: u64, status: &(dyn Fn(String) + Sync)) -> Result<Started, Failure> {
@@ -246,9 +251,18 @@ async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: 
     // On the GPU the CPU threads sleep instead of spinning while they wait for it; with 재생 중 GPU 부하 줄이기 the prompt
     // also goes in smaller pieces (shorter stretches of GPU work between the video's frames).
     let gpu = on_gpu(step.backend);
-    let smooth = gpu && smooth_setting(app);
+    let smooth = smooth_on(app, step.backend);
     let poll = if gpu { "0" } else { "50" };
-    let (batch, ubatch) = if smooth { ("256", "64") } else { ("512", "256") };
+    // 높음 goes in the smallest pieces, 중간 and 낮음 a little bigger; off on the GPU bigger still (Adreno OpenCL was killed
+    // mid-translation at 512/256), the CPU at full size. 높음 and 중간 also go one line at a time with rests, and on a
+    // low-priority queue (see below).
+    let (batch, ubatch) = match smooth {
+        "high" => ("256", "64"),
+        "mid" | "low" => ("256", "128"),
+        _ if gpu => ("384", "192"),
+        _ => ("512", "256"),
+    };
+    let quiet = smooth == "high" || smooth == "mid";
     let ctx = gen_setting(app).get("ctx").map_or_else(|| "2048".to_string(), Value::to_string);
     let mut args: Vec<String> = ["-m", &file.to_string_lossy(), "--host", "127.0.0.1", "--port", &port.to_string(), "-c", ctx.as_str(), "-np", &PARALLEL.to_string(), "-t", threads, "-b", batch, "-ub", ubatch, "--poll", poll, "-ctk", kv, "-ctv", kv, "--jinja", "--no-webui", "-lv", "4"]
         .iter()
@@ -257,11 +271,11 @@ async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: 
     args.extend(step.args.iter().cloned());
     let mut env = step.env.clone();
     env.insert("LILAC_THREAD_NICE".into(), json!(SERVER_NICE));
-    if smooth && step.backend.starts_with("opencl") {
+    if quiet && step.backend.starts_with("opencl") {
         // opencl_proxy.cpp makes ggml-opencl's command queue a low-priority one (cl_khr_priority_hints): the screen's
         // and the video's GPU work go before it.
         env.insert("LILAC_OCL_QUEUE_PRIORITY".into(), json!("low"));
-    } else if smooth && step.backend.starts_with("vulkan") {
+    } else if quiet && step.backend.starts_with("vulkan") {
         // Vulkan has no such hint here: the graph goes to the GPU in more, smaller submissions instead (100 nodes
         // each by default), so the compositor's work gets in between them sooner.
         env.insert("GGML_VK_MAX_NODES_PER_SUBMIT".into(), json!("24"));
@@ -383,7 +397,7 @@ async fn start(app: &Arc<App>, model: &Value, status: &(dyn Fn(String) + Sync)) 
     let _one = s.start.lock().await;
     let running = s.server.lock().clone();
     // (Started before 재생 중 GPU 부하 줄이기 changed: loaded again with the new setting.)
-    if let Some(server) = running.filter(|r| r.model == file && r.smooth == (on_gpu(r.backend) && smooth_setting(app))) {
+    if let Some(server) = running.filter(|r| r.model == file && r.smooth == smooth_on(app, r.backend)) {
         if healthy(app, server.port, 1200).await {
             touch(app);
             return Ok(server);
@@ -953,7 +967,7 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
         let kind = if model.get("inputMode") == Some(&json!("chat")) { "chat" } else { model_kind(&model, &server.template) };
         let engine_name = if server.engine == "litert" { "LiteRT-LM" } else { "llama.cpp" };
         let accelerated = server.engine == "llama" && server.backend != "cpu";
-        let smooth = server.smooth;
+        let smooth = server.smooth == "high" || server.smooth == "mid";
         let gen = gen_setting(app);
         let ask = |body: Value, source: &str| {
             let body = {

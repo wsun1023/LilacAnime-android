@@ -1619,7 +1619,7 @@ const CLOUD_FIELDS={
 };
 function renderTranslationSettings(value,message,messageFor){
   translationSettings=value||translationSettings;renderLocalAi(value);if(!value)return;
-  $('#geminiDownloads').checked=value.translateDownloads===true;$('#prepareNextCloud').checked=value.prepareNextCloud===true;$('#dropCaptions').checked=value.dropCaptions===true;$('#gpuSmooth').checked=value.gpuSmooth!==false;renderLocalGen(value.localGen);for(const id of ['promptExtra','promptRules'])if(!$(`#${id}`).dataset.dirty)$(`#${id}`).value=value[id]||'';if(value.promptRules)$('.prompt-advanced').open=true;$$('#jimakuTranslateChoices button').forEach(button=>button.classList.toggle('selected',button.dataset.value===(value.jimakuTranslate||'off')));
+  $('#geminiDownloads').checked=value.translateDownloads===true;$('#prepareNextCloud').checked=value.prepareNextCloud===true;$('#dropCaptions').checked=value.dropCaptions===true;$$('#gpuSmoothChoices button').forEach(button=>{const on=button.dataset.value===(value.gpuSmooth||'off');button.classList.toggle('selected',on);button.setAttribute('aria-pressed',String(on))});renderLocalGen(value.localGen);for(const id of ['promptExtra','promptRules'])if(!$(`#${id}`).dataset.dirty)$(`#${id}`).value=value[id]||'';if(value.promptRules)$('.prompt-advanced').open=true;$$('#jimakuTranslateChoices button').forEach(button=>button.classList.toggle('selected',button.dataset.value===(value.jimakuTranslate||'off')));
   $$('#cloudChoices button').forEach(button=>button.classList.toggle('selected',button.dataset.value===value.cloud));$$('.cloud-block').forEach(block=>block.classList.toggle('hidden',block.dataset.cloud!==value.cloud));
   $$('#qwenRegionChoices button').forEach(button=>button.classList.toggle('selected',button.dataset.value===value.qwenRegion));
   for(const field of Object.values(CLOUD_FIELDS)){
@@ -1646,7 +1646,7 @@ for(const cloud of Object.keys(CLOUD_FIELDS)){
 $$('#cloudChoices button').forEach(button=>button.onclick=()=>saveTranslation({cloud:button.dataset.value}));
 $$('#qwenRegionChoices button').forEach(button=>button.onclick=()=>saveTranslation({qwenRegion:button.dataset.value}));
 $('#geminiDownloads').onchange=()=>saveTranslation({translateDownloads:$('#geminiDownloads').checked});
-$('#prepareNextCloud').onchange=()=>saveTranslation({prepareNextCloud:$('#prepareNextCloud').checked});$('#dropCaptions').onchange=()=>saveTranslation({dropCaptions:$('#dropCaptions').checked});$('#gpuSmooth').onchange=()=>saveTranslation({gpuSmooth:$('#gpuSmooth').checked});
+$('#prepareNextCloud').onchange=()=>saveTranslation({prepareNextCloud:$('#prepareNextCloud').checked});$('#dropCaptions').onchange=()=>saveTranslation({dropCaptions:$('#dropCaptions').checked});$$('#gpuSmoothChoices button').forEach(button=>button.onclick=()=>saveTranslation({gpuSmooth:button.classList.contains('selected')?'off':button.dataset.value}));
 // 로컬 AI 고급 설정 (translation.json's localGen): a value left untouched shows 자동 and keeps the model's own; 자동 on a
 // row puts it back. ctx and threads restart llama-server (Rust save_settings stops an idle one).
 const LOCAL_GEN=[

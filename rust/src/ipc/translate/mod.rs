@@ -320,6 +320,17 @@ const LOCAL_GEN: [(&str, f64, f64, bool); 13] = [
     ("seed", 0.0, 4294967295.0, true),
 ];
 
+/// 재생 중 GPU 부하 줄이기: "high", "mid", "low" or "off" (the default, none picked); saved before as on (true) or off.
+pub(crate) fn smooth_level(value: &Value) -> &'static str {
+    match value.as_str() {
+        Some("high") => "high",
+        Some("mid") => "mid",
+        Some("low") => "low",
+        _ if value == &json!(true) => "high",
+        _ => "off",
+    }
+}
+
 /// local_gen(): the 고급 설정 values that were set, each kept in its range (a negative seed is the default: left out).
 pub(crate) fn local_gen(value: &Value) -> Map<String, Value> {
     let mut out = Map::new();
@@ -380,7 +391,7 @@ pub(crate) fn read(app: &App) -> Map<String, Value> {
     out.insert("prepareNextCloud".into(), json!(get("prepareNextCloud") == &json!(true)));
     out.insert("dropCaptions".into(), json!(get("dropCaptions") == &json!(true)));
     // 재생 중 GPU 부하 줄이기 (on unless turned off): see llama.rs' GPU_REST.
-    out.insert("gpuSmooth".into(), json!(get("gpuSmooth") != &json!(false)));
+    out.insert("gpuSmooth".into(), json!(smooth_level(get("gpuSmooth"))));
     out.insert("localGen".into(), Value::Object(local_gen(get("localGen"))));
     out.insert("promptExtra".into(), text("promptExtra"));
     out.insert("promptRules".into(), text("promptRules"));
@@ -625,7 +636,10 @@ pub async fn save_settings(app: &App, change: &Map<String, Value>) -> Answer {
     if given("jimakuTranslate").as_str().is_some_and(|v| ["off", "cloud", "local"].contains(&v)) {
         next.insert("jimakuTranslate".into(), given("jimakuTranslate").clone());
     }
-    for name in ["prepareNextCloud", "dropCaptions", "gpuSmooth"] {
+    if has("gpuSmooth") {
+        next.insert("gpuSmooth".into(), json!(smooth_level(given("gpuSmooth"))));
+    }
+    for name in ["prepareNextCloud", "dropCaptions"] {
         if has(name) {
             next.insert(name.into(), json!(given(name) == &json!(true)));
         }
