@@ -248,6 +248,13 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
             }
         }
         "localai:runtime-status" => Ok(local::runtime_status(app).await),
+        "localai:accel" => {
+            let answer = local::set_accel(app, &text(arg(0))).await;
+            if answer.is_ok() {
+                llama::stop_if_idle(app);
+            }
+            answer
+        }
         "localai:runtime-install" => local::install_runtimes(app).await,
         "localai:add-file" => match crate::ipc::files::pick(app, "GGUF 모델 파일 선택", "GGUF", &["gguf"]).await {
             None => Ok(Value::Null),

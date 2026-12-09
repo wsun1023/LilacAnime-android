@@ -416,6 +416,62 @@ fn runtime_label(hw: &Value) -> String {
     format!("{prefix}{}{soc} (내장)", parts.join(" + "))
 }
 
+// --- 가속 방식 (Android) ----------------------------------------------------------------------------------------------
+
+/// The 가속 방식 choices this phone has, as the probe found them: auto, then each device llama.cpp can use here, then the
+/// CPU. A choice the phone does not have is never offered.
+pub fn accel_choices(hw: &Value) -> Vec<(&'static str, String)> {
+    let on = |key: &str| hw.get(key).is_some_and(truthy);
+    let gpu = if on("opencl") {
+        Some("Adreno GPU(OpenCL)")
+    } else if on("vulkan") {
+        Some(if on("exynos") { "Exynos GPU(Vulkan)" } else { "Vulkan GPU" })
+    } else {
+        None
+    };
+    let mut order = Vec::new();
+    if on("hexagon") {
+        order.push("NPU");
+    }
+    if gpu.is_some() {
+        order.push("GPU");
+    }
+    order.push("CPU");
+    let mut list = vec![("auto", format!("자동 ({})", order.join(" → ")))];
+    if on("hexagon") {
+        list.push(("npu", "Snapdragon Hexagon NPU".to_string()));
+    }
+    if let Some(label) = gpu {
+        list.push(("gpu", label.to_string()));
+    }
+    list.push(("cpu", "CPU만".to_string()));
+    list
+}
+
+fn accel_file(app: &App) -> PathBuf {
+    root(app).join("accel.json")
+}
+
+/// The saved 가속 방식; auto when none is saved or the phone does not have it.
+pub fn accel_setting(app: &App, hw: &Value) -> String {
+    let saved = read_json(&accel_file(app)).and_then(|v| v.get("accel").and_then(Value::as_str).map(String::from)).unwrap_or_else(|| "auto".into());
+    if accel_choices(hw).iter().any(|(id, _)| *id == saved) {
+        saved
+    } else {
+        "auto".into()
+    }
+}
+
+pub async fn set_accel(app: &App, id: &str) -> Answer {
+    let hw = probe(app).await;
+    if !accel_choices(&hw).iter().any(|(accel, _)| *accel == id) {
+        return Err("이 기기에서 쓸 수 없는 가속 방식입니다.".into());
+    }
+    let _ = std::fs::create_dir_all(root(app));
+    std::fs::write(accel_file(app), json!({ "accel": id }).to_string()).map_err(|e| e.to_string())?;
+    Ok(runtime_status(app).await)
+}
+
 pub async fn runtime_status(app: &App) -> Value {
     let hw = probe(app).await;
     let label = runtime_label(&hw);
@@ -435,6 +491,8 @@ pub async fn runtime_status(app: &App) -> Value {
         "installing": null,
         "size": 0,
         "android": true,
+        "accel": accel_setting(app, &hw),
+        "accels": accel_choices(&hw).into_iter().map(|(id, label)| json!({ "id": id, "label": label })).collect::<Vec<_>>(),
         "hardware": hw,
     })
 }
@@ -447,3 +505,24 @@ pub async fn install_runtimes(app: &App) -> Answer {
     Ok(status)
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::accel_choices;
+    use serde_json::json;
+
+    #[test]
+    fn accel_choices_are_what_the_phone_has() {
+        let ids = |hw| accel_choices(&hw).into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        let auto = |hw| accel_choices(&hw)[0].1.clone();
+        let snapdragon = json!({ "hexagon": true, "opencl": true, "vulkan": true, "snapdragon": true });
+        assert_eq!(ids(snapdragon.clone()), ["auto", "npu", "gpu", "cpu"]);
+        assert_eq!(auto(snapdragon.clone()), "자동 (NPU → GPU → CPU)");
+        assert_eq!(accel_choices(&snapdragon)[2].1, "Adreno GPU(OpenCL)");
+        let exynos = json!({ "hexagon": false, "opencl": false, "vulkan": true, "exynos": true });
+        assert_eq!(ids(exynos.clone()), ["auto", "gpu", "cpu"]);
+        assert_eq!(auto(exynos.clone()), "자동 (GPU → CPU)");
+        assert_eq!(accel_choices(&exynos)[1].1, "Exynos GPU(Vulkan)");
+        assert_eq!(ids(json!({})), ["auto", "cpu"]);
+    }
+}

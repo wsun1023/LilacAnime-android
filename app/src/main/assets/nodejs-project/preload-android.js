@@ -183,6 +183,7 @@
     jimakuDownload: (file, anime, episode) => invoke('jimaku:download', file, anime, episode),
     episodeThumbnails: (anime) => invoke('episode:thumbnails', anime),
     localRuntimeStatus: () => invoke('localai:runtime-status'),
+    localAiAccel: (id) => invoke('localai:accel', id),
     installLocalRuntime: () => invoke('localai:runtime-install'),
     onLocalRuntimeProgress: (callback) => addListener('localai:runtime-progress', callback),
     installLocalModel: (id) => invoke('localai:install', id),

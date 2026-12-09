@@ -54,6 +54,15 @@ pub fn stop(app: &App) {
     }
 }
 
+/// 가속 방식 changed: a model loaded on the old devices stops so the next translation loads it again; one translating
+/// now finishes first (it is loaded again after it goes idle).
+pub fn stop_if_idle(app: &App) {
+    let s = state(app);
+    if s.busy.load(Ordering::SeqCst) == 0 && !s.loading.load(Ordering::SeqCst) {
+        stop(app);
+    }
+}
+
 /// A model about to be removed: its server stops.
 pub fn release(app: &App, file: &Path) {
     let running = state(app).server.lock().as_ref().is_some_and(|s| s.model == file);
@@ -358,6 +367,14 @@ async fn start_android(app: &Arc<App>, model: &Value, file: &Path, generation: u
         steps.push(Step { backend: "vulkan", label: vk_label, status: vk_status, args: strings(&["--device", "Vulkan0", "-ngl", "99", "-fa", "auto", "--fit-target", "1024"]), env: merged(&[&vk_env], &[("LLAMA_ARG_LOAD_MODE", "none"), ("LLAMA_ARG_NO_MMAP", "1")]), timeout: 240_000, only_if_iova: false, only_if_ocl_retry: false, only_if_vk_retry: false });
         steps.push(Step { backend: "vulkan-safe", label: vk_label, status: "Vulkan GPU 호환 모드로 다시 불러오는 중", args: strings(&["--device", "Vulkan0", "-ngl", "99", "-fa", "off", "--fit-target", "2048"]), env: merged(&[&vk_env], &[("LLAMA_ARG_LOAD_MODE", "none"), ("LLAMA_ARG_NO_MMAP", "1")]), timeout: 240_000, only_if_iova: false, only_if_ocl_retry: false, only_if_vk_retry: true });
     }
+    // 가속 방식: only the devices picked; the CPU stays last whatever is picked.
+    let accel = local::accel_setting(app, &hw);
+    steps.retain(|step| match accel.as_str() {
+        "npu" => step.backend.starts_with("hexagon"),
+        "gpu" => step.backend.starts_with("opencl") || step.backend.starts_with("vulkan"),
+        "cpu" => false,
+        _ => true,
+    });
     let cpu_label = if is_exynos { "Exynos ARM64 CPU" } else if is_snapdragon { "Snapdragon ARM64 CPU" } else { "ARM64 CPU" };
     let cpu_status = if steps.is_empty() {
         if is_exynos { "Exynos ARM64 CPU로 모델 불러오는 중" } else if is_snapdragon { "Snapdragon ARM64 CPU로 모델 불러오는 중" } else { "ARM64 CPU로 모델 불러오는 중" }
