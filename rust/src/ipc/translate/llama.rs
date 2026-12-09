@@ -182,7 +182,9 @@ async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: 
     let port = free_port();
     // Adreno OpenCL's flash attention has no direct q8_0 path: it dequantizes the GPU-resident cache into temporary
     // buffers on every step, which is slow and crashed the server mid-translation. A 2048-token f16 cache is small.
-    let kv = if step.backend.starts_with("opencl") { "f16" } else { "q8_0" };
+    // vulkan-safe runs with flash attention off, and llama.cpp refuses a quantized V cache without it
+    // ("quantized V cache requires flash_attn to be enabled"), so it needs f16 as well.
+    let kv = if step.backend.starts_with("opencl") || step.backend == "vulkan-safe" { "f16" } else { "q8_0" };
     let mut args: Vec<String> = ["-m", &file.to_string_lossy(), "--host", "127.0.0.1", "--port", &port.to_string(), "-c", "2048", "-np", &PARALLEL.to_string(), "-t", threads, "-b", "512", "-ub", "256", "-ctk", kv, "-ctv", kv, "--jinja", "--no-webui", "-lv", "4"]
         .iter()
         .map(|s| s.to_string())
