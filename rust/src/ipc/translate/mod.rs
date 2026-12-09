@@ -6,6 +6,7 @@ pub mod cloud;
 pub mod glossary;
 pub mod llama;
 pub mod local;
+pub mod npu_find;
 pub mod prepare;
 pub mod qnn;
 pub mod run;
@@ -136,6 +137,16 @@ pub(crate) const GEMMA_4_E4B_TRANSLATION_RULES: &str = r#"일본 애니메이션
 6. 기호·후리가나 정리: 단순 읽기 괄호(剣聖(けんせい)→검성)와 줄 앞뒤 화살표(➡, →, ≫)는 지우고, 전각 공백(　)은 띄어쓰기로 바꾸세요. (真昼)→(마히루), [ため息]→[한숨], ♪ 가사 기호는 유지하고 히라가나·카타카나를 남기지 마세요.
 "#;
 
+pub(crate) const GEMMA_4_E2B_TRANSLATION_RULES: &str = r#"일본 애니메이션 자막 한 줄을 자연스러운 한국어 구어체로 번역하세요.
+1. 'Translate this line' 아래 원문만 번역하세요. 'Previous lines'는 말투 참고용이니 옮기지 마세요. 원문이 1줄이면 1줄, 2줄(
+)이면 2줄로 쓰세요.
+2. 원문에 없는 말을 덧붙이지 마세요. 원문 맨 앞에 괄호（ ）나 [ ]가 있을 때만 그 안을 한국어로 옮겨 괄호째 남기고, 원문에 괄호가 없으면 화자 이름이나 효과음 괄호를 만들지 마세요.
+3. 히라가나·가타카나·한자를 하나도 남기지 말고 전부 한국어로 옮기세요. 한자 뒤 읽기 괄호(예: 剣聖(けんせい))는 지우세요.
+4. 원문이 です·ます 같은 존댓말이면 존댓말로, 그 밖에는 반말로 옮기세요.
+5. Names and terms와 등장인물 목록의 한글 표기를 그대로 쓰세요.
+6. ♪ 기호는 그대로 두고, 줄 끝 마침표는 빼세요.
+"#;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PromptKind {
     Default,
@@ -218,8 +229,8 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
             if local_mode {
                 let id = current.get("localModel").and_then(Value::as_str).unwrap_or("");
                 let picked = local::models(app).into_iter().find(|m| m.get("id") == Some(&json!(id)));
-                if picked.as_ref().is_some_and(llama::is_gemma_4_e4b) {
-                    return Some(Ok(json!(GEMMA_4_E4B_TRANSLATION_RULES)));
+                if let Some(rules) = picked.as_ref().and_then(llama::gemma_4_rules) {
+                    return Some(Ok(json!(rules)));
                 }
             }
             let kind = prompt_kind(api, &run::model_for(&current, api));
@@ -259,7 +270,13 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
                 }
             }
         }
-        "localai:runtime-status" => Ok(local::runtime_status(app).await),
+        "localai:runtime-status" => {
+            let status = local::runtime_status(app).await;
+            if let Some(hw) = local::probed(app) {
+                npu_find::refresh(app, &hw);
+            }
+            Ok(status)
+        }
         "localai:accel" => {
             let answer = local::set_accel(app, &text(arg(0))).await;
             if answer.is_ok() {

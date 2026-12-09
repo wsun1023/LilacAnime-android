@@ -326,7 +326,7 @@ object LiteRtLmServer {
                     ConversationConfig(
                         systemInstruction = if (system.isEmpty()) null else Contents.of(system.toString()),
                         initialMessages = history,
-                        samplerConfig = SamplerConfig(topK = topK, topP = topP, temperature = temperature, seed = 0),
+                        samplerConfig = SamplerConfig(topK = topK, topP = topP, temperature = temperature, seed = request.optInt("seed", 0)),
                         maxOutputToken = maxTokens,
                     )
                 ).use { conversation ->

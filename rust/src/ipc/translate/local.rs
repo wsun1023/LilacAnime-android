@@ -83,7 +83,7 @@ fn model_name(model: &Value) -> String {
 
 /// A model built for an NPU (LiteRT-LM's NPU backend), not the GPU/CPU one.
 pub fn npu_model(model: &Value) -> bool {
-    static NPU: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)npu|qualcomm|_sm\d{4}|exynos|samsung|mediatek|_mt\d{4}|google_tensor|tensor[-_ ]?g\d").unwrap());
+    static NPU: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)npu|qualcomm|_(?:sm|qcs)\d{4}|exynos|samsung|_e9\d{3}\b|s5e\d{4}|mediatek|_mt\d{4}|google_tensor|tensor[-_ ]?g\d").unwrap());
     engine_of(model) == "litert" && NPU.is_match(&model_name(model))
 }
 
@@ -92,10 +92,28 @@ pub fn npu_model(model: &Value) -> bool {
 pub fn npu_vendor_of_model(model: &Value) -> Option<&'static str> {
     static VENDORS: std::sync::LazyLock<[(regex::Regex, &str); 4]> = std::sync::LazyLock::new(|| {
         let re = |p: &str| regex::Regex::new(p).unwrap();
-        [(re(r"(?i)qualcomm|_sm\d{4}"), "qualcomm"), (re(r"(?i)exynos|samsung"), "samsung"), (re(r"(?i)mediatek|_mt\d{4}"), "mediatek"), (re(r"(?i)google_tensor|tensor[-_ ]?g\d"), "google")]
+        [(re(r"(?i)qualcomm|_(?:sm|qcs)\d{4}"), "qualcomm"), (re(r"(?i)exynos|samsung|_e9\d{3}\b|s5e\d{4}"), "samsung"), (re(r"(?i)mediatek|_mt\d{4}"), "mediatek"), (re(r"(?i)google_tensor|tensor[-_ ]?g\d"), "google")]
     });
     let name = model_name(model);
     VENDORS.iter().find(|(re, _)| re.is_match(&name)).map(|(_, vendor)| *vendor)
+}
+
+/// The chip a model was compiled ahead for, as the phone names its own (hw's qualcommSoc / exynosSoc / mediatekSoc /
+/// tensorSoc): "SM8750", "QCS8275", "E9955", "MT6989", "G5". None for one with no chip in its name.
+pub fn npu_soc_of_model(model: &Value) -> Option<String> {
+    static SOC: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)_((?:sm|qcs|sdm)\d{3,4})|_(e9\d{3})\b|s5e(\d{4})|_(mt\d{4})|tensor[-_ ]?(g\d)").unwrap()
+    });
+    let name = model_name(model);
+    let caps = SOC.captures(&name)?;
+    let code = caps.iter().skip(1).flatten().next()?.as_str().to_ascii_uppercase();
+    Some(if caps.get(3).is_some() { format!("E{code}") } else { code })
+}
+
+/// This phone's own chip for a vendor's NPU, from the probe ("" when it could not tell).
+pub fn device_soc(hw: &Value, vendor: &str) -> String {
+    let key = match vendor { "qualcomm" => "qualcommSoc", "samsung" => "exynosSoc", "mediatek" => "mediatekSoc", _ => "tensorSoc" };
+    hw.get(key).and_then(Value::as_str).unwrap_or("").to_ascii_uppercase()
 }
 
 /// The LiteRT-LM presets this phone can run (LITERT's last field), from the probe.
@@ -237,6 +255,7 @@ pub fn models(app: &App) -> Vec<Value> {
     let memory = memory();
     let gates = probed(app).map(|hw| preset_gates(&hw)).unwrap_or_default();
     let mut list = android_presets(Some(&gates));
+    list.extend(found_presets(app, &list));
     for item in added(app) {
         let path = js_string(item.get("path"));
         let mut m = Map::new();
@@ -371,8 +390,12 @@ pub async fn remove_model(app: &App, id: &str) {
 
 /// installModel: the preset from Hugging Face, progress as it comes (done, total).
 pub async fn install_model(app: &App, id: &str, progress: &(dyn Fn(f64, f64) + Sync)) -> Result<(), String> {
-    let Some(model) = android_presets(None).into_iter().find(|m| m["id"] == json!(id)) else { return Err("모델을 찾지 못했습니다.".into()) };
-    let url = format!("https://huggingface.co/{}/resolve/main/{}?download=true", js_string(model.get("repo")), crate::files::encode_component(&js_string(model.get("file"))));
+    let presets = android_presets(None);
+    let found = found_presets(app, &presets);
+    let Some(model) = presets.into_iter().chain(found).find(|m| m["id"] == json!(id)) else { return Err("모델을 찾지 못했습니다.".into()) };
+    // A model found in a repository's history is fetched at the commit that has it.
+    let revision = model.get("revision").and_then(Value::as_str).filter(|r| !r.is_empty()).unwrap_or("main");
+    let url = format!("https://huggingface.co/{}/resolve/{revision}/{}?download=true", js_string(model.get("repo")), crate::files::encode_component(&js_string(model.get("file"))));
     let sha256 = model.get("sha256").and_then(Value::as_str).map(String::from);
     fetch(app, id, &url, &model_path(app, &model), model["size"].as_f64().unwrap_or(0.0), sha256.as_deref(), progress).await
 }
@@ -483,6 +506,15 @@ async fn download(app: &App, url: &str, target: &Path, progress: &(dyn Fn(f64, f
 
 fn target_url(url: &str) -> String {
     target(url)
+}
+
+/// The NPU models npu_find found for this phone's chip, but for a file a preset already offers.
+fn found_presets(app: &App, presets: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
+    let Some(soc) = probed(app).and_then(|hw| super::npu_find::chip(&hw)) else { return Vec::new() };
+    super::npu_find::found(app, &soc)
+        .into_iter()
+        .filter(|m| !presets.iter().any(|p| p.get("file") == m.get("file")))
+        .collect()
 }
 
 /// The hardware probe if it has been asked already.
@@ -770,12 +802,24 @@ mod tests {
         assert!(npu_model(&json!({ "id": "gemma-4-e2b-litert-npu", "file": "gemma-4-E2B-it_NPU_Uncompiled.litertlm" })));
         assert!(!npu_model(&json!({ "id": "gemma-4-e2b-litert", "file": "gemma-4-E2B-it.litertlm" })));
         assert!(!npu_model(&json!({ "id": "file:/a/npu.gguf", "path": "/a/npu.gguf" })));
-        use super::npu_vendor_of_model;
+        use super::{npu_soc_of_model, npu_vendor_of_model};
         let tensor = json!({ "id": "gemma-4-e2b-litert-tensor-g5", "file": "gemma-4-E2B-it_Google_Tensor_G5.litertlm" });
         assert!(npu_model(&tensor));
         assert_eq!(npu_vendor_of_model(&tensor), Some("google"));
         assert_eq!(npu_vendor_of_model(&json!({ "file": "gemma-4-E4B-it_qualcomm_sm8750.litertlm" })), Some("qualcomm"));
         assert_eq!(npu_vendor_of_model(&json!({ "id": "gemma-4-e2b-litert-npu", "file": "gemma-4-E2B-it_NPU_Uncompiled.litertlm" })), None);
+        // The chip itself, so a model built for one chip is not tried on another of the same vendor.
+        let soc = |file: &str| npu_soc_of_model(&json!({ "file": file }));
+        assert_eq!(soc("gemma-4-E2B-it_qualcomm_sm8750.litertlm").as_deref(), Some("SM8750"));
+        assert_eq!(soc("gemma-4-E2B-it_Qualcomm_QCS8275.litertlm").as_deref(), Some("QCS8275"));
+        assert_eq!(soc("gemma-4-E2B-it_E9955.litertlm").as_deref(), Some("E9955"));
+        assert_eq!(soc("model_s5e9965.litertlm").as_deref(), Some("E9965"));
+        assert_eq!(soc("gemma-4-E2B-it_Google_Tensor_G5.litertlm").as_deref(), Some("G5"));
+        assert_eq!(soc("gemma-4-E2B-it_NPU_Uncompiled.litertlm"), None);
+        assert_eq!(soc("gemma-4-E2B-it.litertlm"), None);
+        assert_eq!(npu_vendor_of_model(&json!({ "file": "gemma-4-E2B-it_E9955.litertlm" })), Some("samsung"));
+        assert!(npu_model(&json!({ "file": "gemma-4-E2B-it_E9955.litertlm" })));
+        assert_eq!(npu_vendor_of_model(&json!({ "file": "gemma-4-E2B-it_Qualcomm_QCS8275.litertlm" })), Some("qualcomm"));
     }
 
     #[test]

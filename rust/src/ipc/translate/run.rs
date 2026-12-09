@@ -267,6 +267,8 @@ fn local_prompt_version(model: Option<&Value>) -> String {
     let kind = super::llama::model_kind(model, "");
     let tag = if super::llama::is_gemma_4_e4b(model) {
         "+gemma4-e4b-1"
+    } else if super::llama::is_gemma_4_e2b(model) {
+        "+gemma4-e2b-1"
     } else if kind == "hy-mt2" {
         "+context-1"
     } else if kind == "gemma" {

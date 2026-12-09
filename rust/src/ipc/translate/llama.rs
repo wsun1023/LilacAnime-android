@@ -625,6 +625,13 @@ fn litert_steps(model: &Value, hw: &Value, guard: &Map<String, Value>, accel: &s
             let name = match built_for { "qualcomm" => "Snapdragon", "samsung" => "Exynos", "mediatek" => "MediaTek", _ => "Google Tensor" };
             return Err(format!("이 모델은 {name} NPU 전용입니다. 이 기기에서는 다른 모델을 골라 주세요."));
         }
+        // ...and for one chip: another chip's NPU of the same vendor cannot load it.
+        if let Some(built_for) = local::npu_soc_of_model(model) {
+            let here = local::device_soc(hw, vendor);
+            if !here.is_empty() && !here.starts_with(&built_for) && !built_for.starts_with(&here) {
+                return Err(format!("이 모델은 {built_for} 칩 전용입니다. 이 기기({here})에서는 다른 모델을 골라 주세요."));
+            }
+        }
         if accel == "gpu" || accel == "cpu" {
             return Err("이 모델은 NPU 전용입니다. 가속 방식을 자동이나 NPU로 바꿔 주세요.".into());
         }
@@ -778,22 +785,42 @@ pub(crate) fn model_kind(model: &Value, template: &str) -> &'static str {
     }
 }
 
-pub(crate) fn is_gemma_4_e4b(model: &Value) -> bool {
-    static E4B: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)gemma[-_ ]?4[-_ ]?e4b").unwrap());
-    let name = format!(
+fn names_of(model: &Value) -> String {
+    format!(
         "{} {} {}",
         js_string(model.get("id")),
         model.get("file").filter(|v| truthy(v)).map(|v| js_string(Some(v))).unwrap_or_default(),
         js_string(model.get("label"))
-    );
-    E4B.is_match(&name)
+    )
+}
+
+pub(crate) fn is_gemma_4_e4b(model: &Value) -> bool {
+    static E4B: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)gemma[-_ ]?4[-_ ]?e4b").unwrap());
+    E4B.is_match(&names_of(model))
+}
+
+pub(crate) fn is_gemma_4_e2b(model: &Value) -> bool {
+    static E2B: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)gemma[-_ ]?4[-_ ]?e2b").unwrap());
+    E2B.is_match(&names_of(model))
+}
+
+/// The built-in system rules made for this Gemma 4 model (E4B's long list; a short, literal one for E2B, which copies
+/// examples it is given); none for other models.
+pub(crate) fn gemma_4_rules(model: &Value) -> Option<&'static str> {
+    if is_gemma_4_e4b(model) {
+        Some(super::GEMMA_4_E4B_TRANSLATION_RULES)
+    } else if is_gemma_4_e2b(model) {
+        Some(super::GEMMA_4_E2B_TRANSLATION_RULES)
+    } else {
+        None
+    }
 }
 
 fn joined(terms: &[Term], f: impl Fn(&Term) -> String, sep: &str) -> String {
     terms.iter().map(f).collect::<Vec<_>>().join(sep)
 }
 
-fn request(source: &str, terms: &[Term], kind: &str, before: &[String], cast: &[String], rules: &super::run::Rules, e4b: bool) -> Value {
+fn request(source: &str, terms: &[Term], kind: &str, before: &[String], cast: &[String], rules: &super::run::Rules, gemma_rules: Option<&str>) -> Value {
     let user = |content: String| json!([{ "role": "user", "content": content }]);
     let extra = if rules.extra.is_empty() { None } else { Some(format!("Additional rules from the user (follow these first where they differ):\n{}", rules.extra)) };
     let with = |mut body: Value, sampling: Value| {
@@ -830,8 +857,8 @@ fn request(source: &str, terms: &[Term], kind: &str, before: &[String], cast: &[
             parts.push(format!("Translate this line:\n{source}"));
             let mut system: Vec<String> = if !rules.custom.is_empty() {
                 vec![rules.custom.clone()]
-            } else if e4b {
-                vec![super::GEMMA_4_E4B_TRANSLATION_RULES.to_string()]
+            } else if let Some(gemma) = gemma_rules {
+                vec![gemma.to_string()]
             } else {
                 vec![
                     "You translate Japanese anime subtitles into natural spoken Korean, keeping each speaker's tone (반말 or 존댓말 as the scene calls for).".into(),
@@ -933,7 +960,7 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
     let file = local::path_of(app, &model);
     let characters: Vec<Value> = job.context.get("characters").and_then(Value::as_array).cloned().unwrap_or_default();
     let names = character_terms(&characters);
-    let e4b = is_gemma_4_e4b(&model);
+    let gemma_rules = gemma_4_rules(&model);
     let cast: Vec<String> = characters
         .iter()
         .take(15)
@@ -1015,15 +1042,19 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
                     let mut terms = terms_for(source, &names);
                     terms.extend(speaker_terms(source, &characters));
                     let before: Vec<String> = job.texts[index.saturating_sub(2)..index].to_vec();
-                    request(source, &terms, kind, &before, &cast, job.rules, e4b)
+                    request(source, &terms, kind, &before, &cast, job.rules, gemma_rules)
                 };
                 let mut body = body;
                 apply_gen(&mut body, &gen);
                 let mut result = Ok(String::new());
                 for attempt in 0..3 {
                     let mut asked = body.clone();
-                    if attempt > 0 && kind == "jako" {
-                        asked["temperature"] = json!(0.5);
+                    if attempt > 0 {
+                        // Asked again the same way, a model gives the same answer (LiteRT-LM samples with a fixed
+                        // seed): a retry samples warmer, with a seed of its own.
+                        let warmer = asked.get("temperature").and_then(Value::as_f64).unwrap_or(0.0).max(0.5);
+                        asked["temperature"] = json!(warmer);
+                        asked["seed"] = json!(attempt);
                     }
                     result = ask(asked, source).await.map(|out| clean(&out, source));
                     let Ok(text) = &mut result else { break };
@@ -1117,17 +1148,22 @@ mod tests {
     #[test]
     fn gemma_4_e4b() {
         use super::super::run::Rules;
-        use serde_json::json;
+        use serde_json::{json, Value};
         assert!(super::is_gemma_4_e4b(&json!({ "id": "gemma-4-e4b" })));
         assert!(super::is_gemma_4_e4b(&json!({ "id": "custom-1", "file": "gemma-4-E4B-it-Q4_K_M.gguf" })));
         assert!(!super::is_gemma_4_e4b(&json!({ "id": "gemma-4-e2b" })));
         assert!(!super::is_gemma_4_e4b(&json!({ "id": "gemma-4-26b-a4b" })));
-        let system = |rules: &Rules, e4b: bool| super::request("こんにちは", &[], "gemma", &[], &[], rules, e4b)["messages"][0]["content"].as_str().unwrap().to_string();
+        let system = |rules: &Rules, model: Value| super::request("こんにちは", &[], "gemma", &[], &[], rules, super::gemma_4_rules(&model))["messages"][0]["content"].as_str().unwrap().to_string();
         let rules = Rules::default();
-        assert!(system(&rules, true).starts_with(super::super::GEMMA_4_E4B_TRANSLATION_RULES));
-        assert!(system(&rules, false).starts_with("You translate Japanese anime subtitles"));
+        assert!(system(&rules, json!({ "id": "gemma-4-e4b" })).starts_with(super::super::GEMMA_4_E4B_TRANSLATION_RULES));
+        assert!(system(&rules, json!({ "id": "gemma-3-4b" })).starts_with("You translate Japanese anime subtitles"));
         let custom = Rules { custom: "내 규칙".into(), ..Rules::default() };
-        assert!(system(&custom, true).starts_with("내 규칙"));
+        assert!(system(&custom, json!({ "id": "gemma-4-e4b" })).starts_with("내 규칙"));
+        // E2B gets its own short rules, with no name it could copy into lines that have none.
+        let e2b = json!({ "id": "file:/x/gemma-4-E2B-it_qualcomm_sm8750.litertlm", "label": "gemma-4-E2B-it_qualcomm_sm8750.litertlm" });
+        assert!(super::is_gemma_4_e2b(&e2b) && !super::is_gemma_4_e4b(&e2b));
+        assert!(system(&rules, e2b).starts_with(super::super::GEMMA_4_E2B_TRANSLATION_RULES));
+        assert!(!super::super::GEMMA_4_E2B_TRANSLATION_RULES.contains("소타"));
         // LiteRT-LM's Gemma 4 E4B gets the same rules and the Gemma prompt.
         assert!(super::is_gemma_4_e4b(&json!({ "id": "gemma-4-e4b-litert", "file": "gemma-4-E4B-it.litertlm" })));
         assert!(super::is_gemma_4_e4b(&json!({ "id": "file:/sdcard/gemma-4-E4B-it.litertlm", "label": "gemma-4-E4B-it.litertlm" })));
@@ -1159,6 +1195,15 @@ mod tests {
         let mediatek_built = super::litert_steps(&npu, &json!({ "litert": true, "mediatekNpu": true }), &Map::new(), "auto", "m", &json!({})).unwrap();
         assert_eq!(mediatek_built[0].litert.as_ref().unwrap()["npuVendor"], json!("mediatek"));
         assert_eq!(mediatek_built[0].litert.as_ref().unwrap()["npuJit"], json!(true));
+        // A model compiled for one Snapdragon runs only on that chip (SM8750-AC still counts as SM8750).
+        let sm8750 = json!({ "file": "gemma-4-E2B-it_qualcomm_sm8750.litertlm" });
+        let on_chip = |soc: &str| steps(sm8750.clone(), json!({ "litert": true, "qualcommNpu": true, "qualcommSoc": soc }), json!({}), "auto");
+        assert_eq!(on_chip("SM8750").unwrap(), ["litert-npu"]);
+        assert_eq!(on_chip("SM8750-AC").unwrap(), ["litert-npu"]);
+        assert_eq!(on_chip("").unwrap(), ["litert-npu"]);
+        assert!(on_chip("SM8650").unwrap_err().contains("SM8750 칩 전용"));
+        let qcs = json!({ "file": "gemma-4-E2B-it_Qualcomm_QCS8275.litertlm" });
+        assert!(steps(qcs, json!({ "litert": true, "qualcommNpu": true, "qualcommSoc": "SM8750" }), json!({}), "auto").is_err());
         let built = super::litert_steps(&json!({ "file": "x_NPU.litertlm" }), &json!({ "exynosNpu": true }), &Map::new(), "npu", "m", &json!({ "modelPath": "/m" })).unwrap();
         assert_eq!(built[0].litert.as_ref().unwrap()["npuVendor"], json!("samsung"));
         assert_eq!(built[0].litert.as_ref().unwrap()["modelPath"], json!("/m"));
