@@ -145,7 +145,7 @@ html.android .rail-arrow {
     padding-top: 12px !important;
   }
 
-  /* Bottom navigation bar: all 6 destinations uniform with icon + label */
+  /* Bottom navigation bar: all 5 destinations uniform with icon + label */
   html.android .sidebar,
   html.android body.ott-scrolled .sidebar,
   html.android body:not(.ott-home) .sidebar {
@@ -178,7 +178,7 @@ html.android .rail-arrow {
 
   html.android .sidebar nav {
     display: grid !important;
-    grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
+    grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
     align-items: center !important;
     width: 100% !important;
     height: 100% !important;
