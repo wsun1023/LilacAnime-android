@@ -106,6 +106,44 @@ Java_com_lilac_anime_android_LlamaNative_nativeHasHexagon(JNIEnv*, jclass) {
 #endif
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_lilac_anime_android_LlamaNative_nativeHasExynosEnn(JNIEnv*, jclass) {
+#if defined(__aarch64__)
+    static const char* const candidates[] = {
+        "libenn_public_api_cpp.so",
+        "libenn_public_api_ndk.so",
+        "/vendor/lib64/libenn_public_api_cpp.so",
+        "/vendor/lib64/libenn_public_api_ndk.so",
+    };
+    std::string matched;
+    return probe_dlopen(candidates, sizeof(candidates) / sizeof(candidates[0]), nullptr, matched)
+        ? JNI_TRUE : JNI_FALSE;
+#else
+    return JNI_FALSE;
+#endif
+}
+
+// Whether any of these system libraries loads here (MediaTek NeuroPilot, Google Tensor Edge TPU, ...).
+JNIEXPORT jboolean JNICALL
+Java_com_lilac_anime_android_LlamaNative_nativeCanLoadAny(JNIEnv* env, jclass, jobjectArray names) {
+#if defined(__aarch64__)
+    const jsize count = names ? env->GetArrayLength(names) : 0;
+    for (jsize i = 0; i < count; ++i) {
+        auto name = static_cast<jstring>(env->GetObjectArrayElement(names, i));
+        if (!name) continue;
+        const char* chars = env->GetStringUTFChars(name, nullptr);
+        void* h = chars ? dlopen(chars, RTLD_LAZY | RTLD_LOCAL) : nullptr;
+        if (chars) env->ReleaseStringUTFChars(name, chars);
+        env->DeleteLocalRef(name);
+        if (h) {
+            dlclose(h);
+            return JNI_TRUE;
+        }
+    }
+#endif
+    return JNI_FALSE;
+}
+
 JNIEXPORT jint JNICALL
 Java_com_lilac_anime_android_LlamaNative_nativeRunServer(
     JNIEnv* env,

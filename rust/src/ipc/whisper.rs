@@ -51,7 +51,7 @@ fn model_url(model: &Model) -> (String, bool) {
     }
 }
 
-fn sha256_of(file: &Path) -> std::io::Result<String> {
+pub(crate) fn sha256_of(file: &Path) -> std::io::Result<String> {
     use std::io::Read;
     let mut input = std::fs::File::open(file)?;
     let mut context = ring::digest::Context::new(&ring::digest::SHA256);

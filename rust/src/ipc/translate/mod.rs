@@ -7,6 +7,7 @@ pub mod glossary;
 pub mod llama;
 pub mod local;
 pub mod prepare;
+pub mod qnn;
 pub mod run;
 
 use super::{text, truthy, Answer};
@@ -236,9 +237,20 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
                 }
                 app.send("localai:progress", &Value::Object(event));
             };
-            match local::install_model(app, &id, &|done, total| send(json!({ "done": super::json_number(done), "total": super::json_number(total) }))).await {
+            let report = |done, total| send(json!({ "done": super::json_number(done), "total": super::json_number(total) }));
+            let installed = if id == qnn::ID {
+                let hw = local::probe(app).await;
+                qnn::install(app, &text(hw.get("qualcommSoc").unwrap_or(&Value::Null)), &report).await
+            } else {
+                local::install_model(app, &id, &report).await
+            };
+            match installed {
                 Ok(()) => {
                     send(json!({ "finished": true }));
+                    if id == qnn::ID {
+                        llama::stop_if_idle(app);
+                        return Some(Ok(local::runtime_status(app).await));
+                    }
                     Ok(settings(app))
                 }
                 Err(error) => {
@@ -256,7 +268,12 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
             answer
         }
         "localai:runtime-install" => local::install_runtimes(app).await,
-        "localai:add-file" => match crate::ipc::files::pick(app, "GGUF 모델 파일 선택", "GGUF", &["gguf"]).await {
+        // The file kind of the engine 로컬 AI 실행 환경 shows (both when none is given).
+        "localai:add-file" => match match text(arg(0)).as_str() {
+            "llama" => crate::ipc::files::pick(app, "GGUF 모델 파일 선택", "GGUF", &["gguf"]).await,
+            "litert" => crate::ipc::files::pick(app, "LiteRT-LM 모델 파일 선택", "LiteRT-LM", &["litertlm"]).await,
+            _ => crate::ipc::files::pick(app, "로컬 AI 모델 파일 선택", "GGUF · LiteRT-LM", &["gguf", "litertlm"]).await,
+        } {
             None => Ok(Value::Null),
             Some(file) => match local::add_file(app, &file) {
                 Ok(id) => save_settings(app, &Map::from_iter([("localModel".to_string(), json!(id))])).await,
@@ -268,6 +285,11 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
             Ok(json!(true))
         }
         "localai:model-options" => local::set_model_options(app, &text(arg(0)), args.get(1)).map(|()| settings(app)),
+        "localai:remove" if text(arg(0)) == qnn::ID => {
+            llama::stop(app);
+            qnn::remove(app);
+            Ok(local::runtime_status(app).await)
+        }
         "localai:remove" => {
             local::remove_model(app, &text(arg(0))).await;
             Ok(settings(app))
@@ -317,7 +339,10 @@ pub(crate) fn read(app: &App) -> Map<String, Value> {
     out.insert("exaoneModel".into(), text("exaoneModel"));
     out.insert("exaoneModels".into(), list("exaoneModels"));
     let local_model = if truthy(get("localModel")) { super::js_string(Some(get("localModel"))) } else { "gemma-4-e4b".into() };
-    out.insert("localModel".into(), json!(local::installed_model(app, &local_model)));
+    // 로컬 AI 실행 환경: the engine picked, or (never picked) the one the picked model runs on.
+    let engine = get("localEngine").as_str().filter(|e| local::ENGINES.contains(e)).unwrap_or_else(|| local::engine_of_id(app, &local_model)).to_string();
+    out.insert("localEngine".into(), json!(engine));
+    out.insert("localModel".into(), json!(local::installed_model(app, &local_model, &engine)));
     out.insert("prepareNextCloud".into(), json!(get("prepareNextCloud") == &json!(true)));
     out.insert("dropCaptions".into(), json!(get("dropCaptions") == &json!(true)));
     out.insert("promptExtra".into(), text("promptExtra"));
@@ -698,6 +723,13 @@ pub async fn save_settings(app: &App, change: &Map<String, Value>) -> Answer {
     }
     if has("localModel") {
         let model = if truthy(given("localModel")) { super::js_string(Some(given("localModel"))) } else { current["localModel"].as_str().unwrap_or("").to_string() };
+        // A model picked (or added, or downloaded) brings its engine along.
+        next.insert("localEngine".into(), json!(local::engine_of_id(app, &model)));
+        next.insert("localModel".into(), json!(model));
+    } else if let Some(engine) = given("localEngine").as_str().filter(|e| local::ENGINES.contains(e)) {
+        // Another engine: its model on disk (or its default) becomes the one translating.
+        let model = local::installed_model(app, current["localModel"].as_str().unwrap_or(""), engine);
+        next.insert("localEngine".into(), json!(engine));
         next.insert("localModel".into(), json!(model));
     }
     if has("model") && listed(&next, "models", "model") {

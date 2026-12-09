@@ -18,3 +18,9 @@
     @android.webkit.JavascriptInterface <methods>;
 }
 -keep class com.lilac.anime.android.HiddenWebViewManager$EvalBridge { *; }
+
+# LiteRT-LM / LiteRT: JNI looks these classes, their fields and callbacks up by name (liblitertlm_jni.so, libLiteRt.so)
+-keep class com.google.ai.edge.litertlm.** { *; }
+-keep class com.google.ai.edge.litert.** { *; }
+-dontwarn com.google.ai.edge.litertlm.**
+-dontwarn com.google.ai.edge.litert.**

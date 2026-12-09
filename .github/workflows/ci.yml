@@ -51,7 +51,7 @@ jobs:
         run: sdkmanager "ndk;27.2.12479018" "cmake;3.22.1"
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.11.1
+          gradle-version: 9.6.0
       - name: Run Kotlin unit tests
         run: gradle testDebugUnitTest --no-daemon
       - name: Build Debug APK

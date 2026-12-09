@@ -21,6 +21,10 @@ class LocalAiService : Service() {
         const val EXTRA_ENV_VALS = "env_vals"
         const val EXTRA_LOG_PATH = "log_path"
         const val EXTRA_STATUS_PATH = "status_path"
+        /** "llama" (llama-server, .gguf) or "litert" (LiteRtLmServer, .litertlm) */
+        const val EXTRA_ENGINE = "engine"
+        /** LiteRtLmServer.Config as JSON */
+        const val EXTRA_LITERT_CONFIG = "litert_config"
     }
 
     private val binder = Binder()
@@ -29,6 +33,12 @@ class LocalAiService : Service() {
     private var activeStatusPath: String = ""
     @Volatile
     private var activeRunId: String = ""
+    @Volatile
+    private var activeEngine: String = "llama"
+
+    private fun terminateEngine() {
+        if (activeEngine == "litert") LiteRtLmServer.terminate() else LlamaNative.terminateServer()
+    }
 
     override fun onBind(intent: Intent?): IBinder = binder
 
@@ -37,7 +47,7 @@ class LocalAiService : Service() {
         if (action == ACTION_STOP) {
             Log.i(TAG, "Received ACTION_STOP")
             Thread({
-                LlamaNative.terminateServer()
+                terminateEngine()
                 try { Thread.sleep(250) } catch (_: InterruptedException) {}
                 stopSelf()
                 Process.killProcess(Process.myPid())
@@ -52,6 +62,8 @@ class LocalAiService : Service() {
             val envVals = intent.getStringArrayListExtra(EXTRA_ENV_VALS)?.toTypedArray() ?: emptyArray()
             val logPath = intent.getStringExtra(EXTRA_LOG_PATH) ?: ""
             val statusPath = intent.getStringExtra(EXTRA_STATUS_PATH) ?: ""
+            val engine = intent.getStringExtra(EXTRA_ENGINE) ?: "llama"
+            val litertConfig = intent.getStringExtra(EXTRA_LITERT_CONFIG) ?: "{}"
 
             if (!started.compareAndSet(false, true)) {
                 Log.w(TAG, "Service already started in this process; forcing recycle for clean backend init")
@@ -62,6 +74,7 @@ class LocalAiService : Service() {
             }
 
             activeRunId = runId
+            activeEngine = engine
             activeStatusPath = statusPath
             writeStatus(statusPath, runId, running = true, exited = false, exitCode = 0, error = "")
 
@@ -69,20 +82,25 @@ class LocalAiService : Service() {
                 var exitCode = -1
                 var errMsg = ""
                 try {
-                    Log.i(TAG, "Starting llama-server runId=$runId pid=${Process.myPid()} args=${args.joinToString(" ")}")
-                    exitCode = LlamaNative.runServer(args, envKeys, envVals, logPath)
+                    if (engine == "litert") {
+                        Log.i(TAG, "Starting LiteRT-LM runId=$runId pid=${Process.myPid()}")
+                        exitCode = LiteRtLmServer.run(LiteRtLmServer.Config.fromJson(JSONObject(litertConfig)), logPath)
+                    } else {
+                        Log.i(TAG, "Starting llama-server runId=$runId pid=${Process.myPid()} args=${args.joinToString(" ")}")
+                        exitCode = LlamaNative.runServer(args, envKeys, envVals, logPath)
+                    }
                 } catch (t: Throwable) {
-                    Log.e(TAG, "llama-server crashed", t)
+                    Log.e(TAG, "$engine server crashed", t)
                     exitCode = -105
                     errMsg = t.message ?: t.javaClass.simpleName
                 } finally {
-                    Log.i(TAG, "llama-server exited runId=$runId code=$exitCode")
+                    Log.i(TAG, "$engine server exited runId=$runId code=$exitCode")
                     writeStatus(statusPath, runId, running = false, exited = true, exitCode = exitCode, error = errMsg)
                     stopSelf()
                     try { Thread.sleep(150) } catch (_: InterruptedException) {}
                     Process.killProcess(Process.myPid())
                 }
-            }, "LilacLlamaServer", 8L * 1024L * 1024L).start()
+            }, if (engine == "litert") "LilacLiteRtLm" else "LilacLlamaServer", 8L * 1024L * 1024L).start()
         }
 
         return START_NOT_STICKY
@@ -90,7 +108,7 @@ class LocalAiService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
-        LlamaNative.terminateServer()
+        terminateEngine()
     }
 
     private fun writeStatus(path: String, runId: String, running: Boolean, exited: Boolean, exitCode: Int, error: String) {

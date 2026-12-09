@@ -456,9 +456,11 @@ class MainActivity : AppCompatActivity() {
                 val downloadsDir = File(getExternalFilesDir(null) ?: filesDir, "Downloads").apply { mkdirs() }
                 val tempDir = File(cacheDir, "tmp").apply { mkdirs() }
                 val openclCacheDir = File(cacheDir, "opencl-cache").apply { mkdirs() }
+                val litertCacheDir = File(cacheDir, "litert-cache").apply { mkdirs() }
                 bridgeServer.localAiManager?.apply {
                     hexagonDirPath = hexagonDir.absolutePath
                     openclCacheDirPath = openclCacheDir.absolutePath
+                    litertCacheDirPath = litertCacheDir.absolutePath
                 }
 
                 // The page and everything it asks are served by the Rust backend; it tells the bridge (/ready) when the

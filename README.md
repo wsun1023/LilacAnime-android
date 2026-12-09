@@ -26,7 +26,7 @@ Kotlin(WebView · Android 브리지)과 Rust 네이티브 백엔드(`liblilac_ru
   - ASS/SSA(JASSUB) 렌더링(번역 위치 유지), TV 방송 자막 정리(VTT 변환·조각난 줄 합치기) 및 트랙/음성 기반 자막 싱크 자동 보정
 - **AI 자막 번역 및 음성 인식**
   - 클라우드 번역 API(Gemini · OpenAI · Claude · Qwen · DeepL · Raon · K-EXAONE) 지원, Gemini 4 Hydrogen · 3.8 Flash 전용 프롬프트
-  - 온디바이스 로컬 AI 번역(`llama.cpp`, Snapdragon Hexagon NPU · Adreno OpenCL · Vulkan GPU(Exynos 등) · ARM64 CPU), Gemma 4 E4B 전용 프롬프트
+  - 온디바이스 로컬 AI 번역(`llama.cpp`, Snapdragon Hexagon NPU · Adreno OpenCL · Vulkan GPU(Exynos 등) · ARM64 CPU / `LiteRT-LM` `.litertlm`, GPU · CPU · Snapdragon NPU), Gemma 4 E4B 전용 프롬프트
   - 온디바이스 Whisper AI 일본어 음성 인식 자막 생성(`whisper.cpp`)
 - **기기 동기화 및 인앱 업데이트**
   - 시청 기록 · 찜 목록 기기 간 동기화 및 GitHub 릴리스 기반 APK 업데이트
@@ -63,6 +63,20 @@ Kotlin(WebView · Android 브리지)과 Rust 네이티브 백엔드(`liblilac_ru
 - 국내판 갤럭시 S24 · S24+는 Exynos 2400이라 NPU 가속이 되지 않습니다(S24 Ultra만 Snapdragon).
 - Whisper AI 자막(음성 인식)의 NPU 가속도 Snapdragon 8 Gen 2 이상에서만 동작하며, 그 외 기기에서는 CPU로 처리합니다.
 
+### LiteRT-LM 모델 (시험 기능)
+
+`.litertlm` 모델은 llama.cpp 대신 Google의 LiteRT-LM으로 실행됩니다(고른 모델의 파일 형식으로 엔진이 정해져요). 같은 Gemma 4를 더 작게 담아 메모리를 덜 씁니다.
+
+| 모델 | 크기 | 가속 |
+|---|---|---|
+| Gemma 4 E4B (LiteRT-LM) | 3.7GB | GPU → CPU |
+| Gemma 4 E2B (LiteRT-LM) | 2.6GB | GPU → CPU |
+| Gemma 4 E2B NPU (LiteRT-LM) | 2.6GB | Snapdragon NPU 전용 (처음 한 번 기기에서 컴파일) |
+
+- LiteRT-LM의 Snapdragon NPU는 **설정 > 자막 자동 번역 > 로컬 AI 실행 환경**에서 **Snapdragon NPU 런타임**(Qualcomm QNN, 약 82MB)을 받아야 쓸 수 있습니다. APK에는 넣지 않았어요.
+- Exynos NPU는 LiteRT의 Samsung 디스패치 라이브러리가 앱에 들어 있을 때만 쓸 수 있습니다(현재 빌드에는 없음).
+- `모델 파일 추가 (GGUF · LiteRT-LM)`로 기기에 있는 `.litertlm` 파일도 추가할 수 있습니다.
+
 ## 기술 스택
 
 - **Android (Kotlin):** WebView UI 호스트, 네이티브 브리지, MediaCodec 음성 처리, Local AI / Whisper JNI 서비스, Google Cast SDK
@@ -72,20 +86,22 @@ Kotlin(WebView · Android 브리지)과 Rust 네이티브 백엔드(`liblilac_ru
 
 ## 빌드 방법
 
+새 PC에서 처음 설정하는 방법, 고정된 툴체인 버전, 자주 나는 빌드 문제는 [docs/DEV_ENVIRONMENT.md](docs/DEV_ENVIRONMENT.md)에 정리돼 있습니다.
+
 ### 요구 사항
-- JDK 17 (`JAVA_HOME`)
-- Android SDK / NDK 27 · CMake (`ANDROID_HOME`, `ANDROID_NDK_HOME`)
+- JDK 17 이상 (`JAVA_HOME`), Gradle 9.6 · AGP 9.5 · Kotlin 2.4
+- Android SDK / NDK 27 (27.2.12479018) · CMake 3.22.1 (`ANDROID_HOME`, `ANDROID_NDK_HOME`)
 - Rust (`aarch64-linux-android` 타깃, `arm64-v8a` 단일 ABI 빌드) 및 `cargo-ndk`
 
 ### 테스트
 ```bash
 cd rust && cargo test --lib                               # Rust 단위 테스트
-./.cache/gradle-8.11.1/bin/gradle :app:testDebugUnitTest  # Kotlin JVM 테스트
+./.cache/gradle-9.6.0/bin/gradle :app:testDebugUnitTest   # Kotlin JVM 테스트
 ```
 
 ### Debug APK 빌드
 ```bash
-./.cache/gradle-8.11.1/bin/gradle assembleDebug --no-daemon
+./.cache/gradle-9.6.0/bin/gradle assembleDebug --no-daemon
 ```
 
 ### Release APK 빌드 (Windows, R8 적용)

@@ -18,10 +18,10 @@ set "ANDROID_SDK_ROOT=%ANDROID_HOME%"
 set "GRADLE_OPTS=%GRADLE_OPTS% -Djavax.net.ssl.trustStoreType=Windows-ROOT"
 
 set "GRADLE_BAT="
-if exist "%~dp0.cache\gradle-8.11.1\bin\gradle.bat" (
-  set "GRADLE_BAT=%~dp0.cache\gradle-8.11.1\bin\gradle.bat"
+if exist "%~dp0.cache\gradle-9.6.0\bin\gradle.bat" (
+  set "GRADLE_BAT=%~dp0.cache\gradle-9.6.0\bin\gradle.bat"
 ) else (
-  for /f "delims=" %%G in ('dir /b /s "%USERPROFILE%\.gradle\wrapper\dists\gradle.bat" 2^>nul ^| findstr /i "\\gradle-8\."') do (
+  for /f "delims=" %%G in ('dir /b /s "%USERPROFILE%\.gradle\wrapper\dists\gradle.bat" 2^>nul ^| findstr /i "\\gradle-9\."') do (
     if not defined GRADLE_BAT set "GRADLE_BAT=%%G"
   )
 )

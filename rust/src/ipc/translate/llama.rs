@@ -1,6 +1,7 @@
-//! local-ai.cjs' translation on Android: llama.cpp started by the Kotlin side (/localai/start|status|stop: Hexagon NPU,
-//! Adreno OpenCL, Vulkan GPU for Exynos/ARM64, then the CPU), one line at a time through its OpenAI-style server, two
-//! lines at once. The server stops half a minute after its last answer.
+//! local-ai.cjs' translation on Android: llama.cpp (.gguf: Hexagon NPU, Adreno OpenCL, Vulkan GPU for Exynos/ARM64,
+//! then the CPU) or LiteRT-LM (.litertlm: Snapdragon/Exynos NPU, GPU, then the CPU) started by the Kotlin side in
+//! :localai (/localai/start|status|stop), one line at a time through the same OpenAI-style server: llama.cpp two lines
+//! at once, LiteRT-LM one. The server stops half a minute after its last answer.
 
 use super::glossary::{character_terms, speaker_terms, terms_for, Term};
 use super::local;
@@ -23,6 +24,7 @@ struct Server {
     model: PathBuf,
     template: String,
     run_id: String,
+    engine: &'static str,
 }
 
 #[derive(Default)]
@@ -119,7 +121,7 @@ fn smaller_advice(app: &App, model: &Value, others: &str) -> String {
         let others = others.strip_suffix("는 것").map(|s| format!("{s}고")).unwrap_or_else(|| others.to_string());
         format!("가장 작은 모델이에요. {others} 다시 해 보세요.")
     } else {
-        format!("설정 > 자막 자동 번역 > 로컬 AI 모델에서 더 작은 모델({})로 바꿔 보세요. {others}도 도움이 됩니다.", smaller.into_iter().map(|s| s.1).collect::<Vec<_>>().join(", "))
+        format!("설정 > 로컬 AI > 로컬 AI 모델에서 더 작은 모델({})로 바꿔 보세요. {others}도 도움이 됩니다.", smaller.into_iter().map(|s| s.1).collect::<Vec<_>>().join(", "))
     }
 }
 
@@ -133,6 +135,8 @@ struct Step {
     only_if_iova: bool,
     only_if_ocl_retry: bool,
     only_if_vk_retry: bool,
+    /// LiteRT-LM's settings for LiteRtLmServer (its backend among them); None for llama.cpp.
+    litert: Option<Value>,
 }
 
 #[derive(Default)]
@@ -178,7 +182,15 @@ async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: 
         .map(|s| s.to_string())
         .collect();
     args.extend(step.args.iter().cloned());
-    let started = bridge(app, "/localai/start", json!({ "args": args, "env": step.env })).await.map_err(Failure::plain)?;
+    let body = match &step.litert {
+        Some(config) => {
+            let mut config = config.clone();
+            config["port"] = json!(port);
+            json!({ "engine": "litert", "litert": config })
+        }
+        None => json!({ "args": args, "env": step.env }),
+    };
+    let started = bridge(app, "/localai/start", body).await.map_err(Failure::plain)?;
     let run_id = started.get("runId").filter(|v| truthy(v)).map(|v| js_string(Some(v)));
     let (true, Some(run_id)) = (started.get("ok").is_some_and(truthy), run_id) else {
         return Err(Failure::plain(started.get("error").filter(|v| truthy(v)).map(|v| js_string(Some(v))).unwrap_or_else(|| "로컬 AI 서비스를 시작하지 못했습니다.".into())));
@@ -244,6 +256,9 @@ async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: 
                     ingest(&js_string(Some(chunk)), &mut log);
                 }
             }
+            if step.litert.is_some() {
+                return Ok(Started { port, run_id, device: step.label.into(), layers: 0.0, total: 0.0 });
+            }
             let hex = step.backend.starts_with("hexagon");
             let ocl = step.backend.starts_with("opencl");
             let vk = step.backend.starts_with("vulkan");
@@ -307,7 +322,7 @@ async fn start(app: &Arc<App>, model: &Value, status: &(dyn Fn(String) + Sync)) 
 async fn start_android(app: &Arc<App>, model: &Value, file: &Path, generation: u64, status: &(dyn Fn(String) + Sync)) -> Result<Server, String> {
     let s = state(app);
     status("로컬 AI 엔진 확인 중".into());
-    let hw = local::probe(app).await;
+    let hw = local::hardware(app).await;
     if !hw.get("supported").is_some_and(truthy) {
         return Err("로컬 AI는 64비트(arm64-v8a) 안드로이드 기기에서만 사용할 수 있습니다.".into());
     }
@@ -315,6 +330,9 @@ async fn start_android(app: &Arc<App>, model: &Value, file: &Path, generation: u
     let bytes = std::fs::metadata(file).map(|m| m.len() as f64).unwrap_or_else(|_| model.get("size").and_then(Value::as_f64).unwrap_or(0.0));
     let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
     let threads = ((cpus as f64 * 0.75).floor() as usize).clamp(4, 6).to_string();
+    if local::engine_of(model) == "litert" {
+        return start_litert(app, model, file, &hw, &threads, generation, status).await;
+    }
     let env_or = |key: &str, name: &str| hw.get(key).filter(|v| truthy(v)).map(|v| js_string(Some(v))).or_else(|| std::env::var(name).ok().filter(|v| !v.is_empty())).unwrap_or_default();
     let hex_dir = env_or("hexagonDir", "LILAC_HEXAGON_DIR");
     let ocl_dir = env_or("openclCacheDir", "LILAC_OPENCL_CACHE_DIR");
@@ -351,25 +369,28 @@ async fn start_android(app: &Arc<App>, model: &Value, file: &Path, generation: u
     };
     let mut steps = Vec::new();
     if hw.get("hexagon").is_some_and(truthy) && !s.hexagon_failed.load(Ordering::SeqCst) {
-        steps.push(Step { backend: "hexagon", label: "Snapdragon Hexagon NPU", status: "Snapdragon Hexagon NPU로 모델 불러오는 중", args: strings(&["--device", htp, "-ngl", "99", "-fa", "on", "--load-mode", "none"]), env: merged(&[&hex_env, &ocl_env], &[("GGML_HEXAGON_DEVICES", htp)]), timeout: 180_000, only_if_iova: false, only_if_ocl_retry: false, only_if_vk_retry: false });
+        steps.push(Step { backend: "hexagon", label: "Snapdragon Hexagon NPU", status: "Snapdragon Hexagon NPU로 모델 불러오는 중", args: strings(&["--device", htp, "-ngl", "99", "-fa", "on", "--load-mode", "none"]), env: merged(&[&hex_env, &ocl_env], &[("GGML_HEXAGON_DEVICES", htp)]), timeout: 180_000, only_if_iova: false, only_if_ocl_retry: false, only_if_vk_retry: false, litert: None });
         if bytes > 2.6e9 {
-            steps.push(Step { backend: "hexagon-nohost", label: "Snapdragon Hexagon NPU", status: "Hexagon NPU 메모리 최적화(--no-host)로 다시 불러오는 중", args: strings(&["--device", htp, "-ngl", "99", "-fa", "on", "--load-mode", "none", "--no-host"]), env: merged(&[&hex_env, &ocl_env], &[("GGML_HEXAGON_DEVICES", htp), ("GGML_HEXAGON_HOSTBUF", "0")]), timeout: 180_000, only_if_iova: true, only_if_ocl_retry: false, only_if_vk_retry: false });
+            steps.push(Step { backend: "hexagon-nohost", label: "Snapdragon Hexagon NPU", status: "Hexagon NPU 메모리 최적화(--no-host)로 다시 불러오는 중", args: strings(&["--device", htp, "-ngl", "99", "-fa", "on", "--load-mode", "none", "--no-host"]), env: merged(&[&hex_env, &ocl_env], &[("GGML_HEXAGON_DEVICES", htp), ("GGML_HEXAGON_HOSTBUF", "0")]), timeout: 180_000, only_if_iova: true, only_if_ocl_retry: false, only_if_vk_retry: false, litert: None });
         }
     }
     if hw.get("opencl").is_some_and(truthy) && !s.opencl_failed.load(Ordering::SeqCst) {
         let first = if steps.is_empty() { "Snapdragon Adreno GPU(OpenCL)로 모델 불러오는 중" } else { "Adreno GPU(OpenCL)로 모델 불러오는 중" };
-        steps.push(Step { backend: "opencl", label: "Snapdragon Adreno GPU(OpenCL)", status: first, args: strings(&["--device", "GPUOpenCL", "-ngl", "99", "-fa", "on", "--fit-target", "1024"]), env: merged(&[&ocl_env], &[("LLAMA_ARG_LOAD_MODE", "none"), ("LLAMA_ARG_NO_MMAP", "1")]), timeout: 240_000, only_if_iova: false, only_if_ocl_retry: false, only_if_vk_retry: false });
-        steps.push(Step { backend: "opencl-safe", label: "Snapdragon Adreno GPU(OpenCL)", status: "Adreno GPU 여유 메모리 모드로 다시 불러오는 중", args: strings(&["--device", "GPUOpenCL", "-ngl", "99", "-fa", "auto", "--fit-target", "2048"]), env: merged(&[&ocl_env], &[("LLAMA_ARG_LOAD_MODE", "none"), ("LLAMA_ARG_NO_MMAP", "1")]), timeout: 240_000, only_if_iova: false, only_if_ocl_retry: true, only_if_vk_retry: false });
+        steps.push(Step { backend: "opencl", label: "Snapdragon Adreno GPU(OpenCL)", status: first, args: strings(&["--device", "GPUOpenCL", "-ngl", "99", "-fa", "on", "--fit-target", "1024"]), env: merged(&[&ocl_env], &[("LLAMA_ARG_LOAD_MODE", "none"), ("LLAMA_ARG_NO_MMAP", "1")]), timeout: 240_000, only_if_iova: false, only_if_ocl_retry: false, only_if_vk_retry: false, litert: None });
+        steps.push(Step { backend: "opencl-safe", label: "Snapdragon Adreno GPU(OpenCL)", status: "Adreno GPU 여유 메모리 모드로 다시 불러오는 중", args: strings(&["--device", "GPUOpenCL", "-ngl", "99", "-fa", "auto", "--fit-target", "2048"]), env: merged(&[&ocl_env], &[("LLAMA_ARG_LOAD_MODE", "none"), ("LLAMA_ARG_NO_MMAP", "1")]), timeout: 240_000, only_if_iova: false, only_if_ocl_retry: true, only_if_vk_retry: false, litert: None });
     }
     if hw.get("vulkan").is_some_and(truthy) && !s.vulkan_failed.load(Ordering::SeqCst) {
         let vk_label = if is_exynos { "Exynos GPU(Vulkan)" } else { "Vulkan GPU" };
         let vk_status = if is_exynos { "Exynos GPU(Vulkan)로 모델 불러오는 중" } else { "Vulkan GPU로 모델 불러오는 중" };
-        steps.push(Step { backend: "vulkan", label: vk_label, status: vk_status, args: strings(&["--device", "Vulkan0", "-ngl", "99", "-fa", "auto", "--fit-target", "1024"]), env: merged(&[&vk_env], &[("LLAMA_ARG_LOAD_MODE", "none"), ("LLAMA_ARG_NO_MMAP", "1")]), timeout: 240_000, only_if_iova: false, only_if_ocl_retry: false, only_if_vk_retry: false });
-        steps.push(Step { backend: "vulkan-safe", label: vk_label, status: "Vulkan GPU 호환 모드로 다시 불러오는 중", args: strings(&["--device", "Vulkan0", "-ngl", "99", "-fa", "off", "--fit-target", "2048"]), env: merged(&[&vk_env], &[("LLAMA_ARG_LOAD_MODE", "none"), ("LLAMA_ARG_NO_MMAP", "1")]), timeout: 240_000, only_if_iova: false, only_if_ocl_retry: false, only_if_vk_retry: true });
+        steps.push(Step { backend: "vulkan", label: vk_label, status: vk_status, args: strings(&["--device", "Vulkan0", "-ngl", "99", "-fa", "auto", "--fit-target", "1024"]), env: merged(&[&vk_env], &[("LLAMA_ARG_LOAD_MODE", "none"), ("LLAMA_ARG_NO_MMAP", "1")]), timeout: 240_000, only_if_iova: false, only_if_ocl_retry: false, only_if_vk_retry: false, litert: None });
+        steps.push(Step { backend: "vulkan-safe", label: vk_label, status: "Vulkan GPU 호환 모드로 다시 불러오는 중", args: strings(&["--device", "Vulkan0", "-ngl", "99", "-fa", "off", "--fit-target", "2048"]), env: merged(&[&vk_env], &[("LLAMA_ARG_LOAD_MODE", "none"), ("LLAMA_ARG_NO_MMAP", "1")]), timeout: 240_000, only_if_iova: false, only_if_ocl_retry: false, only_if_vk_retry: true, litert: None });
     }
     // 가속 방식: only the devices picked; the CPU stays last whatever is picked.
-    let accel = local::accel_setting(app, &hw);
+    // llama.cpp has no Exynos NPU: 'npu' there keeps the GPU (its NPU is LiteRT-LM's).
+    let accel = local::accel_setting(app, &hw, "llama");
+    let has_hexagon = steps.iter().any(|step| step.backend.starts_with("hexagon"));
     steps.retain(|step| match accel.as_str() {
+        "npu" if !has_hexagon => step.backend.starts_with("opencl") || step.backend.starts_with("vulkan"),
         "npu" => step.backend.starts_with("hexagon"),
         "gpu" => step.backend.starts_with("opencl") || step.backend.starts_with("vulkan"),
         "cpu" => false,
@@ -381,7 +402,7 @@ async fn start_android(app: &Arc<App>, model: &Value, file: &Path, generation: u
     } else {
         "GPU/NPU를 쓸 수 없어 ARM64 CPU로 불러오는 중"
     };
-    steps.push(Step { backend: "cpu", label: cpu_label, status: cpu_status, args: strings(&["--device", "none", "-ngl", "0", "-fa", "on"]), env: Map::new(), timeout: 240_000, only_if_iova: false, only_if_ocl_retry: false, only_if_vk_retry: false });
+    steps.push(Step { backend: "cpu", label: cpu_label, status: cpu_status, args: strings(&["--device", "none", "-ngl", "0", "-fa", "on"]), env: Map::new(), timeout: 240_000, only_if_iova: false, only_if_ocl_retry: false, only_if_vk_retry: false, litert: None });
 
     let (mut started, mut last, mut reason, mut iova, mut ocl_retry, mut vk_retry) = (None, None::<Failure>, String::new(), false, false, false);
     for step in &steps {
@@ -453,7 +474,140 @@ async fn start_android(app: &Arc<App>, model: &Value, file: &Path, generation: u
         let _ = bridge(app, "/localai/stop", json!({})).await;
         return Err("다른 번역을 시작해 이 모델 불러오기를 멈췄습니다.".into());
     }
-    Ok(Server { port: started.port, model: file.to_path_buf(), template, run_id: started.run_id })
+    Ok(Server { port: started.port, model: file.to_path_buf(), template, run_id: started.run_id, engine: "llama" })
+}
+
+/// litert-accel.json: per "<backend>:<model file>", how LiteRT-LM's NPU/GPU went ("trying" while loading, then "good" or
+/// "failed"). One left "trying" crashed the app before it finished: like one that failed, it is not tried again (the
+/// next device is) until 가속 방식 is chosen again.
+fn litert_guard(app: &App) -> Map<String, Value> {
+    std::fs::read_to_string(app.config.user_data.join("local-ai").join("litert-accel.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default()
+}
+
+fn litert_mark(app: &App, key: &str, state: &str) {
+    let mut guard = litert_guard(app);
+    guard.insert(key.into(), json!(state));
+    let path = app.config.user_data.join("local-ai").join("litert-accel.json");
+    let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
+    let _ = std::fs::write(&path, Value::Object(guard).to_string());
+}
+
+/// The LiteRT-LM steps for this model and phone, best first: the NPU (a model built for it, and a vendor runtime here),
+/// then the GPU, then the CPU, as 가속 방식 allows. A model built for the NPU runs nowhere else.
+fn litert_steps(model: &Value, hw: &Value, guard: &Map<String, Value>, accel: &str, name: &str, base: &Value) -> Result<Vec<Step>, String> {
+    let on = |key: &str| hw.get(key).is_some_and(truthy);
+    let tried = |backend: &str| guard.get(&format!("{backend}:{name}")).and_then(Value::as_str).is_some_and(|s| s == "trying" || s == "failed");
+    let with = |extra: Value| {
+        let mut config = base.clone();
+        if let (Some(c), Some(e)) = (config.as_object_mut(), extra.as_object()) {
+            c.extend(e.clone());
+        }
+        Some(config)
+    };
+    let step = |backend: &'static str, label: &'static str, status: &'static str, timeout: u64, litert: Option<Value>| Step { backend, label, status, args: Vec::new(), env: Map::new(), timeout, only_if_iova: false, only_if_ocl_retry: false, only_if_vk_retry: false, litert };
+    let npu_only = local::npu_model(model);
+    let vendor = if on("qualcommNpu") {
+        Some(("qualcomm", "Snapdragon Hexagon NPU · LiteRT-LM", "Snapdragon NPU(LiteRT-LM)로 모델 불러오는 중 (처음엔 NPU용 컴파일로 몇 분 걸려요)", js_string(hw.get("qnnDir"))))
+    } else if on("exynosNpu") {
+        Some(("samsung", "Exynos NPU · LiteRT-LM", "Exynos NPU(LiteRT-LM)로 모델 불러오는 중", String::new()))
+    } else if on("mediatekNpu") {
+        Some(("mediatek", "MediaTek NPU · LiteRT-LM", "MediaTek NPU(LiteRT-LM)로 모델 불러오는 중 (처음엔 NPU용 컴파일로 몇 분 걸려요)", String::new()))
+    } else if on("googleTensorNpu") {
+        Some(("google", "Google Tensor NPU · LiteRT-LM", "Google Tensor NPU(LiteRT-LM)로 모델 불러오는 중", String::new()))
+    } else {
+        None
+    };
+    if npu_only {
+        let Some((vendor, label, status, dir)) = vendor else {
+            return Err("이 모델은 NPU 전용입니다. 설정 > 로컬 AI > 실행 환경에서 NPU를 쓸 수 있는지 확인하거나(Snapdragon은 NPU 런타임 받기) 다른 모델을 골라 주세요.".into());
+        };
+        // A model compiled ahead for one vendor's NPU runs on that vendor's only.
+        if let Some(built_for) = local::npu_vendor_of_model(model).filter(|v| *v != vendor) {
+            let name = match built_for { "qualcomm" => "Snapdragon", "samsung" => "Exynos", "mediatek" => "MediaTek", _ => "Google Tensor" };
+            return Err(format!("이 모델은 {name} NPU 전용입니다. 이 기기에서는 다른 모델을 골라 주세요."));
+        }
+        if accel == "gpu" || accel == "cpu" {
+            return Err("이 모델은 NPU 전용입니다. 가속 방식을 자동이나 NPU로 바꿔 주세요.".into());
+        }
+        if tried("npu") {
+            return Err("이 기기의 NPU에서 이 모델을 불러오지 못했습니다. 가속 방식을 다시 고르면 한 번 더 시도합니다.".into());
+        }
+        return Ok(vec![step("litert-npu", label, status, 900_000, with(json!({ "backend": "npu", "npuVendor": vendor, "npuLibDir": dir })))]);
+    }
+    let mut steps = Vec::new();
+    if (accel == "auto" || accel == "npu" || accel == "gpu") && !tried("gpu") {
+        steps.push(step("litert-gpu", "GPU · LiteRT-LM", "GPU(LiteRT-LM)로 모델 불러오는 중 (처음엔 잠시 걸려요)", 300_000, with(json!({ "backend": "gpu" }))));
+    }
+    let cpu_status = if steps.is_empty() { "ARM64 CPU(LiteRT-LM)로 모델 불러오는 중" } else { "GPU를 쓸 수 없어 ARM64 CPU(LiteRT-LM)로 불러오는 중" };
+    steps.push(step("litert-cpu", "CPU · LiteRT-LM", cpu_status, 300_000, with(json!({ "backend": "cpu" }))));
+    Ok(steps)
+}
+
+async fn start_litert(app: &Arc<App>, model: &Value, file: &Path, hw: &Value, threads: &str, generation: u64, status: &(dyn Fn(String) + Sync)) -> Result<Server, String> {
+    if !hw.get("litert").is_some_and(truthy) {
+        return Err("이 기기에서는 LiteRT-LM을 쓸 수 없습니다.".into());
+    }
+    let name = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let base = json!({
+        "modelPath": file.to_string_lossy(),
+        "maxNumTokens": 2048,
+        "threads": threads.parse::<u32>().unwrap_or(4),
+        "cacheDir": js_string(hw.get("litertCacheDir")),
+        "nativeLibDir": js_string(hw.get("nativeLibDir")),
+    });
+    let accel = local::accel_setting(app, hw, "litert");
+    let steps = litert_steps(model, hw, &litert_guard(app), &accel, &name, &base)?;
+    let bytes = file_size(file);
+    let (mut started, mut last, mut reason) = (None, None::<Failure>, String::new());
+    for step in &steps {
+        let device = step.backend.trim_start_matches("litert-");
+        let key = format!("{device}:{name}");
+        status(step.status.into());
+        if device != "cpu" {
+            litert_mark(app, &key, "trying");
+        }
+        match launch(app, file, step, threads, generation, status).await {
+            Ok(done) => {
+                if device != "cpu" {
+                    litert_mark(app, &key, "good");
+                }
+                started = Some(done);
+                break;
+            }
+            Err(error) if error.aborted => {
+                if device != "cpu" {
+                    litert_mark(app, &key, "");
+                }
+                return Err(error.message);
+            }
+            Err(error) => {
+                if device != "cpu" {
+                    litert_mark(app, &key, if error.oom { "" } else { "failed" });
+                }
+                reason = match (device, error.oom) {
+                    ("npu", _) => "NPU(LiteRT-LM) 미지원".into(),
+                    ("gpu", true) => "GPU 메모리 부족".into(),
+                    ("gpu", false) => "GPU(LiteRT-LM) 미지원".into(),
+                    _ => reason,
+                };
+                let _ = bridge(app, "/localai/stop", json!({})).await;
+                last = Some(error);
+            }
+        }
+    }
+    let Some(started) = started else {
+        if last.as_ref().is_some_and(|l| l.oom) {
+            return Err(format!("기기 메모리(RAM)가 부족해 모델을 불러오지 못했습니다 (모델 {:.1}GB, 기기 {}GB). {}", bytes / 1e9, (local::total_memory() / 1e9).round(), smaller_advice(app, model, "다른 앱을 닫는 것")));
+        }
+        return Err(format!("로컬 AI(LiteRT-LM)를 시작하지 못했습니다: {}", last.map(|l| l.message).filter(|m| !m.is_empty()).unwrap_or_else(|| "알 수 없는 오류".into())));
+    };
+    let reason = if started.device.starts_with("CPU") && reason.is_empty() { "CPU 모드".to_string() } else if started.device.starts_with("CPU") { reason } else { String::new() };
+    save_run(app, file, json!({ "engine": "litert", "device": started.device, "layers": 0, "total": 0, "reason": reason, "time": crate::ipc::json_number(now()) }));
+    if state(app).generation.load(Ordering::SeqCst) != generation {
+        let _ = bridge(app, "/localai/stop", json!({})).await;
+        return Err("다른 번역을 시작해 이 모델 불러오기를 멈췄습니다.".into());
+    }
+    Ok(Server { port: started.port, model: file.to_path_buf(), template: String::new(), run_id: started.run_id, engine: "litert" })
 }
 
 fn now() -> f64 {
@@ -641,7 +795,7 @@ pub struct Lines<'a> {
     pub pick: &'a (dyn Fn() -> Option<usize> + Sync),
 }
 
-/// translateLines(): every line once, two at a time; failed lines are left out.
+/// translateLines(): every line once, two at a time (one on LiteRT-LM); failed lines are left out.
 pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, String> {
     static LETTER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{L}").unwrap());
     static HANGUL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Hangul}").unwrap());
@@ -673,6 +827,7 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
     let custom = model.get("customPrompt").filter(|v| truthy(v)).map(|v| js_string(Some(v)));
     let configured = model.get("sourceLanguage").filter(|v| truthy(v)).map(|v| js_string(Some(v))).unwrap_or_else(|| "auto".into());
     let s = state(app);
+    let engine_name = if server.engine == "litert" { "LiteRT-LM" } else { "llama.cpp" };
     let ask = |body: Value, source: &str| {
         let body = {
             let mut body = body;
@@ -685,7 +840,7 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
             let result = async {
                 let response = super::cloud::client().post(format!("http://127.0.0.1:{}/v1/chat/completions", server.port)).timeout(Duration::from_secs(120)).json(&body).send().await.map_err(|e| if e.is_timeout() { "The operation was aborted due to timeout".to_string() } else { "fetch failed".to_string() })?;
                 if !response.status().is_success() {
-                    return Err(format!("llama.cpp HTTP {}", response.status().as_u16()));
+                    return Err(format!("{} HTTP {}", engine_name, response.status().as_u16()));
                 }
                 let root: Value = response.json().await.map_err(|e| e.to_string())?;
                 Ok(root.pointer("/choices/0/message/content").filter(|v| truthy(v)).map(|v| js_string(Some(v))).unwrap_or_default())
@@ -748,7 +903,7 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
                             format!("기기 메모리 부족으로 로컬 AI가 종료되었습니다. {}", smaller_advice(app, &model, "다른 앱을 닫는 것"))
                         } else {
                             let why = st.get("error").filter(|v| truthy(v)).map(|v| js_string(Some(v))).unwrap_or_else(|| format!("code {}", js_string(st.get("exitCode"))));
-                            format!("로컬 AI(llama.cpp)가 예기치 않게 종료되었습니다 ({why}).")
+                            format!("로컬 AI({engine_name})가 예기치 않게 종료되었습니다 ({why}).")
                         });
                     }
                     if s.server.lock().is_none() {
@@ -760,7 +915,9 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
             (job.progress)(done.fetch_add(1, Ordering::SeqCst) + 1, total);
         }
     };
-    futures_util::future::join_all((0..PARALLEL).map(|_| worker())).await;
+    // LiteRT-LM's engine answers one request at a time.
+    let parallel = if server.engine == "litert" { 1 } else { PARALLEL };
+    futures_util::future::join_all((0..parallel).map(|_| worker())).await;
     let fatal = fatal.into_inner();
     match fatal {
         Some(error) if translated.load(Ordering::SeqCst) == 0 => Err(error),
@@ -791,5 +948,36 @@ mod tests {
         assert!(system(&rules, false).starts_with("You translate Japanese anime subtitles"));
         let custom = Rules { custom: "내 규칙".into(), ..Rules::default() };
         assert!(system(&custom, true).starts_with("내 규칙"));
+        // LiteRT-LM's Gemma 4 E4B gets the same rules and the Gemma prompt.
+        assert!(super::is_gemma_4_e4b(&json!({ "id": "gemma-4-e4b-litert", "file": "gemma-4-E4B-it.litertlm" })));
+        assert!(super::is_gemma_4_e4b(&json!({ "id": "file:/sdcard/gemma-4-E4B-it.litertlm", "label": "gemma-4-E4B-it.litertlm" })));
+        assert!(!super::is_gemma_4_e4b(&json!({ "id": "gemma-4-e2b-litert", "file": "gemma-4-E2B-it.litertlm" })));
+        assert_eq!(super::model_kind(&json!({ "id": "gemma-4-e4b-litert", "file": "gemma-4-E4B-it.litertlm" }), ""), "gemma");
+    }
+
+    #[test]
+    fn litert_steps() {
+        use serde_json::{json, Map, Value};
+        let steps = |model: Value, hw: Value, guard: Value, accel: &str| {
+            super::litert_steps(&model, &hw, guard.as_object().unwrap_or(&Map::new()), accel, "m.litertlm", &json!({})).map(|list| list.iter().map(|s| s.backend).collect::<Vec<_>>())
+        };
+        let plain = json!({ "id": "gemma-4-e2b-litert", "file": "gemma-4-E2B-it.litertlm" });
+        let npu = json!({ "id": "gemma-4-e2b-litert-npu", "file": "gemma-4-E2B-it_NPU_Uncompiled.litertlm" });
+        let snapdragon = json!({ "litert": true, "qualcommNpu": true, "qnnDir": "/q" });
+        assert_eq!(steps(plain.clone(), snapdragon.clone(), json!({}), "auto").unwrap(), ["litert-gpu", "litert-cpu"]);
+        assert_eq!(steps(plain.clone(), snapdragon.clone(), json!({}), "cpu").unwrap(), ["litert-cpu"]);
+        assert_eq!(steps(plain.clone(), snapdragon.clone(), json!({ "gpu:m.litertlm": "trying" }), "auto").unwrap(), ["litert-cpu"]);
+        assert_eq!(steps(npu.clone(), snapdragon.clone(), json!({}), "auto").unwrap(), ["litert-npu"]);
+        assert!(steps(npu.clone(), snapdragon.clone(), json!({ "npu:m.litertlm": "failed" }), "auto").is_err());
+        assert!(steps(npu.clone(), json!({ "litert": true }), json!({}), "auto").is_err());
+        assert!(steps(npu.clone(), snapdragon.clone(), json!({}), "cpu").is_err());
+        let tensor_g5 = json!({ "id": "gemma-4-e2b-litert-tensor-g5", "file": "gemma-4-E2B-it_Google_Tensor_G5.litertlm" });
+        assert!(steps(tensor_g5.clone(), snapdragon.clone(), json!({}), "auto").is_err());
+        assert_eq!(steps(tensor_g5, json!({ "litert": true, "googleTensorNpu": true }), json!({}), "auto").unwrap(), ["litert-npu"]);
+        let mediatek_built = super::litert_steps(&npu, &json!({ "litert": true, "mediatekNpu": true }), &Map::new(), "auto", "m", &json!({})).unwrap();
+        assert_eq!(mediatek_built[0].litert.as_ref().unwrap()["npuVendor"], json!("mediatek"));
+        let built = super::litert_steps(&json!({ "file": "x_NPU.litertlm" }), &json!({ "exynosNpu": true }), &Map::new(), "npu", "m", &json!({ "modelPath": "/m" })).unwrap();
+        assert_eq!(built[0].litert.as_ref().unwrap()["npuVendor"], json!("samsung"));
+        assert_eq!(built[0].litert.as_ref().unwrap()["modelPath"], json!("/m"));
     }
 }

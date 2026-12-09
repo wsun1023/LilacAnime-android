@@ -24,7 +24,7 @@
   document.addEventListener('DOMContentLoaded', () => {
     const aiState = document.getElementById('localAiState');
     if (aiState) {
-      aiState.textContent = '인터넷 없이 이 기기에서 번역합니다. 모델만 받으면 바로 쓸 수 있어요. 램 12GB 이상은 Gemma 4 E4B, 8GB는 Gemma 4 E2B나 Hy-MT2 1.8B를 권장합니다.';
+      aiState.textContent = '인터넷 없이 이 기기에서 번역합니다. 모델만 받으면 바로 쓸 수 있어요.';
     }
   });
 
@@ -188,7 +188,7 @@
     onLocalRuntimeProgress: (callback) => addListener('localai:runtime-progress', callback),
     installLocalModel: (id) => invoke('localai:install', id),
     cancelLocalModelInstall: (id) => invoke('localai:cancel-install', id),
-    addLocalModelFile: () => invoke('localai:add-file'),
+    addLocalModelFile: (engine) => invoke('localai:add-file', engine),
     setLocalModelOptions: (id, options) => invoke('localai:model-options', id, options),
     removeLocalModel: (id) => invoke('localai:remove', id),
     onLocalModelProgress: (callback) => addListener('localai:progress', callback),

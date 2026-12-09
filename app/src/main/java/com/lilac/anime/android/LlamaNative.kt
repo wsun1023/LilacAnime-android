@@ -27,6 +27,10 @@ object LlamaNative {
     fun hasOpenCL(): Boolean = ensureLoaded() && nativeHasOpenCL()
     fun hasVulkan(): Boolean = ensureLoaded() && nativeHasVulkan()
     fun hasHexagon(): Boolean = ensureLoaded() && nativeHasHexagon()
+    /** Samsung's ENN NPU driver (libenn_public_api_*.so), which LiteRT's Samsung dispatch drives. */
+    fun hasExynosEnn(): Boolean = ensureLoaded() && nativeHasExynosEnn()
+    /** Whether any of these (system) libraries loads in this app. */
+    fun canLoadAny(vararg names: String): Boolean = ensureLoaded() && nativeCanLoadAny(arrayOf(*names))
 
     fun runServer(
         args: Array<String>,
@@ -58,6 +62,12 @@ object LlamaNative {
 
     @JvmStatic
     private external fun nativeHasHexagon(): Boolean
+
+    @JvmStatic
+    private external fun nativeHasExynosEnn(): Boolean
+
+    @JvmStatic
+    private external fun nativeCanLoadAny(names: Array<String>): Boolean
 
     @JvmStatic
     private external fun nativeRunServer(

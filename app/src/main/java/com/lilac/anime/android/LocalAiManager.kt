@@ -39,6 +39,8 @@ class LocalAiManager(private val appContext: Context) {
     var hexagonDirPath: String = ""
     @Volatile
     var openclCacheDirPath: String = ""
+    @Volatile
+    var litertCacheDirPath: String = ""
 
     fun probe(): JSONObject {
         val arm64 = LlamaNative.isArm64()
@@ -59,7 +61,14 @@ class LocalAiManager(private val appContext: Context) {
                 it.contains("snapdragon", ignoreCase = true) ||
                 it.startsWith("SM", ignoreCase = true)
         }
-        val isExynos = !isSnapdragon && !hasHexagonLib && socTokens.any {
+        // Google Tensor (Pixel): SOC_MANUFACTURER "Google", SOC_MODEL "Tensor G5"; the older ones by their codenames.
+        val tensorCodenames = mapOf("gs101" to "G1", "gs201" to "G2", "zuma" to "G3", "zumapro" to "G4", "laguna" to "G5")
+        val isTensor = !isSnapdragon && (socManufacturer.equals("Google", ignoreCase = true) ||
+            socTokens.any { it.contains("tensor", ignoreCase = true) || tensorCodenames.containsKey(it.lowercase()) })
+        val isMediatek = !isSnapdragon && !isTensor && socTokens.any {
+            it.contains("mediatek", ignoreCase = true) || it.matches(Regex("""(?i)mt\d{4}.*"""))
+        }
+        val isExynos = !isSnapdragon && !hasHexagonLib && !isTensor && !isMediatek && socTokens.any {
             it.contains("exynos", ignoreCase = true) ||
                 it.contains("samsung", ignoreCase = true) ||
                 it.startsWith("s5e", ignoreCase = true) ||
@@ -70,6 +79,29 @@ class LocalAiManager(private val appContext: Context) {
             File(hexagonDirPath).listFiles()?.filter { it.name.startsWith("libggml-htp-") }?.size ?: 0
         } else 0
         val adrenoOpenCl = hasOpenClLib && (isSnapdragon || hasHexagonLib)
+        // LiteRT-LM: the engine's classes are in the APK (loaded without running them: the engine only ever runs in
+        // :localai), and each vendor's NPU dispatch where the app carries one.
+        val litert = arm64 && try {
+            Class.forName("com.google.ai.edge.litertlm.Engine", false, javaClass.classLoader); true
+        } catch (_: Throwable) { false }
+        val qualcommDispatch = libDir.isNotEmpty() && File(libDir, "libLiteRtDispatch_Qualcomm.so").exists()
+        val samsungDispatch = libDir.isNotEmpty() && File(libDir, "libLiteRtDispatch_Samsung.so").exists()
+        val exynosEnn = arm64 && isExynos && LlamaNative.hasExynosEnn()
+        // Build.SOC_MODEL: "SM8750" on Snapdragon, "s5e9955" on Exynos (Build.HARDWARE / BOARD on older Android).
+        val socCode = { pattern: Regex -> socTokens.firstNotNullOfOrNull { pattern.find(it)?.groupValues?.last()?.uppercase() } ?: "" }
+        val qualcommSoc = if (isSnapdragon || hasHexagonLib) socCode(Regex("""(?i)\b((?:SM|QCS|SDM)\d{3,4})""")) else ""
+        val exynosSoc = if (isExynos) socCode(Regex("""(?i)(?:s5e|exynos|\be)(\d{4})""")).let { if (it.isEmpty()) "" else "E$it" } else ""
+        // MediaTek Dimensity (NeuroPilot) and Google Tensor (Edge TPU): LiteRT's dispatch in the APK, the NPU driver in
+        // the phone's system (allowed by the <uses-native-library> the dispatch AARs declare).
+        val mediatekSoc = if (isMediatek) socCode(Regex("""(?i)\b(MT\d{4})""")) else ""
+        val mediatekDispatch = libDir.isNotEmpty() && File(libDir, "libLiteRtDispatch_MediaTek.so").exists()
+        val mediatekNeuron = arm64 && isMediatek && LlamaNative.canLoadAny(
+            "libneuronusdk_adapter.mtk.so", "libneuronusdk_adapter.9.mtk.so", "libneuron_adapter_mgvi.so")
+        val tensorSoc = if (isTensor) {
+            socCode(Regex("""(?i)\b(G\d)\b""")).ifEmpty { socTokens.firstNotNullOfOrNull { tensorCodenames[it.lowercase()] } ?: "" }
+        } else ""
+        val googleTensorDispatch = libDir.isNotEmpty() && File(libDir, "libLiteRtDispatch_GoogleTensor.so").exists()
+        val googleTensorEdgeTpu = arm64 && isTensor && LlamaNative.canLoadAny("libedgetpu_litert.so")
 
         return JSONObject()
             .put("supported", arm64 && serverLibExists)
@@ -87,6 +119,24 @@ class LocalAiManager(private val appContext: Context) {
             .put("nativeLibDir", libDir)
             .put("hexagonDir", hexagonDirPath)
             .put("openclCacheDir", openclCacheDirPath)
+            .put("litert", litert)
+            .put("qualcommDispatch", qualcommDispatch)
+            .put("qualcommSoc", qualcommSoc)
+            .put("samsungDispatch", samsungDispatch)
+            .put("exynosEnn", exynosEnn)
+            .put("exynosNpu", litert && isExynos && samsungDispatch && exynosEnn)
+            .put("exynosSoc", exynosSoc)
+            .put("mediatek", isMediatek)
+            .put("mediatekSoc", mediatekSoc)
+            .put("mediatekDispatch", mediatekDispatch)
+            .put("mediatekNeuron", mediatekNeuron)
+            .put("mediatekNpu", litert && isMediatek && mediatekDispatch && mediatekNeuron)
+            .put("tensor", isTensor)
+            .put("tensorSoc", tensorSoc)
+            .put("googleTensorDispatch", googleTensorDispatch)
+            .put("googleTensorEdgeTpu", googleTensorEdgeTpu)
+            .put("googleTensorNpu", litert && isTensor && googleTensorDispatch && googleTensorEdgeTpu)
+            .put("litertCacheDir", litertCacheDirPath)
     }
 
     fun start(body: JSONObject): JSONObject {
@@ -109,6 +159,12 @@ class LocalAiManager(private val appContext: Context) {
             envVals.add(envObj.optString(k, ""))
         }
 
+        val engine = body.optString("engine", "llama").ifBlank { "llama" }
+        val litertConfig = (body.optJSONObject("litert") ?: JSONObject()).apply {
+            if (optString("cacheDir").isBlank() && litertCacheDirPath.isNotBlank()) put("cacheDir", litertCacheDirPath)
+            if (optString("nativeLibDir").isBlank()) put("nativeLibDir", appContext.applicationInfo.nativeLibraryDir ?: "")
+        }
+
         val runId = UUID.randomUUID().toString().replace("-", "").take(12)
         workDir.mkdirs()
         // Clean old run logs
@@ -121,7 +177,7 @@ class LocalAiManager(private val appContext: Context) {
         val statusFile = File(workDir, "run_$runId.status.json")
         if (statusFile.exists()) statusFile.delete()
 
-        DebugLog.i(TAG) { "start run $runId: ${argsList.joinToString(" ")} env=$envKeys" }
+        DebugLog.i(TAG) { if (engine == "litert") "start run $runId: litert $litertConfig" else "start run $runId: ${argsList.joinToString(" ")} env=$envKeys" }
         synchronized(lock) {
             currentRunId = runId
             currentLogFile = logFile
@@ -165,6 +221,8 @@ class LocalAiManager(private val appContext: Context) {
             putStringArrayListExtra(LocalAiService.EXTRA_ENV_VALS, envVals)
             putExtra(LocalAiService.EXTRA_LOG_PATH, logFile.absolutePath)
             putExtra(LocalAiService.EXTRA_STATUS_PATH, statusFile.absolutePath)
+            putExtra(LocalAiService.EXTRA_ENGINE, engine)
+            putExtra(LocalAiService.EXTRA_LITERT_CONFIG, litertConfig.toString())
         }
 
         synchronized(lock) {

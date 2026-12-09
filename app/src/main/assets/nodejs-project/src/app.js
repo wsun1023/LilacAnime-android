@@ -1658,11 +1658,13 @@ async function renderSubtitleCache(message){try{const usage=await window.lilac.s
 $('#cleanSubtitleCache').onclick=async()=>{const button=$('#cleanSubtitleCache');button.disabled=true;try{const result=await window.lilac.cleanSubtitleCache();renderSubtitleCache(`파일 ${result.removed}개(${megabytes(result.bytes)})를 지웠어요.`)}catch(error){toast(`지우지 못했습니다: ${ipcMessage(error)}`);button.disabled=false}};
 // 모든 자막 지우기: the saved subtitles and translations of every episode too (fetched and translated again when watched).
 $('#clearSubtitleCache').onclick=async()=>{if(!await askConfirm('회차마다 저장된 자막과 번역본까지 모든 자막 파일을 지울까요?\n다음에 볼 때 자막을 다시 받고, 번역도 다시 해야 해요.',{title:'모든 자막 지우기',ok:'모두 지우기',danger:true}))return;const button=$('#clearSubtitleCache');button.disabled=true;try{const result=await window.lilac.clearSubtitleCache();renderSubtitleCache(`파일 ${result.removed}개(${megabytes(result.bytes)})를 지웠어요.`)}catch(error){toast(`지우지 못했습니다: ${ipcMessage(error)}`)}finally{button.disabled=false}};
-// 번역 방식 (번역 API / 로컬 AI) and the local models: presets downloaded with progress, or a GGUF file added from disk.
+// 번역 방식 (번역 API / 로컬 AI) and the local models: presets downloaded with progress, or a GGUF / .litertlm file added
+// from disk.
 const localModelProgress={};
 async function saveTranslation(change){try{renderTranslationSettings(await window.lilac.setGeminiSettings(change))}catch(error){toast(`저장하지 못했습니다: ${ipcMessage(error)}`)}}
-// Where the model last ran: all of it on the graphics card, part of it (the CPU sets the pace), or the CPU alone.
-const localRunText=run=>run.layers?`마지막 실행: ${run.device||'그래픽카드'} · ${run.layers}/${run.total}층${run.layers<run.total?' (나머지는 CPU라 느림)':''}`:`마지막 실행: CPU만 사용${run.reason?` (${run.reason})`:''}`;
+// Where the model last ran: all of it on the graphics card, part of it (the CPU sets the pace), or the CPU alone; a
+// LiteRT-LM model runs whole on one device (NPU, GPU or CPU), named in run.device.
+const localRunText=run=>run.engine==='litert'?`마지막 실행: ${run.device||'LiteRT-LM'}${run.reason?` (${run.reason})`:''}`:run.layers?`마지막 실행: ${run.device||'그래픽카드'} · ${run.layers}/${run.total}층${run.layers<run.total?' (나머지는 CPU라 느림)':''}`:`마지막 실행: CPU만 사용${run.reason?` (${run.reason})`:''}`;
 const isAndroidUi=()=>document.documentElement.classList.contains('android');
 const lowMemoryQuestion=(model,verb)=>isAndroidUi()?`${model.label}은 램이 ${model.ram}GB 이상 권장되는데 이 기기는 ${model.memory}GB예요. 번역이 느리거나 메모리 부족으로 종료될 수 있어요. 그래도 ${verb}?`:`${model.label}은 램이 ${model.ram}GB 이상 필요한데 이 PC는 ${model.memory}GB예요. 번역이 아주 느리거나 PC가 멈출 수 있어요. 그래도 ${verb}?`;
 // A stopped download (GitHub issue #26) can be thrown away too: the part already on disk is deleted, so the space comes
@@ -1673,14 +1675,23 @@ function partialDiscardButton(model,discard){
 다시 받으면 처음부터 받아요.`,{ok:'삭제',danger:true}))return;button.disabled=true;try{await discard();toast('받다 만 파일을 삭제했어요.')}catch(error){toast(`삭제하지 못했습니다: ${ipcMessage(error)}`);button.disabled=false}};
   return button;
 }
+// 로컬 AI (Android): the engine picked in 로컬 AI 실행 환경 decides the models listed (each model runs on one engine).
+const LOCAL_ENGINES={llama:{label:'llama.cpp',file:'GGUF',hint:'GGUF 모델을 llama.cpp로 실행합니다. 램 12GB 이상은 Gemma 4 E4B, 8GB는 Gemma 4 E2B나 Hy-MT2 1.8B를 권장합니다.'},
+  litert:{label:'LiteRT-LM',file:'LiteRT-LM(.litertlm)',hint:'.litertlm 모델을 Google LiteRT-LM으로 실행합니다. 같은 Gemma 4를 더 작게 담아 메모리를 덜 써요. 램 12GB 이상은 E4B, 8GB는 E2B를 권장합니다.'}};
 function renderLocalAi(value){
   if(!value)return;
-  $('#localModelList').replaceChildren(...(value.localModels||[]).map(model=>{
+  const engine=LOCAL_ENGINES[value.localEngine]?value.localEngine:null,info=engine&&LOCAL_ENGINES[engine];
+  if(info){
+    $('#localAiState').textContent=info.hint;$('#addLocalModel').textContent=`${info.file} 파일 추가`;
+    const current=(value.localModels||[]).find(model=>model.id===value.localModel);
+    $('#localAiSummary').textContent=`${info.label} · ${current?.installed?current.label:'모델을 받아 주세요'}. 실행 환경·모델·가속 방식은 로컬 AI 설정에서 고릅니다.`;
+  }
+  $('#localModelList').replaceChildren(...(value.localModels||[]).filter(model=>!engine||(model.engine||'llama')===engine).map(model=>{
     // Only a model on disk can be in use; one not downloaded yet shows what it needs instead.
     const row=document.createElement('div'),progress=localModelProgress[model.id],selected=model.installed&&model.id===value.localModel;row.className=`local-model${selected?' selected':''}`;
     const state=selected?'사용 중':model.installed?'받음 · 눌러서 사용':progress!=null?'받는 중':'받지 않음';
     const memoryNote=model.lowMemory?`<small class="local-model-run partial">${isAndroidUi()?`이 기기의 램 ${model.memory}GB로는 빠듯할 수 있어요 (${model.ram}GB 이상 권장).`:`이 PC의 램 ${model.memory}GB로는 부족해요 (${model.ram}GB 이상). 번역이 아주 느리거나 PC가 멈출 수 있어요.`}</small>`:'';
-    row.innerHTML=`<button type="button" class="local-model-pick"><b>${escapeHtml(model.label)}</b><small>${escapeHtml(model.note||'')}</small>${memoryNote}${model.installed&&model.run?`<small class="local-model-run${model.run.layers<model.run.total||!model.run.layers?' partial':''}">${escapeHtml(localRunText(model.run))}</small>`:''}</button><span class="local-model-state">${state}</span><button type="button" class="local-model-action"></button>`;
+    row.innerHTML=`<button type="button" class="local-model-pick"><b>${escapeHtml(model.label)}</b><small>${escapeHtml(model.note||'')}</small>${memoryNote}${model.installed&&model.run?`<small class="local-model-run${model.run.engine==='litert'?(/^CPU/.test(model.run.device||'')?' partial':''):model.run.layers<model.run.total||!model.run.layers?' partial':''}">${escapeHtml(localRunText(model.run))}</small>`:''}</button><span class="local-model-state">${state}</span><button type="button" class="local-model-action"></button>`;
     const pick=row.querySelector('.local-model-pick'),action=row.querySelector('.local-model-action');pick.disabled=!model.installed||selected;pick.onclick=async()=>{if(!model.lowMemory||await askConfirm(lowMemoryQuestion(model,'쓸까요'),{ok:'쓰기'}))saveTranslation({localModel:model.id})};
     // While it downloads the button stops it; a stopped (or broken off) download goes on from where it was.
     if(progress!=null){action.textContent=`받는 중 ${progress}% · 취소`;action.onclick=()=>window.lilac.cancelLocalModelInstall(model.id)}
@@ -1702,10 +1713,10 @@ function renderLocalAi(value){
 }
 async function installLocalModel(id){
   localModelProgress[id]=0;renderLocalAi(translationSettings);
-  try{const value=await window.lilac.installLocalModel(id);delete localModelProgress[id];const model=(value.localModels||[]).find(item=>item.id===id);renderTranslationSettings(await window.lilac.setGeminiSettings({localModel:id}));toast(`${model?.label||'모델'}을 받았습니다.`)}
+  try{const value=await window.lilac.installLocalModel(id);delete localModelProgress[id];const model=(value.localModels||[]).find(item=>item.id===id);renderTranslationSettings(await window.lilac.setGeminiSettings({localModel:id}));renderLocalRuntime();toast(`${model?.label||'모델'}을 받았습니다.`)}
   catch(error){delete localModelProgress[id];renderTranslationSettings(await window.lilac.geminiSettings().catch(()=>translationSettings));toast(/받기를 멈췄습니다/.test(ipcMessage(error))?ipcMessage(error):`모델을 받지 못했습니다: ${ipcMessage(error)}`)}
 }
-window.lilac.onLocalModelProgress(({id,done,total,finished,error})=>{if(finished||error)return;const percent=Math.floor(done/Math.max(1,total)*100);if(localModelProgress[id]!==percent){localModelProgress[id]=percent;renderLocalAi(translationSettings)}});
+window.lilac.onLocalModelProgress(({id,done,total,finished,error})=>{if(finished||error)return;const percent=Math.floor(done/Math.max(1,total)*100);if(localModelProgress[id]!==percent){localModelProgress[id]=percent;if(id===localRuntimeState?.npuRuntime?.id)renderNpuRuntime(localRuntimeState);else renderLocalAi(translationSettings)}});
 $$('#jimakuTranslateChoices button').forEach(button=>button.onclick=()=>saveTranslation({jimakuTranslate:button.dataset.value}));
 // 실행 환경 (llama.cpp): the build for this PC's graphics card downloaded ahead of the first translation, like Whisper's.
 let localRuntimeState=null;
@@ -1716,7 +1727,7 @@ async function renderLocalRuntime(value){
   if(value.android){
     $('#localRuntimeState').textContent=best.installed?installed.join(', '):best.label;
     const badge=$('#localRuntimeBadge');badge.textContent=best.installed?'준비됨':'지원 안 됨';badge.classList.toggle('ready',Boolean(best.installed));badge.classList.remove('hidden');
-    renderLocalAccel(value);
+    renderLocalEngines(value);renderLocalAccel(value);renderNpuRuntime(value);
     button.classList.add('hidden');button.disabled=true;
     return;
   }
@@ -1725,6 +1736,30 @@ async function renderLocalRuntime(value){
     :`아직 받지 않았어요. 이 PC에는 llama.cpp ${best.label}판${best.kind==='vulkan'?'':'(안 될 때를 위한 Vulkan판 포함)'}, ${runtimeSize(size)}을 받습니다. 받지 않으면 처음 번역할 때 받아요.`;
   button.classList.toggle('hidden',!installing&&best.installed);button.disabled=Boolean(installing);
   button.textContent=installing?'받는 중…':installed.length?`${best.label}판 받기 · ${runtimeSize(size)}`:`설치 · ${runtimeSize(size)}`;
+}
+// 로컬 AI 실행 환경 (Android): llama.cpp or LiteRT-LM; picking one lists its models and its 가속 방식.
+function renderLocalEngines(value){
+  const engines=value.best?.installed?value.engines||[]:[],choices=$('#localEngineChoices');
+  choices.classList.toggle('hidden',engines.length<2);
+  choices.replaceChildren(...engines.map(engine=>{const button=document.createElement('button'),selected=engine.id===value.engine;button.type='button';button.dataset.value=engine.id;button.className=selected?'selected':'';button.setAttribute('aria-pressed',String(selected));button.disabled=!engine.available&&!selected;const title=document.createElement('b'),sub=document.createElement('small');title.textContent=engine.label;sub.textContent=engine.available?engine.sub:'이 기기에서 쓸 수 없음';button.replaceChildren(title,sub);
+    button.onclick=async()=>{if(selected)return;await saveTranslation({localEngine:engine.id});renderLocalRuntime();toast(`로컬 AI 실행 환경: ${engine.label}`)};return button}));
+}
+// Snapdragon NPU runtime for LiteRT-LM (Android): Qualcomm's QNN libraries, not in the APK, downloaded like a model
+// (localai:install / remove with its id, progress on localai:progress). Shown only where LiteRT can use it.
+function renderNpuRuntime(value){
+  const npu=value?.npuRuntime;let box=$('#localNpuRuntime');
+  if(!npu){box?.remove();return}
+  if(!box){box=document.createElement('div');box.id='localNpuRuntime';box.className='local-models';$('#localRuntimeState').after(box)}
+  const progress=localModelProgress[npu.id]??(npu.downloading?Math.floor(npu.downloading.done/Math.max(1,npu.downloading.total)*100):undefined),row=document.createElement('div');row.className=`local-model${npu.installed?' selected':''}`;
+  row.innerHTML=`<div class="local-model-pick"><b>${escapeHtml(npu.label)}</b><small>${escapeHtml(npu.note||'')}</small></div><span class="local-model-state">${npu.installed?'받음':progress!=null?'받는 중':'받지 않음'}</span><button type="button" class="local-model-action"></button>`;
+  const action=row.querySelector('.local-model-action');
+  if(progress!=null){action.textContent=`받는 중 ${progress}% · 취소`;action.onclick=()=>window.lilac.cancelLocalModelInstall(npu.id)}
+  else if(npu.installed){action.textContent='삭제';action.onclick=async()=>{if(!await askConfirm(`${npu.label}을 삭제할까요? LiteRT-LM 모델은 GPU·CPU로 번역해요.`,{ok:'삭제',danger:true}))return;try{renderLocalRuntime(await window.lilac.removeLocalModel(npu.id))}catch(error){toast(`삭제하지 못했습니다: ${ipcMessage(error)}`)}}}
+  else{action.textContent=npu.partial?`이어 받기 · ${Math.round(npu.partial/npu.size*100)}% 받음`:`받기 · ${runtimeSize(npu.size)}`;action.onclick=async()=>{
+    localModelProgress[npu.id]=0;renderNpuRuntime(value);
+    try{const status=await window.lilac.installLocalModel(npu.id);delete localModelProgress[npu.id];renderLocalRuntime(status);renderTranslationSettings(await window.lilac.geminiSettings().catch(()=>translationSettings));toast('NPU 런타임을 받았어요. LiteRT-LM NPU 모델을 쓸 수 있어요.')}
+    catch(error){delete localModelProgress[npu.id];renderLocalRuntime();toast(/받기를 멈췄습니다/.test(ipcMessage(error))?ipcMessage(error):`NPU 런타임을 받지 못했습니다: ${ipcMessage(error)}`)}}}
+  box.replaceChildren(row);
 }
 // 가속 방식 (Android): only the devices this phone has (localai:runtime-status "accels"); the saved one is selected.
 function renderLocalAccel(value){
@@ -1740,7 +1775,9 @@ $('#localRuntimeInstall').onclick=async()=>{
   finally{renderLocalRuntime()}
 };
 window.lilac.onLocalRuntimeProgress(value=>{if(localRuntimeState)renderLocalRuntime({...localRuntimeState,installing:value})});
-$('#addLocalModel').onclick=async()=>{try{const value=await window.lilac.addLocalModelFile();if(value)renderTranslationSettings(value)}catch(error){toast(ipcMessage(error))}};
+$('#addLocalModel').onclick=async()=>{try{const value=await window.lilac.addLocalModelFile(translationSettings?.localEngine);if(value){renderTranslationSettings(value);renderLocalRuntime()}}catch(error){toast(ipcMessage(error))}};
+$('#openLocalAiSettings').onclick=()=>{window.showSettingsPane?.('localai');document.querySelector('main')?.scrollTo?.({top:0})};
+document.querySelector('[data-settings-tab="localai"]')?.addEventListener('click',()=>{renderLocalRuntime();window.lilac.geminiSettings().then(value=>renderTranslationSettings(value)).catch(()=>{})});
 $('#resetAllTitles').onclick=async()=>{if(!await askConfirm('저장해 둔 모든 작품의 한국어 제목을 지우고 다시 찾습니다.',{title:'한국어 제목 전체 초기화',ok:'전체 초기화',danger:true}))return;const button=$('#resetAllTitles');button.disabled=true;try{const count=await window.lilac.resetAllTitles();displayTitles.clear();pendingTitles.clear();refreshTitleElements();toast(`한국어 제목 ${Number(count)||0}개를 초기화했어요. 화면의 제목을 다시 찾는 중이에요.`)}catch(e){toast(`제목을 초기화하지 못했어요: ${ipcMessage(e)}`)}finally{button.disabled=false}};
 $('#saveTmdbKey').onclick=async()=>{const button=$('#saveTmdbKey');button.disabled=true;$('#tmdbKeyState').textContent='키를 확인하는 중...';try{const value=await window.lilac.setTmdbKey($('#tmdbKey').value);renderTmdbState(value,value.key?'키를 확인하고 저장했습니다.':undefined);toast('TMDB 설정을 저장했습니다.')}catch(e){$('#tmdbKeyState').textContent=`저장하지 못했습니다: ${String(e.message||e).replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'')}`}finally{button.disabled=false}};
 window.lilac.onUpdateState(renderUpdate);window.lilac.updateState().then(value=>{$('#appVersion').textContent=`Version ${value.current}`;renderUpdate(value);showChangelogIfUpdated(value.current)});

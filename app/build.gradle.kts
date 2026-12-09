@@ -2,7 +2,6 @@ import java.util.Properties
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
 }
 
 val keystorePropsFile = rootProject.file("keystore.properties")
@@ -15,6 +14,8 @@ val keystoreProps = Properties().apply {
 android {
     namespace = "com.lilac.anime.android"
     compileSdk = 36
+    // Pinned (CI installs this one): AGP 9's default NDK is newer and would be downloaded on the first build.
+    ndkVersion = "27.2.12479018"
 
     defaultConfig {
         applicationId = "com.lilac.anime.android"
@@ -30,7 +31,8 @@ android {
         externalNativeBuild {
             cmake {
                 cppFlags += "-std=c++17"
-                arguments += listOf("-DANDROID_STL=c++_shared")
+                // FLEXIBLE_PAGE_SIZES: 16 KB-aligned libraries, which 16 KB page devices need (NDK 28+ does it by default).
+                arguments += listOf("-DANDROID_STL=c++_shared", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
             }
         }
     }
@@ -79,19 +81,19 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
 
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
         }
     }
 
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            // LiteRT-LM and the Qualcomm NPU dispatch ship x86_64/armeabi-v7a copies; abiFilters keeps arm64-v8a only.
+            pickFirsts += "lib/arm64-v8a/libc++_shared.so"
         }
     }
 
@@ -100,12 +102,29 @@ android {
     }
 }
 
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.webkit:webkit:1.12.1")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    // LiteRT-LM (.litertlm models, run in :localai by LiteRtLmServer): GPU (ML Drift) and CPU (XNNPACK) built in.
+    // 0.20.x is Java 25 bytecode (class 69): AGP 9's D8 dexes it (8.x's could not).
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.1")
+    // Snapdragon NPU dispatch for LiteRT (~1.4 MB), on the LiteRT litertlm 0.20.1 is built on (2.4.1). The QNN HTP
+    // runtime it drives is not bundled: 설정 downloads it
+    // (rust/src/ipc/translate/qnn.rs) from Maven Central (com.qualcomm.qti:qnn-runtime) when the user asks for it.
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1")
+    // MediaTek Dimensity (NeuroPilot, ~0.5 MB) and Google Tensor (Edge TPU, ~1.5 MB) NPU dispatches: both drive the
+    // phone's own system NPU libraries, which their AARs declare as <uses-native-library> (merged into the manifest).
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-mediatek:2.4.1")
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-google-tensor:2.4.1")
     implementation("com.google.android.gms:play-services-cast-framework:22.0.0")
     implementation("androidx.mediarouter:mediarouter:1.7.0")
     testImplementation("junit:junit:4.13.2")
@@ -116,8 +135,9 @@ dependencies {
 // cargo-ndk; cargo is taken from ~/.cargo/bin when it is not on PATH.
 val rustDir = rootProject.file("rust")
 val rustJniLibs = layout.buildDirectory.dir("rustJniLibs")
-android.sourceSets.getByName("main").jniLibs.srcDir(rustJniLibs)
-val buildRust by tasks.registering(Exec::class) {
+android.sourceSets.getByName("main").jniLibs.directories.add(rustJniLibs.get().asFile.path)
+val ndkDirectory = androidComponents.sdkComponents.ndkDirectory
+val buildRust = tasks.register<Exec>("buildRust") {
     group = "build"
     description = "Builds the Rust library (rust/) for Android with cargo-ndk."
     inputs.dir(rustDir.resolve("src"))
@@ -129,6 +149,6 @@ val buildRust by tasks.registering(Exec::class) {
     val cargo = File(cargoBin, if (windows) "cargo.exe" else "cargo").takeIf { it.exists() }?.path ?: "cargo"
     commandLine(cargo, "ndk", "-t", "arm64-v8a", "-P", "26", "-o", rustJniLibs.get().asFile.path, "build", "--release", "--lib")
     environment("PATH", cargoBin.path + File.pathSeparator + System.getenv("PATH"))
-    doFirst { environment("ANDROID_NDK_HOME", android.ndkDirectory.path) }
+    doFirst { environment("ANDROID_NDK_HOME", ndkDirectory.get().asFile.path) }
 }
 tasks.named("preBuild") { dependsOn(buildRust) }
