@@ -1714,7 +1714,8 @@ async function renderLocalRuntime(value){
   value||=await window.lilac.localRuntimeStatus().catch(()=>null);if(!value)return;localRuntimeState=value;
   const {best,installed,installing,size}=value,button=$('#localRuntimeInstall');
   if(value.android){
-    $('#localRuntimeState').textContent=best.installed?`준비됨 · ${installed.join(', ')}`:`지원되지 않음 · ${best.label}`;
+    $('#localRuntimeState').textContent=best.installed?installed.join(', '):best.label;
+    const badge=$('#localRuntimeBadge');badge.textContent=best.installed?'준비됨':'지원 안 됨';badge.classList.toggle('ready',Boolean(best.installed));badge.classList.remove('hidden');
     renderLocalAccel(value);
     button.classList.add('hidden');button.disabled=true;
     return;
@@ -1729,7 +1730,7 @@ async function renderLocalRuntime(value){
 function renderLocalAccel(value){
   const accels=value.best?.installed?value.accels||[]:[],choices=$('#localAccelChoices');
   $('#localAccelBlock').classList.toggle('hidden',accels.length<2);
-  choices.replaceChildren(...accels.map(accel=>{const button=document.createElement('button'),selected=accel.id===value.accel;button.type='button';button.dataset.value=accel.id;button.className=selected?'selected':'';button.setAttribute('aria-pressed',String(selected));button.textContent=accel.label;
+  choices.replaceChildren(...accels.map(accel=>{const button=document.createElement('button'),selected=accel.id===value.accel;button.type='button';button.dataset.value=accel.id;button.className=selected?'selected':'';button.setAttribute('aria-pressed',String(selected));const title=document.createElement('b'),sub=document.createElement('small');title.textContent=accel.label;sub.textContent=accel.sub||'';button.replaceChildren(title,sub);
     button.onclick=async()=>{if(selected)return;try{renderLocalRuntime(await window.lilac.localAiAccel(accel.id));toast(`로컬 번역 가속: ${accel.label}`)}catch(error){toast(`가속 방식을 바꾸지 못했습니다: ${ipcMessage(error)}`)}};return button}));
 }
 $('#localRuntimeInstall').onclick=async()=>{

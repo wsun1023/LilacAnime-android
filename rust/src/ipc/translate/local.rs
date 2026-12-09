@@ -419,13 +419,13 @@ fn runtime_label(hw: &Value) -> String {
 // --- 가속 방식 (Android) ----------------------------------------------------------------------------------------------
 
 /// The 가속 방식 choices this phone has, as the probe found them: auto, then each device llama.cpp can use here, then the
-/// CPU. A choice the phone does not have is never offered.
-pub fn accel_choices(hw: &Value) -> Vec<(&'static str, String)> {
+/// CPU. A choice the phone does not have is never offered. Each is (id, title, the line under it on its card).
+pub fn accel_choices(hw: &Value) -> Vec<(&'static str, String, String)> {
     let on = |key: &str| hw.get(key).is_some_and(truthy);
     let gpu = if on("opencl") {
-        Some("Adreno GPU(OpenCL)")
+        Some(("Adreno GPU", "OpenCL"))
     } else if on("vulkan") {
-        Some(if on("exynos") { "Exynos GPU(Vulkan)" } else { "Vulkan GPU" })
+        Some((if on("exynos") { "Exynos GPU" } else { "GPU" }, "Vulkan"))
     } else {
         None
     };
@@ -437,14 +437,14 @@ pub fn accel_choices(hw: &Value) -> Vec<(&'static str, String)> {
         order.push("GPU");
     }
     order.push("CPU");
-    let mut list = vec![("auto", format!("자동 ({})", order.join(" → ")))];
+    let mut list = vec![("auto", "자동".to_string(), order.join(" → "))];
     if on("hexagon") {
-        list.push(("npu", "Snapdragon Hexagon NPU".to_string()));
+        list.push(("npu", "Hexagon NPU".to_string(), "Snapdragon".to_string()));
     }
-    if let Some(label) = gpu {
-        list.push(("gpu", label.to_string()));
+    if let Some((title, api)) = gpu {
+        list.push(("gpu", title.to_string(), api.to_string()));
     }
-    list.push(("cpu", "CPU만".to_string()));
+    list.push(("cpu", "CPU만".to_string(), "기본 모드".to_string()));
     list
 }
 
@@ -455,7 +455,7 @@ fn accel_file(app: &App) -> PathBuf {
 /// The saved 가속 방식; auto when none is saved or the phone does not have it.
 pub fn accel_setting(app: &App, hw: &Value) -> String {
     let saved = read_json(&accel_file(app)).and_then(|v| v.get("accel").and_then(Value::as_str).map(String::from)).unwrap_or_else(|| "auto".into());
-    if accel_choices(hw).iter().any(|(id, _)| *id == saved) {
+    if accel_choices(hw).iter().any(|(id, ..)| *id == saved) {
         saved
     } else {
         "auto".into()
@@ -464,7 +464,7 @@ pub fn accel_setting(app: &App, hw: &Value) -> String {
 
 pub async fn set_accel(app: &App, id: &str) -> Answer {
     let hw = probe(app).await;
-    if !accel_choices(&hw).iter().any(|(accel, _)| *accel == id) {
+    if !accel_choices(&hw).iter().any(|(accel, ..)| *accel == id) {
         return Err("이 기기에서 쓸 수 없는 가속 방식입니다.".into());
     }
     let _ = std::fs::create_dir_all(root(app));
@@ -492,7 +492,7 @@ pub async fn runtime_status(app: &App) -> Value {
         "size": 0,
         "android": true,
         "accel": accel_setting(app, &hw),
-        "accels": accel_choices(&hw).into_iter().map(|(id, label)| json!({ "id": id, "label": label })).collect::<Vec<_>>(),
+        "accels": accel_choices(&hw).into_iter().map(|(id, title, sub)| json!({ "id": id, "label": title, "sub": sub })).collect::<Vec<_>>(),
         "hardware": hw,
     })
 }
@@ -513,16 +513,21 @@ mod tests {
 
     #[test]
     fn accel_choices_are_what_the_phone_has() {
-        let ids = |hw| accel_choices(&hw).into_iter().map(|(id, _)| id).collect::<Vec<_>>();
-        let auto = |hw| accel_choices(&hw)[0].1.clone();
+        let ids = |hw| accel_choices(&hw).into_iter().map(|(id, ..)| id).collect::<Vec<_>>();
+        let card = |hw, i: usize| {
+            let (_, title, sub) = accel_choices(&hw).swap_remove(i);
+            format!("{title}/{sub}")
+        };
         let snapdragon = json!({ "hexagon": true, "opencl": true, "vulkan": true, "snapdragon": true });
         assert_eq!(ids(snapdragon.clone()), ["auto", "npu", "gpu", "cpu"]);
-        assert_eq!(auto(snapdragon.clone()), "자동 (NPU → GPU → CPU)");
-        assert_eq!(accel_choices(&snapdragon)[2].1, "Adreno GPU(OpenCL)");
+        assert_eq!(card(snapdragon.clone(), 0), "자동/NPU → GPU → CPU");
+        assert_eq!(card(snapdragon.clone(), 1), "Hexagon NPU/Snapdragon");
+        assert_eq!(card(snapdragon.clone(), 2), "Adreno GPU/OpenCL");
+        assert_eq!(card(snapdragon, 3), "CPU만/기본 모드");
         let exynos = json!({ "hexagon": false, "opencl": false, "vulkan": true, "exynos": true });
         assert_eq!(ids(exynos.clone()), ["auto", "gpu", "cpu"]);
-        assert_eq!(auto(exynos.clone()), "자동 (GPU → CPU)");
-        assert_eq!(accel_choices(&exynos)[1].1, "Exynos GPU(Vulkan)");
+        assert_eq!(card(exynos.clone(), 0), "자동/GPU → CPU");
+        assert_eq!(card(exynos, 1), "Exynos GPU/Vulkan");
         assert_eq!(ids(json!({})), ["auto", "cpu"]);
     }
 }

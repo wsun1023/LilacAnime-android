@@ -16,8 +16,9 @@ async function renderWhisperSettings(value) {
   // Windows: whisper.cpp's builds, the NVIDIA card's when there is one (it can also come after the CPU's); elsewhere Python.
   const size = value.installSize >= 1e8 ? `약 ${Math.round(value.installSize / 1e8) * 100}MB` : `약 ${Math.max(1, Math.round(value.installSize / 1e6))}MB`, gpuMissing = value.native && value.gpu && !value.gpu.installed;
   $('#whisperRuntimeState').textContent = value.installing ? (whisperInstallMessage || '설치하는 중…')
-    : value.runtime ? `설치됨 · ${value.engine}로 음성을 인식합니다.${gpuMissing ? ` ${value.gpu.name}용 빌드(${size})를 받으면 몇 배 빨라져요.` : ''}`
+    : value.runtime ? `${value.engine}로 음성을 인식합니다.${gpuMissing ? ` ${value.gpu.name}용 빌드(${size})를 받으면 몇 배 빨라져요.` : ''}`
     : value.native ? `아직 설치하지 않았어요. 처음 한 번 whisper.cpp(${value.gpu ? `${value.gpu.name}용 그래픽카드 빌드 포함, ` : ''}${size})를 받습니다.` : `아직 설치하지 않았어요. 처음 한 번 Python과 whisper.cpp(${size})를 받습니다.`;
+  $('#whisperRuntimeBadge')?.classList.toggle('hidden', !value.runtime || Boolean(value.installing));
   const install = $('#whisperInstall'); install.classList.toggle('hidden', value.runtime && !gpuMissing); install.disabled = value.installing;
   install.textContent = value.installing ? '설치하는 중…' : value.runtime ? `그래픽카드 빌드 받기 · ${size}` : `설치 · ${size}`;
   $('#whisperModelList').replaceChildren(...value.models.map(model => {
@@ -44,7 +45,9 @@ async function renderWhisperSettings(value) {
       const button = document.createElement('button'), selected = accel.id === value.accel;
       button.type = 'button'; button.dataset.value = accel.id; button.className = selected ? 'selected' : '';
       button.setAttribute('aria-pressed', String(selected));
-      button.textContent = accel.failed ? `${accel.label} (이 모델에서 실패)` : accel.label;
+      const title = document.createElement('b'), sub = document.createElement('small');
+      title.textContent = accel.label; sub.textContent = accel.failed ? '이 모델에서 실패' : accel.sub || '';
+      button.replaceChildren(title, sub);
       button.onclick = async () => {
         try { renderWhisperSettings(await window.lilac.whisperAccel(accel.id)); }
         catch (error) { toast(`가속 방식을 바꾸지 못했습니다: ${ipcMessage(error)}`); }

@@ -199,7 +199,8 @@ fn select(app: &App, id: &str) -> Answer {
 // --- Acceleration ---------------------------------------------------------------------------------------------------
 
 /// The choices of 가속 방식: auto tries the NPU, then the GPU, then the CPU.
-const ACCELS: [(&str, &str); 3] = [("auto", "자동 (NPU → CPU)"), ("npu", "Snapdragon Hexagon NPU"), ("cpu", "CPU만")];
+/// (id, title, the line under it on its card in 설정)
+const ACCELS: [(&str, &str, &str); 3] = [("auto", "자동", "NPU → CPU"), ("npu", "Hexagon NPU", "Snapdragon"), ("cpu", "CPU만", "기본 모드")];
 
 /// The choices of 가속 방식 this phone has; none at all (so 설정 hides it) when whisper.cpp has no accelerator here, as
 /// auto and CPU만 would then be the same. One whisper.cpp stopped on with the model in use is marked failed.
@@ -209,17 +210,17 @@ fn accel_list(devices: &[&str], failed: &[String], file: &str) -> Vec<Value> {
     }
     ACCELS
         .iter()
-        .filter(|(id, _)| match *id {
+        .filter(|(id, ..)| match *id {
             "npu" => devices.contains(&"HTP0"),
             _ => true,
         })
-        .map(|(id, label)| {
+        .map(|(id, label, sub)| {
             let device = match *id {
                 "npu" => Some("HTP0"),
                 _ => None,
             };
             let failed = device.is_some_and(|d| failed.iter().any(|f| *f == format!("{d}:{file}")));
-            json!({ "id": id, "label": label, "failed": failed })
+            json!({ "id": id, "label": label, "sub": sub, "failed": failed })
         })
         .collect()
 }
@@ -227,11 +228,11 @@ fn accel_list(devices: &[&str], failed: &[String], file: &str) -> Vec<Value> {
 fn accel_setting(app: &App) -> String {
     let saved = std::fs::read_to_string(root(app).join("settings.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
     let accel = saved.as_ref().and_then(|s| s.get("accel")).and_then(Value::as_str).unwrap_or("auto");
-    if ACCELS.iter().any(|(id, _)| *id == accel) { accel.to_string() } else { "auto".into() }
+    if ACCELS.iter().any(|(id, ..)| *id == accel) { accel.to_string() } else { "auto".into() }
 }
 
 fn select_accel(app: &App, id: &str) -> Answer {
-    if !ACCELS.iter().any(|(accel, _)| *accel == id) {
+    if !ACCELS.iter().any(|(accel, ..)| *accel == id) {
         return Err("지원하지 않는 가속 방식입니다.".into());
     }
     save_setting(app, "accel", id)?;
@@ -863,6 +864,8 @@ mod tests {
         assert_eq!(ids(accel_list(&["HTP0"], &[], "m.bin")), ["auto", "npu", "cpu"]);
         assert!(accel_list(&[], &[], "m.bin").is_empty());
         assert_eq!(accel_list(&["HTP0"], &["HTP0:m.bin".into()], "m.bin")[1]["failed"], json!(true));
+        let cards = accel_list(&["HTP0"], &[], "m.bin").iter().map(|a| format!("{}/{}", js_string(a.get("label")), js_string(a.get("sub")))).collect::<Vec<_>>();
+        assert_eq!(cards, ["자동/NPU → CPU", "Hexagon NPU/Snapdragon", "CPU만/기본 모드"]);
     }
 
     #[test]

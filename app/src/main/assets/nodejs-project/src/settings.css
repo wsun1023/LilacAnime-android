@@ -29,3 +29,15 @@
 .settings-detail-head,.settings-nav-label,.settings-nav-icon,.settings-nav-chevron,.settings-nav-text small{display:none}
 .settings-nav-card{display:contents}
 .settings-nav-text b{font-weight:inherit}
+
+/* 로컬 번역 가속 방식: 2열 카드(제목 + 작은 보조 문구). 실행 환경 제목 옆 상태 배지. */
+.setting-title-row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.status-badge{display:inline-flex;align-items:center;gap:6px;flex:none;padding:4px 10px;border-radius:999px;background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--muted);font-size:12px;font-weight:700}
+.status-badge::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.status-badge.ready{background:color-mix(in srgb,#34c759 16%,transparent);color:#34c759}
+body.light .status-badge.ready{color:#1f9e45}
+.android-settings .setting-block > .choice-row.accel-cards{display:grid !important;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.choice-row.accel-cards button{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:3px;height:auto !important;min-height:58px !important;padding:10px 14px !important;border-radius:14px !important;text-align:left;white-space:normal !important}
+.choice-row.accel-cards button b{font-size:14.5px;font-weight:700;line-height:1.2}
+.choice-row.accel-cards button small{font-size:12px;font-weight:500;line-height:1.2;color:var(--muted)}
+.choice-row.accel-cards button.selected small{color:color-mix(in srgb,#1c1b1f 75%,transparent)}
