@@ -36,6 +36,33 @@ fn smooth_setting(app: &App) -> bool {
     super::read(app).get("gpuSmooth") != Some(&json!(false))
 }
 
+/// 로컬 AI 고급 설정 (translation.json's localGen): only the values the user set.
+fn gen_setting(app: &App) -> Map<String, Value> {
+    super::local_gen(super::read(app).get("localGen").unwrap_or(&Value::Null))
+}
+
+/// The 고급 설정 sampler values over the model's own, in llama-server's names (LiteRT-LM reads the ones it has).
+fn apply_gen(body: &mut Value, gen: &Map<String, Value>) {
+    const NAMES: [(&str, &str); 11] = [
+        ("temperature", "temperature"),
+        ("topP", "top_p"),
+        ("topK", "top_k"),
+        ("maxTokens", "max_tokens"),
+        ("repeatPenalty", "repeat_penalty"),
+        ("repeatLastN", "repeat_last_n"),
+        ("minP", "min_p"),
+        ("typicalP", "typical_p"),
+        ("frequencyPenalty", "frequency_penalty"),
+        ("presencePenalty", "presence_penalty"),
+        ("seed", "seed"),
+    ];
+    for (name, key) in NAMES {
+        if let Some(value) = gen.get(name) {
+            body[key] = value.clone();
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Server {
     port: u16,
@@ -222,7 +249,8 @@ async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: 
     let smooth = gpu && smooth_setting(app);
     let poll = if gpu { "0" } else { "50" };
     let (batch, ubatch) = if smooth { ("256", "64") } else { ("512", "256") };
-    let mut args: Vec<String> = ["-m", &file.to_string_lossy(), "--host", "127.0.0.1", "--port", &port.to_string(), "-c", "2048", "-np", &PARALLEL.to_string(), "-t", threads, "-b", batch, "-ub", ubatch, "--poll", poll, "-ctk", kv, "-ctv", kv, "--jinja", "--no-webui", "-lv", "4"]
+    let ctx = gen_setting(app).get("ctx").map_or_else(|| "2048".to_string(), Value::to_string);
+    let mut args: Vec<String> = ["-m", &file.to_string_lossy(), "--host", "127.0.0.1", "--port", &port.to_string(), "-c", ctx.as_str(), "-np", &PARALLEL.to_string(), "-t", threads, "-b", batch, "-ub", ubatch, "--poll", poll, "-ctk", kv, "-ctv", kv, "--jinja", "--no-webui", "-lv", "4"]
         .iter()
         .map(|s| s.to_string())
         .collect();
@@ -386,7 +414,7 @@ async fn start_android(app: &Arc<App>, model: &Value, file: &Path, generation: u
     let _ = bridge(app, "/localai/stop", json!({})).await;
     let bytes = std::fs::metadata(file).map(|m| m.len() as f64).unwrap_or_else(|_| model.get("size").and_then(Value::as_f64).unwrap_or(0.0));
     let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
-    let threads = ((cpus as f64 * 0.75).floor() as usize).clamp(4, 6).to_string();
+    let threads = gen_setting(app).get("threads").map_or_else(|| ((cpus as f64 * 0.75).floor() as usize).clamp(4, 6).to_string(), Value::to_string);
     if local::engine_of(model) == "litert" {
         return start_litert(app, model, file, &hw, &threads, generation, status).await;
     }
@@ -589,7 +617,9 @@ fn litert_steps(model: &Value, hw: &Value, guard: &Map<String, Value>, accel: &s
         if tried("npu") {
             return Err("이 기기의 NPU에서 이 모델을 불러오지 못했습니다. 가속 방식을 다시 고르면 한 번 더 시도합니다.".into());
         }
-        return Ok(vec![step("litert-npu", label, status, 900_000, with(json!({ "backend": "npu", "npuVendor": vendor, "npuLibDir": dir })))]);
+        // npuJit: compiled here (NPU_Uncompiled), so LiteRtLmServer checks the NPU compiler took it.
+        let jit = local::npu_vendor_of_model(model).is_none();
+        return Ok(vec![step("litert-npu", label, status, 900_000, with(json!({ "backend": "npu", "npuVendor": vendor, "npuLibDir": dir, "npuJit": jit })))]);
     }
     let mut steps = Vec::new();
     if (accel == "auto" || accel == "npu" || accel == "gpu") && !tried("gpu") {
@@ -924,10 +954,13 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
         let engine_name = if server.engine == "litert" { "LiteRT-LM" } else { "llama.cpp" };
         let accelerated = server.engine == "llama" && server.backend != "cpu";
         let smooth = server.smooth;
+        let gen = gen_setting(app);
         let ask = |body: Value, source: &str| {
             let body = {
                 let mut body = body;
-                body["max_tokens"] = json!(512.min(48 + source.encode_utf16().count() * 3));
+                if body.get("max_tokens").is_none() {
+                    body["max_tokens"] = json!(512.min(48 + source.encode_utf16().count() * 3));
+                }
                 body["stream"] = json!(false);
                 body
             };
@@ -970,6 +1003,8 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
                     let before: Vec<String> = job.texts[index.saturating_sub(2)..index].to_vec();
                     request(source, &terms, kind, &before, &cast, job.rules, e4b)
                 };
+                let mut body = body;
+                apply_gen(&mut body, &gen);
                 let mut result = Ok(String::new());
                 for attempt in 0..3 {
                     let mut asked = body.clone();
@@ -1104,9 +1139,12 @@ mod tests {
         assert!(steps(npu.clone(), snapdragon.clone(), json!({}), "cpu").is_err());
         let tensor_g5 = json!({ "id": "gemma-4-e2b-litert-tensor-g5", "file": "gemma-4-E2B-it_Google_Tensor_G5.litertlm" });
         assert!(steps(tensor_g5.clone(), snapdragon.clone(), json!({}), "auto").is_err());
+        let tensor_built = super::litert_steps(&tensor_g5, &json!({ "litert": true, "googleTensorNpu": true }), &Map::new(), "auto", "m", &json!({})).unwrap();
+        assert_eq!(tensor_built[0].litert.as_ref().unwrap()["npuJit"], json!(false));
         assert_eq!(steps(tensor_g5, json!({ "litert": true, "googleTensorNpu": true }), json!({}), "auto").unwrap(), ["litert-npu"]);
         let mediatek_built = super::litert_steps(&npu, &json!({ "litert": true, "mediatekNpu": true }), &Map::new(), "auto", "m", &json!({})).unwrap();
         assert_eq!(mediatek_built[0].litert.as_ref().unwrap()["npuVendor"], json!("mediatek"));
+        assert_eq!(mediatek_built[0].litert.as_ref().unwrap()["npuJit"], json!(true));
         let built = super::litert_steps(&json!({ "file": "x_NPU.litertlm" }), &json!({ "exynosNpu": true }), &Map::new(), "npu", "m", &json!({ "modelPath": "/m" })).unwrap();
         assert_eq!(built[0].litert.as_ref().unwrap()["npuVendor"], json!("samsung"));
         assert_eq!(built[0].litert.as_ref().unwrap()["modelPath"], json!("/m"));

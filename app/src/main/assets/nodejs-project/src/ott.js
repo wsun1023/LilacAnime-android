@@ -44,6 +44,8 @@
   const tabs = [...document.querySelectorAll('[data-settings-tab]')], panes = [...document.querySelectorAll('[data-settings-pane]')];
   const phone = window.matchMedia('(max-width: 860px)');
   let listScrollTop = 0;
+  // A category opened from another one's screen (e.g. 로컬 AI from 자막 자동 번역): back goes there first, where it was.
+  let backTo = null;
   const showSettingsPane = name => {
     if (!panes.some(pane => pane.dataset.settingsPane === name)) name = 'general';
     tabs.forEach(tab => { const on = tab.dataset.settingsTab === name; tab.classList.toggle('selected', on); tab.setAttribute('aria-selected', String(on)); });
@@ -52,13 +54,15 @@
     if (tab && title) title.textContent = (tab.querySelector('b') || tab).textContent.trim();
     try { localStorage.setItem('settingsTab', name); } catch {}
   };
-  const openSettingsDetail = name => {
+  const openSettingsDetail = (name, from) => {
+    backTo = from && settingsView?.classList.contains('settings-detail') ? { name: from, top: main.scrollTop } : null;
     if (settingsView && !settingsView.classList.contains('settings-detail')) listScrollTop = main.scrollTop;
     showSettingsPane(name);
     settingsView?.classList.add('settings-detail');
   };
   const closeSettingsDetail = () => {
     if (!settingsView?.classList.contains('settings-detail')) return false;
+    if (backTo) { const { name, top } = backTo; backTo = null; showSettingsPane(name); main.scrollTo({ top }); return true; }
     settingsView.classList.remove('settings-detail');
     if (phone.matches) main.scrollTo({ top: listScrollTop });
     return true;
@@ -66,7 +70,7 @@
   tabs.forEach(tab => tab.addEventListener('click', () => { openSettingsDetail(tab.dataset.settingsTab); main.scrollTo({ top: 0 }); }));
   document.querySelector('.settings-back')?.addEventListener('click', closeSettingsDetail);
   // 하단 메뉴의 설정은 언제나 목록부터 연다.
-  document.querySelector('.nav[data-view="settings"]')?.addEventListener('click', () => { settingsView?.classList.remove('settings-detail'); listScrollTop = 0; });
+  document.querySelector('.nav[data-view="settings"]')?.addEventListener('click', () => { settingsView?.classList.remove('settings-detail'); listScrollTop = 0; backTo = null; });
   let savedTab = 'general';
   try { savedTab = localStorage.getItem('settingsTab') || savedTab; } catch {}
   showSettingsPane(savedTab);

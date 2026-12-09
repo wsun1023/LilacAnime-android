@@ -1619,7 +1619,7 @@ const CLOUD_FIELDS={
 };
 function renderTranslationSettings(value,message,messageFor){
   translationSettings=value||translationSettings;renderLocalAi(value);if(!value)return;
-  $('#geminiDownloads').checked=value.translateDownloads===true;$('#prepareNextCloud').checked=value.prepareNextCloud===true;$('#dropCaptions').checked=value.dropCaptions===true;$('#gpuSmooth').checked=value.gpuSmooth!==false;for(const id of ['promptExtra','promptRules'])if(!$(`#${id}`).dataset.dirty)$(`#${id}`).value=value[id]||'';if(value.promptRules)$('.prompt-advanced').open=true;$$('#jimakuTranslateChoices button').forEach(button=>button.classList.toggle('selected',button.dataset.value===(value.jimakuTranslate||'off')));
+  $('#geminiDownloads').checked=value.translateDownloads===true;$('#prepareNextCloud').checked=value.prepareNextCloud===true;$('#dropCaptions').checked=value.dropCaptions===true;$('#gpuSmooth').checked=value.gpuSmooth!==false;renderLocalGen(value.localGen);for(const id of ['promptExtra','promptRules'])if(!$(`#${id}`).dataset.dirty)$(`#${id}`).value=value[id]||'';if(value.promptRules)$('.prompt-advanced').open=true;$$('#jimakuTranslateChoices button').forEach(button=>button.classList.toggle('selected',button.dataset.value===(value.jimakuTranslate||'off')));
   $$('#cloudChoices button').forEach(button=>button.classList.toggle('selected',button.dataset.value===value.cloud));$$('.cloud-block').forEach(block=>block.classList.toggle('hidden',block.dataset.cloud!==value.cloud));
   $$('#qwenRegionChoices button').forEach(button=>button.classList.toggle('selected',button.dataset.value===value.qwenRegion));
   for(const field of Object.values(CLOUD_FIELDS)){
@@ -1647,6 +1647,50 @@ $$('#cloudChoices button').forEach(button=>button.onclick=()=>saveTranslation({c
 $$('#qwenRegionChoices button').forEach(button=>button.onclick=()=>saveTranslation({qwenRegion:button.dataset.value}));
 $('#geminiDownloads').onchange=()=>saveTranslation({translateDownloads:$('#geminiDownloads').checked});
 $('#prepareNextCloud').onchange=()=>saveTranslation({prepareNextCloud:$('#prepareNextCloud').checked});$('#dropCaptions').onchange=()=>saveTranslation({dropCaptions:$('#dropCaptions').checked});$('#gpuSmooth').onchange=()=>saveTranslation({gpuSmooth:$('#gpuSmooth').checked});
+// 로컬 AI 고급 설정 (translation.json's localGen): a value left untouched shows 자동 and keeps the model's own; 자동 on a
+// row puts it back. ctx and threads restart llama-server (Rust save_settings stops an idle one).
+const LOCAL_GEN=[
+  {key:'temperature',label:'Temperature',min:0,max:2,step:.05,auto:.3,note:'낮을수록 출력이 안정적이고, 높을수록 표현이 다양해질 수 있어요.'},
+  {key:'topP',label:'Top P',min:0,max:1,step:.05,auto:.9},
+  {key:'topK',label:'Top K',min:0,max:200,step:1,auto:40,note:'0이면 비활성화돼요.'},
+  {key:'maxTokens',label:'최대 출력 토큰',min:64,max:2048,step:64,auto:512,note:'자동은 자막 길이에 맞춰 512까지 정해요.'},
+  {key:'ctx',label:'Context size',min:1024,max:8192,step:1024,auto:2048,unit:' tokens',note:'llama.cpp가 한 번에 유지할 최대 문맥이에요. 크게 하면 메모리 사용량이 늘어요. 바꾸면 로컬 AI가 다시 시작돼요.'},
+  {key:'repeatPenalty',label:'Repetition penalty',min:1,max:2,step:.01,auto:1.05},
+  {key:'repeatLastN',label:'Repeat last n',min:0,max:512,step:16,auto:64},
+  {key:'minP',label:'Min-p',min:0,max:1,step:.01,auto:.05,note:'0이면 비활성화돼요.'},
+  {key:'typicalP',label:'Typical-p',min:0,max:1,step:.01,auto:1,note:'1.00이면 비활성화돼요.'},
+  {key:'frequencyPenalty',label:'Frequency penalty',min:-2,max:2,step:.05,auto:0},
+  {key:'presencePenalty',label:'Presence penalty',min:-2,max:2,step:.05,auto:0}
+];
+let localGen={};
+const genText=(spec,value)=>`${Number.isInteger(spec.step)?value:Number(value).toFixed(2)}${spec.unit||''}`;
+function saveLocalGen(change,message){
+  const next={...localGen,...change};for(const key of Object.keys(next))if(next[key]==null)delete next[key];
+  localGen=next;renderLocalGen(next);
+  window.lilac.setGeminiSettings({localGen:next}).then(value=>{renderTranslationSettings(value);if(message)toast(message)}).catch(error=>toast(`저장하지 못했습니다: ${ipcMessage(error)}`));
+}
+function renderLocalGen(value){
+  localGen=value&&typeof value==='object'?{...value}:{};const rows=$('#localGenRows');
+  if(!rows.children.length)rows.replaceChildren(...LOCAL_GEN.map(spec=>{
+    const row=document.createElement('div');row.className='gen-row';row.dataset.key=spec.key;
+    row.innerHTML=`<div class="gen-head"><b>${escapeHtml(spec.label)}</b><button type="button" class="gen-auto">자동</button><output></output></div><input type="range" min="${spec.min}" max="${spec.max}" step="${spec.step}">${spec.note?`<p>${escapeHtml(spec.note)}</p>`:''}`;
+    const range=row.querySelector('input'),out=row.querySelector('output');
+    range.oninput=()=>{out.textContent=genText(spec,range.value);row.classList.remove('auto')};
+    range.onchange=()=>saveLocalGen({[spec.key]:Number(range.value)});
+    row.querySelector('.gen-auto').onclick=()=>saveLocalGen({[spec.key]:null});
+    return row}));
+  for(const spec of LOCAL_GEN){
+    const row=rows.querySelector(`[data-key="${spec.key}"]`),set=localGen[spec.key]!=null;
+    row.classList.toggle('auto',!set);row.querySelector('input').value=set?localGen[spec.key]:spec.auto;
+    row.querySelector('output').textContent=set?genText(spec,localGen[spec.key]):'자동';
+  }
+  const threads=$('#localGenThreads');
+  threads.replaceChildren(...[null,2,4,6,8].map(count=>{const button=document.createElement('button'),selected=(localGen.threads??null)===count;button.type='button';button.textContent=count??'자동';button.className=selected?'selected':'';button.setAttribute('aria-pressed',String(selected));button.onclick=()=>{if(!selected)saveLocalGen({threads:count})};return button}));
+  $('#localGenThreadsValue').textContent=localGen.threads??'자동';
+  if(document.activeElement!==$('#localGenSeed'))$('#localGenSeed').value=localGen.seed??-1;
+}
+$('#localGenSeed').onchange=()=>{const n=Math.trunc(Number($('#localGenSeed').value));saveLocalGen({seed:Number.isFinite(n)&&n>=0?n:null})};
+$('#localGenReset').onclick=async()=>{if(await askConfirm('로컬 AI 고급 설정을 모두 모델 기본값으로 되돌릴까요?',{ok:'복원'})){localGen={};saveLocalGen({},'고급 설정을 기본값으로 복원했어요.')}};
 // 번역 프롬프트: the boxes keep what is typed (dirty) until 저장, when another setting redraws the page.
 for(const id of ['promptExtra','promptRules'])$(`#${id}`).oninput=event=>{event.target.dataset.dirty='1'};
 async function savePrompt(change,message){
@@ -1781,7 +1825,7 @@ $('#localRuntimeInstall').onclick=async()=>{
 };
 window.lilac.onLocalRuntimeProgress(value=>{if(localRuntimeState)renderLocalRuntime({...localRuntimeState,installing:value})});
 $('#addLocalModel').onclick=async()=>{try{const value=await window.lilac.addLocalModelFile(translationSettings?.localEngine);if(value){renderTranslationSettings(value);renderLocalRuntime()}}catch(error){toast(ipcMessage(error))}};
-$('#openLocalAiSettings').onclick=()=>{window.showSettingsPane?.('localai');document.querySelector('main')?.scrollTo?.({top:0})};
+$('#openLocalAiSettings').onclick=()=>{window.showSettingsPane?.('localai','translate');document.querySelector('main')?.scrollTo?.({top:0})};
 document.querySelector('[data-settings-tab="localai"]')?.addEventListener('click',()=>{renderLocalRuntime();window.lilac.geminiSettings().then(value=>renderTranslationSettings(value)).catch(()=>{})});
 $('#resetAllTitles').onclick=async()=>{if(!await askConfirm('저장해 둔 모든 작품의 한국어 제목을 지우고 다시 찾습니다.',{title:'한국어 제목 전체 초기화',ok:'전체 초기화',danger:true}))return;const button=$('#resetAllTitles');button.disabled=true;try{const count=await window.lilac.resetAllTitles();displayTitles.clear();pendingTitles.clear();refreshTitleElements();toast(`한국어 제목 ${Number(count)||0}개를 초기화했어요. 화면의 제목을 다시 찾는 중이에요.`)}catch(e){toast(`제목을 초기화하지 못했어요: ${ipcMessage(e)}`)}finally{button.disabled=false}};
 $('#saveTmdbKey').onclick=async()=>{const button=$('#saveTmdbKey');button.disabled=true;$('#tmdbKeyState').textContent='키를 확인하는 중...';try{const value=await window.lilac.setTmdbKey($('#tmdbKey').value);renderTmdbState(value,value.key?'키를 확인하고 저장했습니다.':undefined);toast('TMDB 설정을 저장했습니다.')}catch(e){$('#tmdbKeyState').textContent=`저장하지 못했습니다: ${String(e.message||e).replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'')}`}finally{button.disabled=false}};

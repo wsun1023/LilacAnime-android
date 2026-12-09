@@ -302,6 +302,38 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
 
 // --- translation.json ----------------------------------------------------------------------------------------------
 
+/// 로컬 AI 고급 설정 (translation.json's localGen): name, lowest, highest, whole number. A value left out keeps the
+/// model's own; ctx and threads are llama-server's -c and -t, the rest go into each request.
+const LOCAL_GEN: [(&str, f64, f64, bool); 13] = [
+    ("temperature", 0.0, 2.0, false),
+    ("topP", 0.0, 1.0, false),
+    ("topK", 0.0, 200.0, true),
+    ("maxTokens", 64.0, 2048.0, true),
+    ("ctx", 1024.0, 8192.0, true),
+    ("threads", 1.0, 16.0, true),
+    ("repeatPenalty", 1.0, 2.0, false),
+    ("repeatLastN", 0.0, 512.0, true),
+    ("minP", 0.0, 1.0, false),
+    ("typicalP", 0.0, 1.0, false),
+    ("frequencyPenalty", -2.0, 2.0, false),
+    ("presencePenalty", -2.0, 2.0, false),
+    ("seed", 0.0, 4294967295.0, true),
+];
+
+/// local_gen(): the 고급 설정 values that were set, each kept in its range (a negative seed is the default: left out).
+pub(crate) fn local_gen(value: &Value) -> Map<String, Value> {
+    let mut out = Map::new();
+    for (name, min, max, whole) in LOCAL_GEN {
+        let Some(n) = value.get(name).and_then(Value::as_f64).filter(|n| n.is_finite()) else { continue };
+        if name == "seed" && n < 0.0 {
+            continue;
+        }
+        let n = n.clamp(min, max);
+        out.insert(name.into(), if whole { json!(n.round() as i64) } else { json!((n * 100.0).round() / 100.0) });
+    }
+    out
+}
+
 /// read(): the settings with their defaults, in subtitle-translator.cjs' order.
 pub(crate) fn read(app: &App) -> Map<String, Value> {
     let file = app.config.user_data.join("translation.json");
@@ -349,6 +381,7 @@ pub(crate) fn read(app: &App) -> Map<String, Value> {
     out.insert("dropCaptions".into(), json!(get("dropCaptions") == &json!(true)));
     // 재생 중 GPU 부하 줄이기 (on unless turned off): see llama.rs' GPU_REST.
     out.insert("gpuSmooth".into(), json!(get("gpuSmooth") != &json!(false)));
+    out.insert("localGen".into(), Value::Object(local_gen(get("localGen"))));
     out.insert("promptExtra".into(), text("promptExtra"));
     out.insert("promptRules".into(), text("promptRules"));
     let jimaku = get("jimakuTranslate");
@@ -597,6 +630,9 @@ pub async fn save_settings(app: &App, change: &Map<String, Value>) -> Answer {
             next.insert(name.into(), json!(given(name) == &json!(true)));
         }
     }
+    if has("localGen") {
+        next.insert("localGen".into(), Value::Object(local_gen(given("localGen"))));
+    }
     for name in ["promptExtra", "promptRules"] {
         if has(name) {
             let value = trimmed(name);
@@ -759,7 +795,8 @@ pub async fn save_settings(app: &App, change: &Map<String, Value>) -> Answer {
     if let Some(dir) = file.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let smooth_changed = next.get("gpuSmooth") != current.get("gpuSmooth");
+    let gen = |settings: &Map<String, Value>, name: &str| settings.get("localGen").and_then(|g| g.get(name)).cloned();
+    let smooth_changed = next.get("gpuSmooth") != current.get("gpuSmooth") || ["ctx", "threads"].iter().any(|n| gen(&next, n) != gen(&current, n));
     std::fs::write(&file, Value::Object(next).to_string()).map_err(|e| e.to_string())?;
     // The server keeps the settings it was started with: an idle one stops so the next translation starts it again.
     if smooth_changed {

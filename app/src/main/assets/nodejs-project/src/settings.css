@@ -41,3 +41,20 @@ body.light .status-badge.ready{color:#1f9e45}
 .choice-row.accel-cards button b{font-size:14.5px;font-weight:700;line-height:1.2}
 .choice-row.accel-cards button small{font-size:12px;font-weight:500;line-height:1.2;color:var(--muted)}
 .choice-row.accel-cards button.selected small{color:color-mix(in srgb,#1c1b1f 75%,transparent)}
+
+/* 로컬 AI 고급 설정: 접히는 블록 안의 슬라이더 줄(이름 · 자동 · 값). 자동인 줄은 값이 흐리고 자동 버튼이 숨는다. */
+.gen-advanced summary{display:flex;flex-direction:column;gap:3px;color:var(--text)}
+.gen-advanced summary b{font-size:14px;font-weight:600}
+.gen-advanced summary small{color:var(--muted);font-size:12.5px;line-height:1.5}
+.gen-advanced[open]{gap:14px}
+.gen-rows{display:grid;gap:14px}
+.gen-row{display:grid;gap:6px}
+.gen-row p{margin:0;color:var(--muted);font-size:12px;line-height:1.5}
+.gen-head{display:flex;align-items:center;gap:8px}
+.gen-head b{flex:1;font-size:13.5px;font-weight:600}
+.gen-head output{color:var(--lilac);font-size:13px;font-weight:700;font-variant-numeric:tabular-nums}
+.gen-auto{padding:2px 10px;border:1px solid var(--line);border-radius:999px;background:transparent;color:var(--muted);font:inherit;font-size:11.5px;cursor:pointer}
+.gen-row.auto .gen-auto{display:none}
+.gen-row.auto output{color:var(--muted)}
+.gen-row input[type=range]{width:100%;accent-color:var(--lilac)}
+.gen-advanced .prompt-field input{width:100%;box-sizing:border-box;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--panel2);color:var(--text);font:inherit;font-size:13px}
