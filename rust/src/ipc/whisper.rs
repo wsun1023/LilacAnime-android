@@ -168,21 +168,7 @@ fn status(app: &App) -> Value {
     let devices = devices_of(&hw);
     let file = MODELS.iter().find(|m| m.id == picked(app)).map_or("", |m| m.file);
     let failed = failed_devices(app);
-    let accels: Vec<Value> = ACCELS
-        .iter()
-        .filter(|(id, _)| match *id {
-            "npu" => devices.contains(&"HTP0"),
-            _ => true,
-        })
-        .map(|(id, label)| {
-            let device = match *id {
-                "npu" => Some("HTP0"),
-                _ => None,
-            };
-            let failed = device.is_some_and(|d| failed.iter().any(|f| *f == format!("{d}:{file}")));
-            json!({ "id": id, "label": label, "failed": failed })
-        })
-        .collect();
+    let accels = accel_list(&devices, &failed, file);
     let engine = match state(app).device.lock().as_deref() {
         Some(device) => format!("{}(whisper.cpp)", device_label(device)),
         None => "휴대폰(whisper.cpp)".into(),
@@ -214,6 +200,29 @@ fn select(app: &App, id: &str) -> Answer {
 
 /// The choices of 가속 방식: auto tries the NPU, then the GPU, then the CPU.
 const ACCELS: [(&str, &str); 3] = [("auto", "자동 (NPU → CPU)"), ("npu", "Snapdragon Hexagon NPU"), ("cpu", "CPU만")];
+
+/// The choices of 가속 방식 this phone has; none at all (so 설정 hides it) when whisper.cpp has no accelerator here, as
+/// auto and CPU만 would then be the same. One whisper.cpp stopped on with the model in use is marked failed.
+fn accel_list(devices: &[&str], failed: &[String], file: &str) -> Vec<Value> {
+    if devices.is_empty() {
+        return Vec::new();
+    }
+    ACCELS
+        .iter()
+        .filter(|(id, _)| match *id {
+            "npu" => devices.contains(&"HTP0"),
+            _ => true,
+        })
+        .map(|(id, label)| {
+            let device = match *id {
+                "npu" => Some("HTP0"),
+                _ => None,
+            };
+            let failed = device.is_some_and(|d| failed.iter().any(|f| *f == format!("{d}:{file}")));
+            json!({ "id": id, "label": label, "failed": failed })
+        })
+        .collect()
+}
 
 fn accel_setting(app: &App) -> String {
     let saved = std::fs::read_to_string(root(app).join("settings.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
@@ -850,6 +859,10 @@ mod tests {
         assert!(devices_of(&Value::Null).is_empty());
         assert_eq!(device_label("HTP0"), "Snapdragon Hexagon NPU");
         assert_eq!(device_label("cpu"), "휴대폰 CPU");
+        let ids = |list: Vec<Value>| list.iter().map(|a| js_string(a.get("id"))).collect::<Vec<_>>();
+        assert_eq!(ids(accel_list(&["HTP0"], &[], "m.bin")), ["auto", "npu", "cpu"]);
+        assert!(accel_list(&[], &[], "m.bin").is_empty());
+        assert_eq!(accel_list(&["HTP0"], &["HTP0:m.bin".into()], "m.bin")[1]["failed"], json!(true));
     }
 
     #[test]
