@@ -524,3 +524,33 @@ APK 크기(Release, R8): 기존 v0.0.12 약 42MB → **52.5MB**(+약 10MB: `libl
 - **clone 재사용 실측 (`litert-e4b-gpu-clone`, E4B GPU, 32줄)**: `clone()`은 GPU에서 오류 없이 동작했지만 **오히려 느려짐**. 줄 사이 실제 간격 **4.83s**(이전 2.21s), 서버 기준 줄당 평균 7.5s(요청 2개가 잠금을 기다린 시간 포함). 기준 대화 미리 계산(`preface prefilled`)은 **790ms**뿐이라, 이전에도 줄마다 700토큰을 다시 계산하는 비용은 1초 미만이었음 → 앞의 "15배" 원인 분석은 과대평가. 복제마다 2048토큰 크기 KV 캐시 전체를 복사하는 비용이 더 큰 것으로 보임(GPU 최고 64°C·CPU 82°C로 GPU는 덜 쓰고 CPU가 일함, jank 0.13%, RSS 1.8GB). 결론: GPU에서는 clone 재사용을 쓰지 않음 → 코드를 줄마다 새 Conversation을 만드는 원래 방식으로 되돌림(위 "구현안"은 폐기).
 - 품질 과제(엔진 무관): 고유명사 일관성(같은 이름이 줄마다 다름), 줄바꿈 합침. 프롬프트·용어 사전 쪽에서 다룰 문제.
 - 측정 중 정리: OpenCL 측정 전에 Hexagon 번역 캐시(`subtitles/translated/bc26369982f107d54680.vtt`)를 기기의 `subtitles/translated-bak/`로 옮겼고, 지금 `translated/`의 같은 이름 파일은 OpenCL 결과입니다. PC 사본은 `PLAN/bench/llama-e4b-*/translated.vtt`.
+
+### 10-10. Exynos NPU 조사 (2026-12-09)
+
+- **현재 상태**: 감지(`exynosEnn`·`samsungDispatch`·`exynosNpu`)와 실행 단계(`"samsung"`)는 구현돼 있지만 `libLiteRtDispatch_Samsung.so`가 APK에 없어 `exynosNpu`가 항상 꺼져 있음. 엑시노스는 지금 Vulkan GPU(Xclipse)만 사용.
+- **Samsung 디스패치 라이브러리**:
+  - Google Maven에 Samsung용 NPU 런타임 없음(2.4.1 기준 google-tensor·mediatek·qualcomm·intel-openvino만). LiteRT NPU 문서도 "Samsung Exynos AI LiteCore는 미리 빌드된 NPU 런타임이 없고 소스는 `litert/vendors/samsung`"이라고 명시.
+  - LiteRT v2.4.1에 소스 있음. Bazel 타깃 `//litert/vendors/samsung/dispatch:dispatch_api_so`(`--config=android_arm64`) → `libLiteRtDispatch_Samsung.so`.
+  - 디스패치는 Samsung SDK 헤더가 필요 없음: `enn_manager.cc`가 기기의 `libenn_public_api_cpp.so`를 실행 중에 로드(`EnnInitialize`·`EnnExecuteModel` 등). 의존성은 LiteRT 내부 + absl뿐. (Samsung AI LiteCore SDK는 PC에서 모델을 AOT 컴파일하는 컴파일러 플러그인 쪽에만 필요.)
+  - 빌드 환경: 공식 Ubuntu 22.04 + Bazel 7.4.1 + NDK(또는 LiteRT `docker_build`). CMake 경로는 Samsung 벤더 전체가 `LITERT_ENABLE_SAMSUNG`(LiteCore 헤더 필요)에 묶여 있어 디스패치만 따로 빌드 불가. 이 PC에는 WSL·Docker·Bazel이 없음.
+  - 우리 앱은 LiteRT-LM 0.19.1 + NPU 런타임 2.4.1 → 같은 v2.4.1 태그로 빌드하면 C ABI(`LiteRtDispatchQueryInterface`)가 맞음.
+- **모델**:
+  - 공식 `litert-community`에는 Exynos용 Gemma 4 없음(E2B 커밋 기록에도 없음). Samsung 컴파일러는 PC에서 AOT 컴파일 전용이라 `NPU_Uncompiled`를 기기에서 컴파일하는 길도 없음.
+  - 개인이 올린 `redenbacher/gemma-4-e2b-it-litert-exynos2500`: `gemma-4-E2B-it_E9955.litertlm`(2.4GB, Apache-2.0). Exynos 2500(E9955) 전용, 텍스트만, Context 4096. LiteRT 2.4.1 Samsung 플러그인 + AI LiteCore 1.3.0으로 AOT 컴파일(플러그인·그래프를 손봄). 카드 기준 "LiteRT-LM 0.20.1 + Backend.NPU"로 실행, Galaxy Z Flip7에서 초당 약 20조각 생성·로드 2.6초(카드 자체도 미검증 수치). 개인 배포 모델이라 신뢰·유지보수는 보장 없음.
+  - 앱 쪽 주의: 파일 이름 `…_E9955`는 `local::npu_model`/`npu_vendor_of_model` 정규식(`exynos|samsung`)에 안 걸림 → 이 모델을 쓰려면 `_e99\d\d` 같은 패턴 추가 필요. 0.19.1에서 돌아가는지도 미확인.
+- **하려면 필요한 일**: (1) WSL2(또는 Docker) + Bazel 7.4.1로 v2.4.1 디스패치 빌드 → `jniLibs/arm64-v8a/`에 번들, (2) E9955 모델 파일 이름 인식 추가, (3) Exynos 2500 실기기 검증. Exynos 2400·2600은 해당 모델 없음.
+
+### 10-11. SM8750 AOT 컴파일 E2B NPU 실측 (2026-12-09, `litert-e2b-sm8750`)
+
+- 모델: `gemma-4-E2B-it_qualcomm_sm8750.litertlm`(2.72GB). `litert-community/gemma-4-E4B-it-litert-lm` 리비전 `7a65ee7`에 잘못 올라갔다 3분 만에 지워진 파일(E2B 저장소의 SM8750/SM8850 파일도 같은 날 이유 표기 없이 모두 삭제). 앱 "파일 추가"로 등록 → 경로가 `cache/picked/`(캐시라 저장 공간 부족 시 지워질 수 있음).
+- 동작: 앱이 `vendor=qualcomm`(AOT)로 인식 → 기기 내 컴파일 없음(`model is pre-compiled. Plugins won't be applied`), QNN 2.52 런타임 + `libLiteRtDispatch_Qualcomm.so` DispatchDelegate로 HTP 실행. 10-9의 Scudo 크래시 경로를 완전히 피함.
+- 속도: 엔진 준비 **4.3s**, 요청 367건 116.4s → **실효 0.32s/줄**(서버 기준 평균 316ms·중앙 285ms·p90 463ms). llama.cpp E4B Hexagon(0.75s)의 약 2.3배.
+- 장치: `:localai` RSS 최대 1.5GB, 최고 NPU 82.6 / CPU 87.6 / GPU 72.1 / skin 37.8 / 배터리 35.7°C, thermal status 0, jank 0.16%. 실행 시간이 2분 남짓이라 4분짜리 Hexagon 측정과 발열은 직접 비교 어려움.
+- 품질(약사의 혼잣말 1화, 큐 380 — 블랙 클로버가 아니라 Hexagon과 직접 비교 불가):
+  - 가나 잔류 12줄, 일본어 그대로 3줄(`あんまり おいしくない これ` 등).
+  - **화자 괄호 환각**: 등장하지 않는 `(소타)`가 46줄. E2B용 시스템 프롬프트 예시(`（創太） → (소타)`, `（ため息） → (한숨)`)를 그대로 따라 붙임. `(한숨)` 9줄도 상당수 의심.
+  - 결론: 속도는 최고지만 E2B + 지금 프롬프트로는 품질이 부족. 프롬프트 예시를 실제 이름이 아닌 형식 설명으로 바꾸고 같은 화(블랙 클로버 1화)로 다시 비교해야 함.
+- **E2B 전용 프롬프트 재측정 (`litert-e2b-sm8750-2`)**: `GEMMA_4_E2B_TRANSLATION_RULES`(이름 예시 없는 짧은 규칙 6개, 원문에 괄호가 없으면 괄호를 만들지 말 것)를 추가하고 `gemma_4_rules()`로 E2B 모델에 연결, 캐시 태그 `+gemma4-e2b-1`.
+  - 블랙 클로버 1화(319큐)와 다음 화(302큐)를 함께 번역: 요청 635건 199.5s → **실효 0.31s/줄**(두 화가 한 엔진을 번갈아 써서 요청당 평균 610ms). 준비 4.8s, RSS 1.5GB, 최고 NPU 76.8 / CPU 79.5 / skin 39.4°C, jank 0.18%.
+  - 품질(1화, Hexagon E4B와 비교): 괄호로 시작하는 줄 1(Hexagon 3) → **화자 괄호 환각 해결**. 가나 잔류 9줄(Hexagon 0), 일본어 그대로 3줄. Hexagon과 같은 줄 48/319(15%). 뜻 오류가 E4B보다 많음(`납치당해 버려`→`데려가져 버려져`, `魔法帝`→`마법 제국`/`마법 여제`, 4번째 줄 "마법이 전부인" 누락), 고유명사 흔들림(`반장스`/`반자ンス`, `칸데로`, `크리포토`).
+  - 결론: E2B NPU는 Hexagon E4B보다 약 2.4배 빠르고 덜 뜨겁지만 번역 품질은 한 단계 낮음. 품질 우선이면 Hexagon E4B, 속도 우선(긴 시즌 일괄 번역 등)이면 E2B NPU. 가나 잔류 줄은 재요청 등 후처리로 줄일 여지 있음.
