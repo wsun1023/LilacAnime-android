@@ -384,7 +384,7 @@ LiteRT-LM의 백엔드 우선순위는 **`NPU (Snapdragon / Exynos) → GPU (ML 
 | 2. `LiteRtLmServer`·`:localai` | 완료 | |
 | 3. Rust 연동 | 완료 | 프리셋·SHA-256·`engine`·가속·크래시 가드·QNN 받기 |
 | 4. WebView UI | 완료 (계획보다 확장) | 별도 "로컬 AI" 페이지, 엔진 선택(10-4) |
-| 5. 실기기 확인 | 사용자가 진행 | 결과는 아직 이 문서에 반영 안 됨 |
+| 5. 실기기 확인 | Snapdragon(SM8750) 완료 | 측정 스크립트 `PLAN/bench/measure_localai.py`, 결과·비교 요약 10-9. Exynos 기기 미측정 |
 | 6. MediaTek·Tensor NPU | 완료 (해당 기기 미검증) | 10-7 |
 
 검증한 것: Rust 단위 테스트 127개, Kotlin 단위 테스트, Debug·Release(R8) APK 빌드, PC에서 설정 화면 미리보기(가짜 Snapdragon 8 Elite 정보). 실기기 확인은 사용자가 했습니다. 6단계(MediaTek·Tensor)는 Rust 테스트와 Debug 빌드까지만 확인했고, 해당 칩 기기에서는 돌려 보지 않았습니다.
@@ -400,7 +400,7 @@ LiteRT-LM의 백엔드 우선순위는 **`NPU (Snapdragon / Exynos) → GPU (ML 
 | NDK | 지정 없음 | **27.2.12479018** 고정 | AGP 9 기본 NDK(28+, 약 1GB) 자동 다운로드 방지. NDK 28은 이 PC 네트워크로 1시간 이상 걸려 보류 |
 | CMake | 지정 없음 | **3.22.1** 고정 | 같은 이유 |
 | CMake 인자 | — | `-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON` | 16KB 페이지 정렬(10-5) |
-| 의존성 | — | `litertlm-android:0.19.1`(LiteRT 내장), `litert-npu-runtime-qualcomm`·`-mediatek`·`-google-tensor:2.3.2`, coroutines 1.11.0 (0.20.1·2.4.1에서 내림, 10-8) | |
+| 의존성 | — | `litertlm-android:0.19.1`(LiteRT 내장), `litert-npu-runtime-qualcomm`·`-mediatek`·`-google-tensor:2.4.1`, coroutines 1.11.0 (litertlm만 0.20.1에서 내림 10-8, NPU 런타임은 2.4.1 유지 10-9) | |
 | Gradle 스크립트 | `kotlinOptions`, `tasks.registering`, `jniLibs.srcDir`, `android.ndkDirectory` | `kotlin { compilerOptions }`, `tasks.register<Exec>`, `jniLibs.directories`, `androidComponents.sdkComponents.ndkDirectory` | Gradle 9/AGP 9에서 막힌 API |
 
 APK 크기(Release, R8): 기존 v0.0.12 약 42MB → **52.5MB**(+약 10MB: `liblitertlm_jni` 10.9MB, `libLiteRt` 5.9MB, GPU 가속기 3.4MB, Qualcomm 디스패치 1.4MB, 압축 후). 6단계에서 MediaTek(약 0.5MB)·Google Tensor(약 1.5MB) 디스패치가 더해졌습니다(압축 전).
@@ -427,7 +427,7 @@ APK 크기(Release, R8): 기존 v0.0.12 약 42MB → **52.5MB**(+약 10MB: `libl
 ### 10-5. 16KB 페이지 정렬
 
 - CMake로 빌드하는 `liblilacllama`·`liboclpxy`·`libwhisperjni`·`libwhisperimpl`은 이제 16KB로 정렬됩니다. LiteRT-LM·디스패치·Rust·나머지 ggml/llama 라이브러리는 원래 16KB였습니다.
-- **남은 4KB 2개**: `jniLibs`에 미리 빌드돼 있는 `libggml-cpu.so`, `libggml-vulkan.so`(llama.cpp b12952, 예전 NDK clang r522817). 16KB 페이지 기기에서 llama.cpp를 쓰려면 b12952 소스로 다시 빌드해 교체해야 합니다(Vulkan 셰이더 도구, ARMv8.2 CPU 옵션을 당시와 맞춰야 함).
+- **4KB 2개 재빌드 완료(2026-12-09)**: `jniLibs`의 `libggml-cpu.so`·`libggml-vulkan.so`를 llama.cpp b12952 소스로 다시 빌드해 교체했습니다. 옵션은 예전 빌드(`.cache/llama-vulkan-build/build-arm64*`)와 같고(NDK 27.0.12077973, android-26, c++_static, Release, CPU `armv8.2-a+dotprod+fp16`, Vulkan `GGML_BACKEND_DL=ON`) `ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON`·`-Wl,-z,max-page-size=16384`만 더했습니다. 빌드 폴더 `build-arm64-16k`·`build-arm64-cpu-16k`, `llvm-strip --strip-unneeded`. 내보내는 심볼(630·1383개)과 NEEDED가 예전과 같습니다. 예전 파일은 `.cache/llama-vulkan-build/jnilibs-4k-backup/`. 이제 APK의 `.so`는 모두 16KB이고 `zipalign -c -P 16` 통과. Vulkan 셰이더 생성기는 PC용(llvm-mingw)으로 빌드되므로 ninja와 llvm-mingw `bin`이 PATH에 있어야 합니다.
 
 ### 10-6. 남은 일 · 실기기 확인 항목
 
@@ -436,7 +436,7 @@ APK 크기(Release, R8): 기존 v0.0.12 약 42MB → **52.5MB**(+약 10MB: `libl
 3. QNN 런타임을 받은 뒤 NPU 모델이 기기에서 컴파일되고 돌아가는지. QNN 디스패치가 같은 폴더의 QNN 라이브러리를 찾는지, 디스패치(2.4.1)와 QNN(2.52.0) 버전이 맞는지는 아직 확인하지 못했습니다.
 4. GGUF ↔ LiteRT-LM 엔진 전환 시 `:localai` 프로세스가 교체되고 메모리가 풀리는지
 5. 5단계 측정(속도·메모리·품질·발열), 그 결과로 기본 엔진·모델 결정
-6. Exynos 디스패치 빌드(Bazel), `libggml-cpu`·`libggml-vulkan` 16KB 재빌드
+6. Exynos 디스패치 빌드(Bazel). (`libggml-cpu`·`libggml-vulkan` 16KB 재빌드는 완료, 10-5. 실기기 llama.cpp CPU·Vulkan 동작 확인은 남음)
 7. CI(GitHub Actions)를 새 툴체인(Gradle 9.6.0)으로 돌려 보기
 
 ### 10-7. 6단계: MediaTek Dimensity · Google Tensor NPU
@@ -460,3 +460,67 @@ APK 크기(Release, R8): 기존 v0.0.12 약 42MB → **52.5MB**(+약 10MB: `libl
 - **0.19.1의 차이**: LiteRT·GPU 가속이 JNI 하나(22.7MB)에 들어 있어 `litert`·`litert-gpu` 의존성이 없습니다. 0.20.x에서 이 문제를 고친 커밋 설명대로, 0.19.1은 보조 모델(임베딩 등)도 NPU로 JIT 컴파일하려 합니다.
 - **미검증(실기기)**: (1) 첫 실행 때 NPU용 컴파일이 실제로 일어나는지(엔진 준비 시간이 길어짐), (2) 그 뒤 속도가 GPU와 비교해 어떤지(공식 수치에서도 NPU decode는 GPU보다 빠르지 않음: QCS8275 AOT 31.7 tok/s, S26 Ultra GPU 52.1 tok/s), (3) 0.19.1에서 GPU·CPU 경로와 Tensor G5/G6 모델이 그대로 동작하는지, (4) 컴파일 결과가 다음 실행 때 재사용되는지.
 - **나중에**: Kotlin API가 컴파일러 폴더를 받게 되면(또는 0.20.x에 실험 플래그가 생기면) 다시 올립니다.
+
+### 10-9. 5단계 측정 결과 (2026-12-09, Xiaomi 25010PN30G · SM8750 · Android 17, Debug APK)
+
+측정: `python PLAN/bench/measure_localai.py record <라벨>` → 앱에서 번역 → `finish <라벨>`(강제 종료 시) → `summary`. 결과 폴더 `PLAN/bench/<라벨>/`.
+
+| 라벨 | 실제 모델·장치 | 엔진 준비 | 줄당(요청 응답) | 실효 처리량 | `:localai` RSS 최대 | 온도 최대 (CPU/GPU/NPU/skin) | UI jank |
+|---|---|---|---|---|---|---|---|
+| `litert-e4b-gpu` | **E2B NPU_Uncompiled, 실제로는 CPU(XNNPACK)** | 2.97s | n=32, 평균 7.0s / p90 8.3s (2개 동시 요청이 대기 포함) | 약 3.7s/줄 | 2.5GB | 84.9 / 61.2 / 58.5 / 37.3°C | 0.11% |
+
+- 이 실행은 E4B GPU를 재려 했으나, 선택된 모델이 `gemma-4-e2b-litert-npu`였습니다. E4B GPU는 다시 재야 합니다.
+- **NPU가 CPU로 돈 원인 (10-8 조치가 틀렸음)**: litertlm 0.19.1 JNI는 `LiteRtDispatchQueryInterface`·`LiteRtCompilerPluginQueryInterface`(새 ABI)를 찾는데, `litert-npu-runtime-qualcomm:2.3.2`는 `LiteRtDispatchGetApi`·`LiteRtCreateCompilerPlugin`(예전 ABI)만 내보냅니다. 로그: `NPU accelerator could not be loaded and registered: kLiteRtStatusErrorNotFound`, `Could not load symbol LiteRtCompilerPluginQueryInterface` → `No compiler plugin found` → XNNPACK CPU. `2.4.1` AAR은 두 심볼 모두 새 ABI입니다. → **조치**: Qualcomm·MediaTek·Tensor NPU 런타임을 2.4.1로 올림(litertlm은 0.19.1 유지, 2.4.1 AAR은 전이 의존성 없음). Debug 빌드 통과, APK 62.6MB, 6개 디스패치·플러그인 모두 `…QueryInterface` 확인.
+- **2.4.1 재측정(`litert-e2b-npu`)**: 컴파일러 플러그인 로드 성공(`Resolved plugin api`), NPU 가속기 등록 성공. QNN이 기기에서 그래프를 컴파일(`qnn_compiler_plugin … Composing graph qnn_partition_0`)하는 중 `:localai` RSS가 약 45초 만에 6.6GB까지 올라 **네이티브 메모리 부족으로 종료**(`Scudo ERROR: internal map failure (Out of memory)` → SIGABRT). 엔진 준비·번역 0줄. 기기 RAM 15.5GB(당시 가용 8.7GB), 온도 최대 CPU 63.6°C. 크래시 가드는 정상: `litert-accel.json`에 `npu:…NPU_Uncompiled… = failed`.
+- **2차 재측정(`litert-e2b-npu-2`, 다른 앱 정리 후)**: 컴파일 성공, 엔진 준비 **52.4s**, 27줄 번역, 요청 평균 4.3s / 중앙 3.7s / p90 5.9s, **실효 4.25s/줄**. `:localai` RSS 최대 6.7GB(컴파일 중, 그 뒤 약 2.8GB 유지), 시스템 가용 메모리 최저 2.6GB, 메모리 매핑 최대 약 5,965개, 온도 최대 CPU 74.9 / NPU 51.2°C, UI jank 0.04%. 1차 종료는 실제 메모리 부족(앱 memcg 한도 없음, failcnt 0)으로 판단.
+  - **하지만 본체는 NPU가 아님**: 메인 트랜스포머(decode 2022 ops, prefill 1072 ops)는 QNN이 1개 파티션으로 잡았으나 컴파일 실패(`0 compiler plugins were applied successfully`, `compiler_plugin.cc:578`; `DynamicUpdateSlice`×30, `EmbeddingLookup`×2 미지원) → **XNNPACK CPU로 실행**. NPU에서 도는 것은 보조 그래프(`decode_cache_update`·`decode_mask`·`decode_rope`·`prefill_*_128`)뿐.
+  - **실패 원인(재분석)**: 미지원 연산(`DynamicUpdateSlice`·`EmbeddingLookup`)은 보조 그래프(`*_cache_update`) 쪽이라 정상입니다. 본체 실패 직전에 `scudo: Can't populate more pages for size class 29456 / 33296 / 65552`가 찍힙니다. Android의 네이티브 할당기 Scudo가 크기 등급별 전용 영역(65552는 가장 큰 등급)을 다 써서 malloc이 실패한 것으로, 1차의 `internal map failure → SIGABRT`와 같은 원인입니다. 즉 **QNN 컴파일러(`libQnnHtpPrepare.so`)가 기기 안에서 E2B 본체를 컴파일할 때 프로세스 할당기 한도를 넘습니다**(기기 전체 메모리 부족과는 별개). QNN 옵션에서 `EnableWeightSharing: false`라 decode·prefill이 가중치를 따로 들고 컴파일해 메모리를 더 쓰는 것으로 보이는데, 0.19.1 Kotlin API는 `Backend.NPU(nativeLibraryDir)`뿐이라 앱에서 바꿀 수 없습니다.
+  - **우리 쪽 문제**: 연결(플러그인·디스패치·QNN 라이브러리 로드, 보조 그래프 NPU 실행)은 정상입니다. 다만 본체가 CPU로 떨어져도 엔진은 "준비됨"이 되어 `litert-accel.json`은 `good`, `runs.json`은 "Snapdragon Hexagon NPU · LiteRT-LM"으로 남습니다. 사용자에게는 NPU로 보이지만 실제로는 느린 CPU입니다.
+  - **조치(CPU 떨어짐 감지)**: `LiteRtLmServer.CompileWatch`가 기기에서 컴파일하는 NPU 모델(`npuJit`, Rust `litert_steps`가 `npu_vendor_of_model`이 없을 때 true)을 불러오는 동안 자기 프로세스의 `litert` 로그(`logcat --pid`)를 읽어, `0 compiler plugins were applied successfully` 또는 `Failed to apply compiler plugins`가 나오면 엔진을 준비됨으로 두지 않고 실패(-110)로 끝냅니다. Rust는 기존 경로대로 `litert-accel.json`을 `failed`로, 메시지는 "NPU 컴파일에 실패해 모델 본체가 CPU에서 돌게 되어 중단했습니다 … GPU용 LiteRT-LM 모델을 써 주세요"로 보여 줍니다. 미리 컴파일된 모델(Tensor G5/G6 등)은 감지하지 않습니다. Rust `litert_steps` 테스트에 `npuJit` 값 검증 추가. 실기기(21:11) 재시도는 이번엔 컴파일 중 Scudo 메모리 고갈로 다시 크래시해(약 35초) 기존 크래시 처리(가드 `failed`, 번역 중단)로 끝났고, 감지 경로 자체는 아직 실기기에서 타지 않았습니다(21:13 재시도도 같은 크래시. 지금까지 4번 중 크래시 3번, CPU 대체 1번). 앱 권한 logcat이 자기 프로세스 로그를 읽는 것과 로그 문구가 정규식에 맞는 것은 확인.
+  - 그래서 1차 CPU 실행(3.77s/줄)보다 오히려 느림. `cache/litert-cache`가 비어 있어 컴파일 결과가 저장되지 않고 **매번 52초·6.7GB 컴파일을 반복**.
+- **결론**: LiteRT-LM 0.19.1 + QNN 2.52.0에서는 기기 내 JIT로 Gemma 4 E2B 본체를 NPU에 올릴 수 없습니다. 지금 `gemma-4-e2b-litert-npu` 프리셋은 "느린 CPU"이므로 Snapdragon LiteRT-LM 기본 가속은 GPU로 두고, NPU 프리셋은 숨기거나 실험용으로 표시하는 것을 검토합니다. NPU를 제대로 쓰려면 SM8750용 AOT `.litertlm`(PC에서 컴파일, HF에는 없음 10-3)이 필요합니다.
+- 측정 라벨 `litert-e4b-gpu`는 실제로 E2B NPU 모델이 CPU로 돈 1차 실행입니다(이름 착오).
+
+**E4B GPU (`litert-e4b-gpu-2`)**: `gemma-4-E4B-it.litertlm`, GPU(OpenCL, `gpu_environment … Created OpenCL device`).
+- 27줄, 요청 평균 **1.52s** / 중앙 1.51s / p90 1.85s, **실효 2.21s/줄**(약 58초). E2B CPU(3.77s)보다 약 1.7배, E2B NPU 시도(4.25s)보다 약 1.9배 빠름.
+- `:localai` RSS 최대 **1.4GB**(E2B CPU 2.5GB, NPU 시도 6.7GB보다 훨씬 적음), 시스템 가용 메모리 약 4.9~5.1GB 유지, LMK 0.
+- **발열·끊김**: 약 1분 동안 GPU 최대 **93.0°C**, CPU 88.4°C, skin 39.5°C(thermal status 0). UI jank **2.48%**(다른 실행은 0.04~0.11%). 1화 전체(300~400줄, 약 10~15분 연속)에서는 스로틀링·재생 끊김 확인이 필요하고, `gpuSmooth`(줄 사이 쉬기)의 효과도 같이 봐야 합니다.
+- 엔진 준비 시간은 기록 시작 전에 끝나 미측정. 번역 뒤 앱이 같은 모델로 `:localai`를 한 번 다시 시작함(20:58:57, 원인 미확인).
+- **품질**(`litert-e4b-gpu-2/quality.txt`, 블랙 클로버 25줄): 생각 과정 누수 0줄, 가나 잔류 1줄(4%, `ヴァンジャンス` 그대로), 줄바꿈은 1줄 빼고 유지, 반말 톤 일관. 문제는 고유명사: 같은 이름이 줄마다 다르게 번역됨(`ヴァンジャンス` → 가나/`밴전스`, `クリフォト` → `크리프토`/`크리포토`), `カンデロ` → `캔들`(오역), `ヤミ` → `스케히로`(캐릭터 사전의 이름 쪽 사용).
+- **측정 한계**: 세 실행 모두 번역이 25~32줄 묶음 하나뿐이라 1화 전체 완료 시간·장시간 발열은 아직 없습니다.
+
+**llama.cpp E4B Hexagon NPU (`llama-e4b-hexagon`)**: `gemma-4-E4B_q4_0-it.gguf`(5.15GB), 가속 자동 → Hexagon NPU v79, 43/43 레이어(HTP0 1173MiB), 동시 요청 2개.
+- **1화 전체**(블랙 클로버, VTT 큐 319개, 0:02~23:46): 요청 314건, 첫~마지막 응답 약 **237초 → 실효 약 0.75s/줄**. 서버 준비 약 7.6초(시작 21:17:50).
+- 요청당 평균 1.44s / 중앙 1.39s / p90 2.23s, prompt eval 평균 346ms, 생성 평균 10.9토큰, decode 약 9.2 tok/s(슬롯당).
+- `:localai` RSS 최대 **1.1GB**, LMK 0. 온도 최대 CPU 77.9 / GPU 69.0 / NPU 77.5 / skin 40.4°C, thermal status 0. UI jank 0.27%.
+- **품질**(`llama-e4b-hexagon/quality.txt`): 가나 잔류 0, 생각 누수 0, 한글 없는 줄은 음악 기호(`♪～`) 4개뿐. 문제: 고유명사 흔들림(`クリフォト` → 클리포토/클로포토, 칠흑의 삼극성/다크 트라이어드 혼용, `カンデロ` → 캔델라), 문장 뜻 오류 1건(014~015: 야미·반장스가 납치됐는데 "단장 스케히로가 반장 로로페티카를 납치당해"), 두 줄을 한 줄로 합친 경우 일부(021·024).
+- **비교**: 같은 E4B인데 LiteRT-LM GPU(실효 2.21s/줄, 한 번에 1개 요청)보다 약 3배 빠르고, 발열(GPU 93°C → NPU 77.5°C)·화면 끊김(2.48% → 0.27%)도 낮습니다. 
+
+**llama.cpp E4B OpenCL GPU (`llama-e4b-opencl`)**: 같은 GGUF, 가속 GPU → `QUALCOMM Adreno · OpenCL`, 43/43 레이어(CPU 버퍼 2730MiB + OpenCL 2696MiB), `gpuSmooth` 켜짐이라 한 번에 1개 요청 + 줄 사이 쉼.
+- 1화 전체(큐 319개): 요청 315건, 첫~마지막 응답 약 **459초 → 실효 약 1.46s/줄**. 서버 준비 약 **52초**(Hexagon 7.6초).
+- 요청당 평균 0.97s / 중앙 0.92s / p90 1.42s, decode 약 15.5 tok/s(Hexagon 9.2). 요청 하나는 더 빠르지만 1개씩 + 쉼이라 전체는 Hexagon(2개 동시)의 약 2배 걸림.
+- `:localai` RSS 최대 **3.1GB**(Hexagon 1.1GB). 온도 최대 CPU 88.0 / **GPU 94.2** / skin **46.6** / 배터리 43.4°C(thermal status 0), GPU 평균 77.1°C, 후반 1/3은 83.2°C로 계속 오름(Hexagon GPU 평균 61°C, skin 40.4°C). UI jank 0.41%.
+- 품질: 가나 잔류 0, 생각 누수 0, Hexagon과 같은 줄 183/319(57%). 수준은 비슷하고 원문 줄바꿈은 조금 더 잘 지킴. 고유명사 흔들림은 같음(벤전스/밴잔스, 클리포토/클로포토).
+
+**5단계 비교 요약 (SM8750, 블랙 클로버 1화)**
+
+| 조합 | 실효 s/줄 | 준비 | 최대 RSS | 최고 온도 | jank | 비고 |
+|---|---|---|---|---|---|---|
+| llama.cpp E4B Hexagon NPU | **0.75** | 7.6s | 1.1GB | NPU 77.5 / skin 40.4 | 0.27% | 1화 전체 약 4분 |
+| llama.cpp E4B OpenCL GPU | 1.46 | 52s | 3.1GB | GPU 94.2 / skin 46.6 | 0.41% | 1화 전체 약 7.6분 |
+| LiteRT-LM E4B GPU | 2.21 | 미측정 | 1.4GB | GPU 93.0 / skin 39.5 | 2.48% | 27줄만 |
+| LiteRT-LM E2B CPU(NPU 모델이 CPU로) | 3.77 | 3.0s | 2.5GB | CPU 84.9 | 0.11% | 32줄만 |
+| LiteRT-LM E2B NPU 시도 | 4.25 또는 크래시 | 52s | 6.7GB | CPU 74.9 | 0.04% | 4번 중 3번 크래시 |
+
+- **결과 기반 결정(제안)**: Snapdragon 8 Elite에서는 **llama.cpp + Hexagon NPU를 기본으로 유지**합니다(가장 빠르고 시원하고 메모리도 적음). LiteRT-LM은 이 기기에서 기본 모델로 승격할 근거가 없습니다(GPU는 llama.cpp Hexagon보다 약 3배 느리고 뜨거움, NPU는 기기 내 컴파일 불가). LiteRT-LM은 Hexagon이 없는 기기(Exynos·Tensor·MediaTek 등)의 GPU/NPU 대안으로 둡니다.
+- **LiteRT-LM이 느리고 뜨거운 이유**: (1) 줄마다 `Conversation`을 새로 만들어 약 700토큰 프롬프트를 매번 처음부터 계산(prefill). llama.cpp는 앞부분 KV 캐시를 재사용해 줄당 **평균 약 45토큰**만 계산(Hexagon 314건·OpenCL 315건 로그 기준) → LiteRT는 프롬프트 계산이 약 15배. 10-8의 "Conversation 재생성 비용은 KV 캐시 지우기 정도" 판단은 틀림. (2) 엔진이 한 번에 1개 요청 + GPU라 `gpuSmooth` 쉼(요청 1.52s → 실효 2.21s). (3) GPU 자체 발열(같은 모델 llama.cpp OpenCL도 GPU 94°C).
+- **공통 프롬프트 재사용 조사(0.19.1 Kotlin API)**:
+  - Rust `request()`의 gemma 프롬프트는 system 메시지(번역 규칙·등장인물·사용자 규칙·"한국어만 답하기", 1화 동안 고정)와 user 메시지(이 줄의 용어·앞 2줄·번역할 줄, 줄마다 다름)로 나뉩니다. 약 700토큰 중 대부분이 system.
+  - `Conversation.clone()`: KDoc "Clones the current conversation into a new [Conversation] instance sharing the current history, KV cache state, and configuration." `Session.clone()`도 KV 캐시 공유.
+  - `ConversationConfig.prefillPrefaceOnInit`(기본 false): 만들 때 system·initialMessages를 미리 계산.
+  - `sendMessage(…, maxOutputToken: Int?, …)`: 호출마다 최대 출력 토큰을 바꿀 수 있음(지금은 대화 설정 `maxOutputToken`으로 줄마다 줌).
+  - **구현안**: `LiteRtLmServer.complete()`에서 (system 문자열, 샘플러 설정, extraContext)가 같으면 `prefillPrefaceOnInit = true`로 만든 기준 대화를 하나 두고, 줄마다 `base.clone()` → `sendMessage(user, extra, maxOutputToken = 줄별 값)` → 복제본 닫기. 키가 바뀌면 기준 대화를 새로 만들고, 엔진 종료 시 닫음. 기대: 줄당 계산 프롬프트 약 700 → 수십 토큰(llama.cpp와 비슷).
+  - **미확인**: GPU(ML Drift)·NPU 백엔드에서 `clone()`이 되는지와 복제(KV 캐시 복사) 비용, `enable_thinking` 같은 extraContext를 기준 대화 설정에 넣어도 출력이 같은지. 실기기에서 줄당 시간·출력 동일성을 비교해야 합니다.
+- **clone 재사용 실측 (`litert-e4b-gpu-clone`, E4B GPU, 32줄)**: `clone()`은 GPU에서 오류 없이 동작했지만 **오히려 느려짐**. 줄 사이 실제 간격 **4.83s**(이전 2.21s), 서버 기준 줄당 평균 7.5s(요청 2개가 잠금을 기다린 시간 포함). 기준 대화 미리 계산(`preface prefilled`)은 **790ms**뿐이라, 이전에도 줄마다 700토큰을 다시 계산하는 비용은 1초 미만이었음 → 앞의 "15배" 원인 분석은 과대평가. 복제마다 2048토큰 크기 KV 캐시 전체를 복사하는 비용이 더 큰 것으로 보임(GPU 최고 64°C·CPU 82°C로 GPU는 덜 쓰고 CPU가 일함, jank 0.13%, RSS 1.8GB). 결론: GPU에서는 clone 재사용을 쓰지 않음 → 코드를 줄마다 새 Conversation을 만드는 원래 방식으로 되돌림(위 "구현안"은 폐기).
+- 품질 과제(엔진 무관): 고유명사 일관성(같은 이름이 줄마다 다름), 줄바꿈 합침. 프롬프트·용어 사전 쪽에서 다룰 문제.
+- 측정 중 정리: OpenCL 측정 전에 Hexagon 번역 캐시(`subtitles/translated/bc26369982f107d54680.vtt`)를 기기의 `subtitles/translated-bak/`로 옮겼고, 지금 `translated/`의 같은 이름 파일은 OpenCL 결과입니다. PC 사본은 `PLAN/bench/llama-e4b-*/translated.vtt`.
