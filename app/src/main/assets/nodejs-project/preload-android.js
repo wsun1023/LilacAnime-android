@@ -285,6 +285,7 @@
         return true;
       }
     }
+    if (typeof window.closeSettingsDetail === 'function' && window.closeSettingsDetail()) return true;
     const activeView = document.querySelector('.view.active');
     if (activeView && activeView.id !== 'homeView') {
       const homeNav = document.querySelector('.nav[data-view="home"]');

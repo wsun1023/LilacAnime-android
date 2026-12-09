@@ -1572,6 +1572,8 @@ function renderUpdate(state={}){
   const status=$('#updateStatus'),apply=$('#applyUpdate'),banner=$('#updateBanner'),text=$('#updateBannerText'),action=$('#updateBannerAction');
   const messages={idle:`현재 버전 ${state.current||''}`,checking:'업데이트를 확인하는 중...',latest:`최신 버전입니다. (v${state.current})`,available:`새 버전 v${state.latest}을 사용할 수 있습니다.`,downloading:`v${state.latest} 다운로드 중${state.percent!=null?` ${state.percent}%`:''}`,ready:`v${state.latest} 설치 준비 완료 · 설치하면 앱이 다시 시작됩니다.`,error:`업데이트 실패: ${state.error||'알 수 없는 오류'}`};
   status.textContent=messages[state.status]||'';
+  // 설정 목록의 '업데이트 · 정보' 아래 한 줄 요약.
+  const summary=$('#settingsAboutSummary');if(summary){const tail={latest:'최신 버전',available:`v${state.latest} 업데이트 있음`,downloading:'업데이트 받는 중',ready:'설치 준비 완료',checking:'확인 중',error:'확인 실패'}[state.status];summary.textContent=[state.current?`v${state.current}`:'',tail].filter(Boolean).join(' · ')}
   apply.classList.toggle('hidden',!['available','ready','downloading'].includes(state.status));apply.disabled=state.status==='downloading';apply.textContent=state.status==='ready'?'지금 설치':'업데이트 다운로드';
   // 자동 업데이트 off: no banner over what is being watched; the state shows here in 설정 only.
   $('#autoUpdate').checked=state.auto!==false;

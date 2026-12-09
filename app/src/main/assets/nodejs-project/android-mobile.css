@@ -872,43 +872,203 @@ html.android .rail-arrow {
     gap: 10px !important;
   }
 
-  /* ---- SETTINGS VIEW (#settingsView) ---- */
+  /* ---- SETTINGS VIEW (#settingsView) ----
+     Two steps like the phone's own settings: first a grouped list (icon + name + chevron), then one category on its
+     own screen under a back header. ott.js toggles #settingsView.settings-detail; tablets (861px+) keep the side list. */
   html.android .settings-layout {
-    grid-template-columns: minmax(0, 1fr) !important;
-    gap: 14px !important;
+    display: block !important;
+  }
+
+  html.android #settingsView.settings-detail .settings-nav,
+  html.android #settingsView:not(.settings-detail) .android-settings,
+  html.android #settingsView:not(.settings-detail) .settings-detail-head {
+    display: none !important;
   }
 
   html.android .settings-nav {
     position: static !important;
-    display: flex !important;
-    flex-wrap: wrap !important;
-    gap: 6px !important;
+    display: block !important;
   }
 
   html.android #settingsView .settings-nav h1 {
-    flex-basis: 100% !important;
-    margin: 0 0 6px !important;
-    padding: 0 !important;
+    margin: 4px 0 14px !important;
+    padding: 0 2px !important;
+    font-size: 28px !important;
   }
 
-  html.android #settingsView .settings-nav button {
-    height: 34px !important;
-    padding: 0 12px !important;
+  html.android .settings-nav-label {
+    display: block !important;
+    margin: 18px 4px 8px !important;
+    color: var(--muted) !important;
     font-size: 12.5px !important;
-    border: 1px solid var(--line) !important;
-    background: var(--panel) !important;
-    white-space: nowrap !important;
+    font-weight: 600 !important;
   }
 
-  html.android #settingsView .settings-nav button.selected {
-    background: var(--lilac) !important;
-    border-color: var(--lilac) !important;
-    color: #1c1b1f !important;
-    font-weight: 700 !important;
+  html.android .settings-nav-card {
+    display: block !important;
+    overflow: hidden !important;
+    border-radius: 16px !important;
+    background: var(--panel) !important;
+  }
+
+  html.android #settingsView .settings-nav-card button {
+    display: flex !important;
+    align-items: center !important;
+    gap: 12px !important;
+    width: 100% !important;
+    height: auto !important;
+    min-height: 52px !important;
+    margin: 0 !important;
+    padding: 10px 14px !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    color: var(--text) !important;
+    font-size: 15px !important;
+    font-weight: 500 !important;
+    text-align: left !important;
+    white-space: normal !important;
+  }
+
+  /* Hairline between rows, starting under the label like the phone's own lists. */
+  html.android #settingsView .settings-nav-card button + button::after {
+    content: "" !important;
+    position: absolute !important;
+    left: 50px !important;
+    right: 0 !important;
+    top: 0 !important;
+    height: 1px !important;
+    background: color-mix(in srgb, var(--text) 8%, transparent) !important;
+  }
+
+  html.android #settingsView .settings-nav-card button:active {
+    background: color-mix(in srgb, var(--text) 7%, transparent) !important;
+  }
+
+  /* The list shows no "selected" row: each row opens its own screen. */
+  html.android #settingsView .settings-nav-card button.selected {
+    background: transparent !important;
+    color: var(--text) !important;
+    font-weight: 500 !important;
   }
 
   html.android .settings-nav button.selected::before {
     display: none !important;
+  }
+
+  html.android .settings-nav-icon {
+    display: grid !important;
+    place-items: center !important;
+    flex: none !important;
+    width: 24px !important;
+    height: 24px !important;
+    color: var(--lilac) !important;
+  }
+
+  html.android .settings-nav-icon svg,
+  html.android .settings-nav-chevron svg,
+  html.android .settings-back svg {
+    width: 20px !important;
+    height: 20px !important;
+    fill: none !important;
+    stroke: currentColor !important;
+    stroke-width: 1.8 !important;
+    stroke-linecap: round !important;
+    stroke-linejoin: round !important;
+  }
+
+  html.android .settings-nav-text {
+    display: flex !important;
+    flex-direction: column !important;
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    gap: 2px !important;
+  }
+
+  html.android .settings-nav-text b {
+    font-weight: 500 !important;
+  }
+
+  html.android .settings-nav-text small:not(:empty) {
+    display: block !important;
+    color: var(--muted) !important;
+    font-size: 12px !important;
+    font-weight: 400 !important;
+  }
+
+  html.android .settings-nav-chevron {
+    display: grid !important;
+    place-items: center !important;
+    flex: none !important;
+    color: color-mix(in srgb, var(--text) 35%, transparent) !important;
+  }
+
+  html.android .settings-nav-chevron svg {
+    width: 16px !important;
+    height: 16px !important;
+  }
+
+  /* Detail screen: a back header, then the category's cards over the whole width. */
+  html.android #settingsView.settings-detail .settings-detail-head {
+    position: relative !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    min-height: 44px !important;
+    margin: 0 0 12px !important;
+  }
+
+  html.android .settings-back {
+    position: absolute !important;
+    left: -6px !important;
+    top: 50% !important;
+    transform: translateY(-50%) !important;
+    display: flex !important;
+    align-items: center !important;
+    gap: 4px !important;
+    height: 40px !important;
+    padding: 0 10px 0 6px !important;
+    border: 0 !important;
+    border-radius: 20px !important;
+    background: transparent !important;
+    color: var(--lilac) !important;
+    font: inherit !important;
+    font-size: 15px !important;
+  }
+
+  html.android .settings-back:active {
+    background: color-mix(in srgb, var(--text) 7%, transparent) !important;
+  }
+
+  html.android #settingsDetailTitle {
+    max-width: calc(100% - 150px) !important;
+    margin: 0 !important;
+    overflow: hidden !important;
+    font-size: 17px !important;
+    font-weight: 700 !important;
+    text-overflow: ellipsis !important;
+    white-space: nowrap !important;
+  }
+
+  html.android #settingsView.settings-detail .android-settings .settings-group > h2 {
+    display: none !important;
+  }
+
+  /* 업데이트 · 정보: version and update check first, then 자동 업데이트, then the app name. */
+  html.android #settingsView .update-group:not([hidden]) {
+    display: flex !important;
+    flex-direction: column !important;
+  }
+  html.android #settingsView .update-group > .setting-block { order: 1 !important; }
+  html.android #settingsView .update-group > .setting-switch { order: 2 !important; }
+  html.android #settingsView .update-group > .settings-about { order: 3 !important; }
+  html.android #settingsView .update-group .button-row {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 8px !important;
+  }
+  html.android #settingsView .update-group .button-row button {
+    width: 100% !important;
   }
 
   html.android .android-settings {

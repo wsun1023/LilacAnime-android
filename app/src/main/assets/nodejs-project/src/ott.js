@@ -37,17 +37,41 @@
     sync();
   });
 
-  // Settings: one category at a time, picked from the list on the left; the last one comes back next time.
+  // Settings: one category at a time; the last one comes back next time. Wide screens keep the list on the left and the
+  // category beside it. Phones (860px and under, android-mobile.css) show the list first and each category on its own
+  // screen under a back header: #settingsView.settings-detail.
+  const settingsView = document.getElementById('settingsView');
   const tabs = [...document.querySelectorAll('[data-settings-tab]')], panes = [...document.querySelectorAll('[data-settings-pane]')];
+  const phone = window.matchMedia('(max-width: 860px)');
+  let listScrollTop = 0;
   const showSettingsPane = name => {
     if (!panes.some(pane => pane.dataset.settingsPane === name)) name = 'general';
     tabs.forEach(tab => { const on = tab.dataset.settingsTab === name; tab.classList.toggle('selected', on); tab.setAttribute('aria-selected', String(on)); });
     panes.forEach(pane => { pane.hidden = pane.dataset.settingsPane !== name; });
+    const tab = tabs.find(t => t.dataset.settingsTab === name), title = document.getElementById('settingsDetailTitle');
+    if (tab && title) title.textContent = (tab.querySelector('b') || tab).textContent.trim();
     try { localStorage.setItem('settingsTab', name); } catch {}
   };
-  tabs.forEach(tab => tab.addEventListener('click', () => { showSettingsPane(tab.dataset.settingsTab); main.scrollTo({ top: 0 }); }));
+  const openSettingsDetail = name => {
+    if (settingsView && !settingsView.classList.contains('settings-detail')) listScrollTop = main.scrollTop;
+    showSettingsPane(name);
+    settingsView?.classList.add('settings-detail');
+  };
+  const closeSettingsDetail = () => {
+    if (!settingsView?.classList.contains('settings-detail')) return false;
+    settingsView.classList.remove('settings-detail');
+    if (phone.matches) main.scrollTo({ top: listScrollTop });
+    return true;
+  };
+  tabs.forEach(tab => tab.addEventListener('click', () => { openSettingsDetail(tab.dataset.settingsTab); main.scrollTo({ top: 0 }); }));
+  document.querySelector('.settings-back')?.addEventListener('click', closeSettingsDetail);
+  // 하단 메뉴의 설정은 언제나 목록부터 연다.
+  document.querySelector('.nav[data-view="settings"]')?.addEventListener('click', () => { settingsView?.classList.remove('settings-detail'); listScrollTop = 0; });
   let savedTab = 'general';
   try { savedTab = localStorage.getItem('settingsTab') || savedTab; } catch {}
   showSettingsPane(savedTab);
-  window.showSettingsPane = showSettingsPane;
+  // Other screens that send people to one category (e.g. 재생 from the source notice) land on its own screen.
+  window.showSettingsPane = openSettingsDetail;
+  // Android back key: from a category's screen back to the list.
+  window.closeSettingsDetail = () => phone.matches && settingsView?.classList.contains('active') ? closeSettingsDetail() : false;
 })();
