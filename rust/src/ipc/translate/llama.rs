@@ -93,6 +93,8 @@ pub struct State {
     hexagon_failed: AtomicBool,
     opencl_failed: AtomicBool,
     vulkan_failed: AtomicBool,
+    /// Vulkan (q8_0 cache, flash attention) died or lost the GPU mid-translation: vulkan-safe is still tried.
+    vulkan_fast_failed: AtomicBool,
 }
 
 fn state(app: &App) -> &State {
@@ -243,11 +245,9 @@ async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: 
     static VK_ERR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)VK_ERROR_|ggml_vulkan|vk::|vulkan.*(failed|error)|shader|pipeline").unwrap());
     static ERROR_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i) E |error|failed|abort|assert|invalid|exception").unwrap());
     let port = free_port();
-    // Adreno OpenCL's flash attention has no direct q8_0 path: it dequantizes the GPU-resident cache into temporary
-    // buffers on every step, which is slow and crashed the server mid-translation. A 2048-token f16 cache is small.
-    // vulkan-safe runs with flash attention off, and llama.cpp refuses a quantized V cache without it
-    // ("quantized V cache requires flash_attn to be enabled"), so it needs f16 as well.
-    let kv = if step.backend.starts_with("opencl") || step.backend == "vulkan-safe" { "f16" } else { "q8_0" };
+    // vulkan-safe runs with flash attention off, and llama.cpp refuses a quantized V cache without it ("quantized V cache
+    // requires flash_attn to be enabled"), so it needs f16.
+    let kv = if step.backend == "vulkan-safe" { "f16" } else { "q8_0" };
     // On the GPU the CPU threads sleep instead of spinning while they wait for it; with 재생 중 GPU 부하 줄이기 the prompt
     // also goes in smaller pieces (shorter stretches of GPU work between the video's frames).
     let gpu = on_gpu(step.backend);
@@ -264,7 +264,10 @@ async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: 
     };
     let quiet = smooth == "high" || smooth == "mid";
     let ctx = gen_setting(app).get("ctx").map_or_else(|| "2048".to_string(), Value::to_string);
-    let mut args: Vec<String> = ["-m", &file.to_string_lossy(), "--host", "127.0.0.1", "--port", &port.to_string(), "-c", ctx.as_str(), "-np", &PARALLEL.to_string(), "-t", threads, "-b", batch, "-ub", ubatch, "--poll", poll, "-ctk", kv, "-ctv", kv, "--jinja", "--no-webui", "-lv", "4"]
+    // Adreno OpenCL aborts (clEnqueueNDRangeKernel error -54) on the first step that decodes two lines together, with an
+    // f16 or a q8_0 cache alike: it gets one slot, so lines (from any job) go one after another.
+    let slots = if step.backend.starts_with("opencl") { 1 } else { PARALLEL };
+    let mut args: Vec<String> = ["-m", &file.to_string_lossy(), "--host", "127.0.0.1", "--port", &port.to_string(), "-c", ctx.as_str(), "-np", &slots.to_string(), "-t", threads, "-b", batch, "-ub", ubatch, "--poll", poll, "-ctk", kv, "-ctv", kv, "--jinja", "--no-webui", "-lv", "4"]
         .iter()
         .map(|s| s.to_string())
         .collect();
@@ -483,6 +486,9 @@ async fn start_android(app: &Arc<App>, model: &Value, file: &Path, generation: u
         let vk_status = if is_exynos { "Exynos GPU(Vulkan)로 모델 불러오는 중" } else { "Vulkan GPU로 모델 불러오는 중" };
         steps.push(Step { backend: "vulkan", label: vk_label, status: vk_status, args: strings(&["--device", "Vulkan0", "-ngl", "99", "-fa", "auto", "--fit-target", "1024"]), env: merged(&[&vk_env], &[("LLAMA_ARG_LOAD_MODE", "none"), ("LLAMA_ARG_NO_MMAP", "1")]), timeout: 240_000, only_if_iova: false, only_if_ocl_retry: false, only_if_vk_retry: false, litert: None });
         steps.push(Step { backend: "vulkan-safe", label: vk_label, status: "Vulkan GPU 호환 모드로 다시 불러오는 중", args: strings(&["--device", "Vulkan0", "-ngl", "99", "-fa", "off", "--fit-target", "2048"]), env: merged(&[&vk_env], &[("LLAMA_ARG_LOAD_MODE", "none"), ("LLAMA_ARG_NO_MMAP", "1")]), timeout: 240_000, only_if_iova: false, only_if_ocl_retry: false, only_if_vk_retry: true, litert: None });
+    }
+    if s.vulkan_fast_failed.load(Ordering::SeqCst) {
+        steps.retain(|step| step.backend != "vulkan");
     }
     // 가속 방식: only the devices picked; the CPU stays last whatever is picked.
     // llama.cpp has no Exynos NPU: 'npu' there keeps the GPU (its NPU is LiteRT-LM's).
@@ -931,7 +937,7 @@ fn error_line(log: &str) -> Option<String> {
 
 /// Whether the log shows the server crashed by itself (an assert, an abort, a driver error) rather than being killed.
 fn crashed_in_log(log: &str) -> bool {
-    static CRASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)GGML_ASSERT|GGML_ABORT|ggml_opencl: .*error|\berror -?\d+ at \S+:\d+|Fatal signal|SIGSEGV|SIGABRT|SIGBUS|terminate called|VK_ERROR_DEVICE_LOST").unwrap());
+    static CRASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)GGML_ASSERT|GGML_ABORT|ggml_opencl: .*error|\berror -?\d+ at \S+:\d+|Fatal signal|SIGSEGV|SIGABRT|SIGBUS|terminate called|VK_ERROR_DEVICE_LOST|ErrorDeviceLost|device lost on").unwrap());
     CRASH.is_match(log)
 }
 
@@ -954,6 +960,7 @@ fn backend_name(backend: &str) -> &'static str {
 pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, String> {
     static LETTER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{L}").unwrap());
     static HANGUL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Hangul}").unwrap());
+    static DEVICE_LOST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)ErrorDeviceLost|VK_ERROR_DEVICE_LOST|device lost on").unwrap());
     let list = local::models(app);
     let model = list.iter().find(|m| m["id"] == json!(job.model_id)).or_else(|| list.iter().find(|m| m["installed"] == json!(true))).cloned();
     let Some(model) = model else { return Err("로컬 AI 모델이 없습니다. 설정 > 자막 자동 번역에서 모델을 받아 주세요.".into()) };
@@ -1073,6 +1080,21 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
                     Ok(_) => {}
                     Err(error) => {
                         let st = bridge(app, "/localai/status", json!({ "runId": server.run_id, "logTail": 16384 })).await.ok();
+                        // A lost Vulkan device leaves llama-server running, answering every line with an error: stop it and
+                        // load the next way, as when it dies.
+                        let lost = accelerated && st.as_ref().is_some_and(|st| !st.get("exited").is_some_and(truthy) && DEVICE_LOST.is_match(&js_string(st.get("logChunk"))));
+                        if lost {
+                            {
+                                let mut current = s.server.lock();
+                                if current.as_ref().is_some_and(|c| c.run_id == server.run_id) {
+                                    *current = None;
+                                }
+                            }
+                            let _ = bridge(app, "/localai/stop", json!({})).await;
+                            redo.lock().push(index);
+                            crash.lock().get_or_insert("GPU device lost".into());
+                            continue;
+                        }
                         if let Some(st) = st.filter(|st| st.get("exited").is_some_and(truthy)) {
                             {
                                 let mut current = s.server.lock();
@@ -1106,8 +1128,9 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
                 }
             }
         };
-        // LiteRT-LM's engine answers one request at a time; a smooth GPU one line at a time as well (see GPU_REST).
-        let parallel = if server.engine == "litert" || smooth { 1 } else { PARALLEL };
+        // LiteRT-LM's engine and OpenCL's one slot answer one request at a time; a smooth GPU one line at a time as well
+        // (see GPU_REST).
+        let parallel = if server.engine == "litert" || server.backend.starts_with("opencl") || smooth { 1 } else { PARALLEL };
         futures_util::future::join_all((0..parallel).map(|_| worker())).await;
         if let Some(fatal) = fatal.into_inner() {
             return if translated.load(Ordering::SeqCst) == 0 { Err(fatal) } else { Ok(translated.load(Ordering::SeqCst)) };
@@ -1119,6 +1142,8 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
             s.opencl_failed.store(true, Ordering::SeqCst);
         } else if server.backend.starts_with("hexagon") {
             s.hexagon_failed.store(true, Ordering::SeqCst);
+        } else if server.backend == "vulkan" {
+            s.vulkan_fast_failed.store(true, Ordering::SeqCst);
         } else if server.backend.starts_with("vulkan") {
             s.vulkan_failed.store(true, Ordering::SeqCst);
         }
