@@ -1,7 +1,8 @@
 //! local-ai.cjs' translation on Android: llama.cpp (.gguf: Hexagon NPU, Adreno OpenCL, Vulkan GPU for Exynos/ARM64,
 //! then the CPU) or LiteRT-LM (.litertlm: Snapdragon/Exynos NPU, GPU, then the CPU) started by the Kotlin side in
 //! :localai (/localai/start|status|stop), one line at a time through the same OpenAI-style server: llama.cpp two lines
-//! at once, LiteRT-LM one. The server stops half a minute after its last answer.
+//! at once (one on a GPU, resting between lines), LiteRT-LM one. The server stops half a minute after its last answer,
+//! or as soon as the player closes (localai:release).
 
 use super::glossary::{character_terms, speaker_terms, terms_for, Term};
 use super::local;
@@ -17,6 +18,17 @@ use std::time::{Duration, Instant};
 
 const PARALLEL: usize = 2;
 const IDLE_STOP: Duration = Duration::from_secs(30);
+/// On a GPU the translation shares the chip with the video and the screen: it goes one line at a time and rests after
+/// each line for this share of the time the line took (at most GPU_REST_MAX), so playback is not starved of GPU time.
+const GPU_REST: f64 = 0.5;
+const GPU_REST_MAX: Duration = Duration::from_millis(2000);
+/// The nice value llama-server's threads run at (all of them inherit it): the screen and the video player go first.
+const SERVER_NICE: &str = "4";
+
+/// Whether this backend runs the model on the GPU (llama.cpp's OpenCL / Vulkan, LiteRT-LM's GPU).
+fn on_gpu(backend: &str) -> bool {
+    backend.starts_with("opencl") || backend.starts_with("vulkan") || backend == "litert-gpu"
+}
 
 #[derive(Clone)]
 struct Server {
@@ -65,6 +77,16 @@ pub fn stop_if_idle(app: &App) {
     if s.busy.load(Ordering::SeqCst) == 0 && !s.loading.load(Ordering::SeqCst) {
         stop(app);
     }
+}
+
+/// The player closed (its translation canceled first): the model leaves memory now instead of half a minute later,
+/// unless a translation that nobody canceled still uses it. Whether it was stopped.
+pub fn release_unused(app: &App) -> bool {
+    if super::run::any_running(app) {
+        return false;
+    }
+    stop(app);
+    true
 }
 
 /// A model about to be removed: its server stops.
@@ -185,18 +207,33 @@ async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: 
     // vulkan-safe runs with flash attention off, and llama.cpp refuses a quantized V cache without it
     // ("quantized V cache requires flash_attn to be enabled"), so it needs f16 as well.
     let kv = if step.backend.starts_with("opencl") || step.backend == "vulkan-safe" { "f16" } else { "q8_0" };
-    let mut args: Vec<String> = ["-m", &file.to_string_lossy(), "--host", "127.0.0.1", "--port", &port.to_string(), "-c", "2048", "-np", &PARALLEL.to_string(), "-t", threads, "-b", "512", "-ub", "256", "-ctk", kv, "-ctv", kv, "--jinja", "--no-webui", "-lv", "4"]
+    // On the GPU the prompt goes in smaller pieces (shorter stretches of GPU work between the video's frames) and the
+    // CPU threads sleep instead of spinning while they wait for the GPU.
+    let gpu = on_gpu(step.backend);
+    let (batch, ubatch, poll) = if gpu { ("256", "64", "0") } else { ("512", "256", "50") };
+    let mut args: Vec<String> = ["-m", &file.to_string_lossy(), "--host", "127.0.0.1", "--port", &port.to_string(), "-c", "2048", "-np", &PARALLEL.to_string(), "-t", threads, "-b", batch, "-ub", ubatch, "--poll", poll, "-ctk", kv, "-ctv", kv, "--jinja", "--no-webui", "-lv", "4"]
         .iter()
         .map(|s| s.to_string())
         .collect();
     args.extend(step.args.iter().cloned());
+    let mut env = step.env.clone();
+    env.insert("LILAC_THREAD_NICE".into(), json!(SERVER_NICE));
+    if step.backend.starts_with("opencl") {
+        // opencl_proxy.cpp makes ggml-opencl's command queue a low-priority one (cl_khr_priority_hints): the screen's
+        // and the video's GPU work go before it.
+        env.insert("LILAC_OCL_QUEUE_PRIORITY".into(), json!("low"));
+    } else if step.backend.starts_with("vulkan") {
+        // Vulkan has no such hint here: the graph goes to the GPU in more, smaller submissions instead (100 nodes
+        // each by default), so the compositor's work gets in between them sooner.
+        env.insert("GGML_VK_MAX_NODES_PER_SUBMIT".into(), json!("24"));
+    }
     let body = match &step.litert {
         Some(config) => {
             let mut config = config.clone();
             config["port"] = json!(port);
             json!({ "engine": "litert", "litert": config })
         }
-        None => json!({ "args": args, "env": step.env }),
+        None => json!({ "args": args, "env": env }),
     };
     let started = bridge(app, "/localai/start", body).await.map_err(Failure::plain)?;
     let run_id = started.get("runId").filter(|v| truthy(v)).map(|v| js_string(Some(v)));
@@ -874,6 +911,7 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
         let kind = if model.get("inputMode") == Some(&json!("chat")) { "chat" } else { model_kind(&model, &server.template) };
         let engine_name = if server.engine == "litert" { "LiteRT-LM" } else { "llama.cpp" };
         let accelerated = server.engine == "llama" && server.backend != "cpu";
+        let gpu = on_gpu(server.backend);
         let ask = |body: Value, source: &str| {
             let body = {
                 let mut body = body;
@@ -902,6 +940,7 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
             while fatal.lock().is_none() && crash.lock().is_none() && !job.abort.is() {
                 let next = redo.lock().pop();
                 let Some(index) = next.or_else(|| (job.pick)()) else { break };
+                let begun = Instant::now();
                 let source = &job.texts[index];
                 let body = if language_input {
                     json!({ "messages": [{ "role": "user", "content": source }], "temperature": 0, "chat_template_kwargs": { "type": "text", "source_lang_code": source_language(source, &configured), "target_lang_code": "ko" } })
@@ -970,10 +1009,13 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
                 }
                 touch(app);
                 (job.progress)(done.fetch_add(1, Ordering::SeqCst) + 1, total);
+                if gpu && !job.abort.is() {
+                    tokio::time::sleep(begun.elapsed().mul_f64(GPU_REST).min(GPU_REST_MAX)).await;
+                }
             }
         };
-        // LiteRT-LM's engine answers one request at a time.
-        let parallel = if server.engine == "litert" { 1 } else { PARALLEL };
+        // LiteRT-LM's engine answers one request at a time; on a GPU one line goes at a time as well (see GPU_REST).
+        let parallel = if server.engine == "litert" || gpu { 1 } else { PARALLEL };
         futures_util::future::join_all((0..parallel).map(|_| worker())).await;
         if let Some(fatal) = fatal.into_inner() {
             return if translated.load(Ordering::SeqCst) == 0 { Err(fatal) } else { Ok(translated.load(Ordering::SeqCst)) };

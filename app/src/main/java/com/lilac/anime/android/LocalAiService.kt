@@ -83,6 +83,10 @@ class LocalAiService : Service() {
                 var errMsg = ""
                 try {
                     if (engine == "litert") {
+                        // The engine's threads inherit this one's nice value: the screen and the video player go
+                        // first (llama-server's get it from LILAC_THREAD_NICE in llama_jni.cpp). Below 10, so they
+                        // stay out of the background group (the little cores only).
+                        try { Process.setThreadPriority(4) } catch (_: Exception) {}
                         Log.i(TAG, "Starting LiteRT-LM runId=$runId pid=${Process.myPid()}")
                         exitCode = LiteRtLmServer.run(LiteRtLmServer.Config.fromJson(JSONObject(litertConfig)), logPath)
                     } else {

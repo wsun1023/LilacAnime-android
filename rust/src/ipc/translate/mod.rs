@@ -268,6 +268,8 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
             answer
         }
         "localai:runtime-install" => local::install_runtimes(app).await,
+        // The player closed: the local model leaves memory unless another translation still uses it.
+        "localai:release" => Ok(json!(llama::release_unused(app))),
         // The file kind of the engine 로컬 AI 실행 환경 shows (both when none is given).
         "localai:add-file" => match match text(arg(0)).as_str() {
             "llama" => crate::ipc::files::pick(app, "GGUF 모델 파일 선택", "GGUF", &["gguf"]).await,

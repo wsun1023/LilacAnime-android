@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -180,6 +181,17 @@ Java_com_lilac_anime_android_LlamaNative_nativeRunServer(
             }
             if (jk) env->DeleteLocalRef(jk);
             if (jv) env->DeleteLocalRef(jv);
+        }
+    }
+
+    // LILAC_THREAD_NICE: this thread's nice value, which every thread llama-server starts from it inherits (Linux
+    // threads take their creator's), so the app's screen and video player go before the translation on the CPU.
+    // Below 10, so the threads stay out of Android's background group (the little cores only).
+    const char* nice = getenv("LILAC_THREAD_NICE");
+    if (nice && nice[0] != '\0') {
+        int value = atoi(nice);
+        if (value > 0 && value < 10 && setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), value) != 0) {
+            LOGE("setpriority(%d) failed", value);
         }
     }
 

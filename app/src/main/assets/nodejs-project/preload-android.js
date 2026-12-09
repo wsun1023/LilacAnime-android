@@ -184,6 +184,7 @@
     episodeThumbnails: (anime) => invoke('episode:thumbnails', anime),
     localRuntimeStatus: () => invoke('localai:runtime-status'),
     localAiAccel: (id) => invoke('localai:accel', id),
+    releaseLocalAi: () => invoke('localai:release'),
     installLocalRuntime: () => invoke('localai:runtime-install'),
     onLocalRuntimeProgress: (callback) => addListener('localai:runtime-progress', callback),
     installLocalModel: (id) => invoke('localai:install', id),

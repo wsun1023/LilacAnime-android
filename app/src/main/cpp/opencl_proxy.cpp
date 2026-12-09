@@ -9,6 +9,9 @@
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <mutex>
 
 #define LOG_TAG "LilacOclProxy"
@@ -42,7 +45,14 @@ using cl_program = void*;
 using cl_kernel = void*;
 using cl_event = void*;
 
+using cl_queue_properties = cl_bitfield;
+
 static constexpr cl_int CL_PLATFORM_NOT_FOUND_KHR = -1001;
+static constexpr cl_device_info CL_DEVICE_EXTENSIONS = 0x1030;
+static constexpr cl_queue_properties CL_QUEUE_PROPERTIES = 0x1093;
+// cl_khr_priority_hints
+static constexpr cl_queue_properties CL_QUEUE_PRIORITY_KHR = 0x1096;
+static constexpr cl_queue_properties CL_QUEUE_PRIORITY_LOW_KHR = 1 << 2;
 static constexpr cl_int CL_INVALID_OPERATION = -59;
 
 namespace {
@@ -143,9 +153,38 @@ cl_context clCreateContext(const cl_context_properties* properties, cl_uint num_
     return fn(properties, num_devices, devices, pfn_notify, user_data, errcode_ret);
 }
 
+// LILAC_OCL_QUEUE_PRIORITY=low (set by the local translation on the GPU): ggml-opencl's queue is made a low-priority
+// one (cl_khr_priority_hints, which Adreno has), so the GPU work of the screen and the video player goes before the
+// model's. Without the extension, or when the driver refuses it, the queue is made as asked.
 cl_command_queue clCreateCommandQueue(cl_context context, cl_device_id device, cl_command_queue_properties properties, cl_int* errcode_ret) {
     using Fn = cl_command_queue (*)(cl_context, cl_device_id, cl_command_queue_properties, cl_int*);
     static Fn fn = resolve_sym<Fn>("clCreateCommandQueue");
+    const char* priority = getenv("LILAC_OCL_QUEUE_PRIORITY");
+    if (priority && strcmp(priority, "low") == 0) {
+        using WithPropertiesFn = cl_command_queue (*)(cl_context, cl_device_id, const cl_queue_properties*, cl_int*);
+        static WithPropertiesFn with_properties = resolve_sym<WithPropertiesFn>("clCreateCommandQueueWithProperties");
+        char extensions[8192] = {};
+        if (with_properties && clGetDeviceInfo(device, CL_DEVICE_EXTENSIONS, sizeof(extensions) - 1, extensions, nullptr) == 0 &&
+            strstr(extensions, "cl_khr_priority_hints")) {
+            const cl_queue_properties props[] = {
+                CL_QUEUE_PROPERTIES, static_cast<cl_queue_properties>(properties),
+                CL_QUEUE_PRIORITY_KHR, CL_QUEUE_PRIORITY_LOW_KHR,
+                0,
+            };
+            cl_int err = 0;
+            cl_command_queue queue = with_properties(context, device, props, &err);
+            if (queue && err == 0) {
+                LOGI("command queue: low priority (cl_khr_priority_hints)");
+                fprintf(stderr, "I lilac: OpenCL command queue at low priority\n");
+                if (errcode_ret) *errcode_ret = 0;
+                return queue;
+            }
+            LOGW("low-priority command queue refused (%d): a normal one instead", err);
+            fprintf(stderr, "W lilac: low-priority OpenCL queue refused (%d)\n", err);
+        } else {
+            fprintf(stderr, "W lilac: no cl_khr_priority_hints, OpenCL queue at normal priority\n");
+        }
+    }
     if (!fn) {
         if (errcode_ret) *errcode_ret = CL_INVALID_OPERATION;
         return nullptr;

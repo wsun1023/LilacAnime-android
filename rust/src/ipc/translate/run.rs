@@ -906,6 +906,11 @@ pub async fn translate(app: &Arc<App>, mut o: Options, id: Option<f64>, event: O
     outcome
 }
 
+/// Whether a translation is still going on (one nobody canceled: a download's, or one another screen listens to).
+pub fn any_running(app: &App) -> bool {
+    state(app).running.lock().values().any(|job| !job.abort.is())
+}
+
 fn jump(app: &App, id: Option<f64>, seconds: f64) {
     let jobs: Vec<Arc<Job>> = state(app).running.lock().values().cloned().collect();
     for job in jobs {

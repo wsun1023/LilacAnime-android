@@ -1161,6 +1161,9 @@ async function translateSubtitleTrack(provider='cloud',manual=false){
 const translationButtons=new Map(),translationEpisodes=new Map();let translationRun=0,translating=null;
 const TRANSLATION_CANCELLED=/번역을 취소했습니다/;
 function cancelButtonRun(button){const run=Number(button.dataset.run);if(!run||!translationButtons.has(run))return false;window.lilac.cancelTranslation(run).catch(()=>{});return true}
+// The player closed: its translations stop (what they translated is kept, so reopening goes on from there) and the
+// local AI model leaves memory, unless the video goes on on a cast device or another translation still uses it.
+function releaseLocalAiAfterPlayer(){if(typeof castingThis==='function'&&castingThis())return;const runs=[...translationButtons.keys()];Promise.allSettled(runs.map(run=>window.lilac.cancelTranslation(run))).then(()=>window.lilac.releaseLocalAi?.()).catch(()=>{})}
 function cancelOtherEpisodeTranslations(){const episode=subtitleStoreKey();for(const [run,key] of translationEpisodes)if(key!==episode)window.lilac.cancelTranslation(run).catch(()=>{})}
 // A translation for the episode on screen is running: its progress stays in the subtitle state line.
 const translatingNow=()=>translating?.requestId===playbackRequestId;
@@ -1502,7 +1505,7 @@ for(const [id,way] of [['#rewindPlayer','뒤로'],['#forwardPlayer','앞으로']
 $('#forwardPlayer').onclick=()=>{const seconds=Number(localStorage.getItem('seekSeconds')||10);seekPlayer(Math.min($('#video').duration||Infinity,$('#video').currentTime+seconds))};
 $('#playerSeek').oninput=e=>{e.target.style.setProperty('--seek',`${e.target.value/10}%`);const duration=playbackDuration();if(duration)seekPlayer(duration*Number(e.target.value)/1000)};
 $('#fullscreenPlayer').onclick=async()=>{try{playerWindowFullscreen=!playerWindowFullscreen;setPlayerWindowed();await window.lilac.setPlayerFullscreen(playerWindowFullscreen)}catch(e){toast(`전체 화면 오류: ${e.message}`)}};
-$('#playerBack').onclick=async()=>{saveHistorySoon();playbackRequestId++;window.LilacAss?.destroy();playerWindowFullscreen=false;setPlayerWindowed();setPlayerLocked(false);openPlayerSettings(false);await window.lilac.setPlayerFullscreen(false);if(!castingThis())$('#video').pause();renderContinue();renderHistory();switchView(viewBeforePlayer);reopenDetailAfterPlayer()};
+$('#playerBack').onclick=async()=>{saveHistorySoon();releaseLocalAiAfterPlayer();playbackRequestId++;window.LilacAss?.destroy();playerWindowFullscreen=false;setPlayerWindowed();setPlayerLocked(false);openPlayerSettings(false);await window.lilac.setPlayerFullscreen(false);if(!castingThis())$('#video').pause();renderContinue();renderHistory();switchView(viewBeforePlayer);reopenDetailAfterPlayer()};
 $('#subtitleEnabled').onchange=e=>{const track=$('#video').textTracks[0];setVttVisible();window.LilacAss?.setVisible(e.target.checked)};
 ['mousedown','touchstart'].forEach(type=>$('#immersivePlayer').addEventListener(type,event=>{if(event.target?.closest?.('.player-top,.player-center,.player-bottom,.player-settings,.skip-chip,.subtitle-offer'))showPlayerControls()},{passive:true}));
 $('#video').addEventListener('click',()=>{const player=$('#immersivePlayer');if(playerLocked){flashUnlockButton();return}if(playerSettingsOpen()){openPlayerSettings(false);return}if(player.classList.contains('controls-visible')){clearTimeout(controlsTimer);player.classList.remove('controls-visible')}else showPlayerControls()});
