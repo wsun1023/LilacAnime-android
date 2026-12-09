@@ -363,6 +363,20 @@ class LocalAiManager(private val appContext: Context) {
             .put("logOffset", nextOffset)
     }
 
+    private fun findLocalAiPids(): List<Int> {
+        val targetName = "${appContext.packageName}:localai"
+        val myPid = Process.myPid()
+        return try {
+            val am = appContext.getSystemService(ActivityManager::class.java) ?: return emptyList()
+            am.runningAppProcesses
+                ?.filter { it.processName == targetName && it.pid > 0 && it.pid != myPid }
+                ?.map { it.pid }
+                ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     fun stop(): JSONObject {
         DebugLog.d(TAG) { "stop (run=$currentRunId)" }
         val conn: ServiceConnection?
@@ -390,8 +404,12 @@ class LocalAiManager(private val appContext: Context) {
             } catch (_: Exception) {}
         }
 
-        val stillRunning = wasAlive && (binder == null || binder.isBinderAlive)
-        if (stillRunning && pid > 0 && pid != Process.myPid()) {
+        val livePids = LinkedHashSet<Int>()
+        if (pid > 0 && pid != Process.myPid()) livePids.add(pid)
+        livePids.addAll(findLocalAiPids())
+
+        val stillRunning = (wasAlive && (binder == null || binder.isBinderAlive)) || livePids.isNotEmpty()
+        if (stillRunning) {
             try {
                 val stopIntent = Intent(appContext, LocalAiService::class.java).apply {
                     action = LocalAiService.ACTION_STOP
@@ -399,19 +417,22 @@ class LocalAiManager(private val appContext: Context) {
                 appContext.startService(stopIntent)
             } catch (_: Exception) {}
 
-            // Wait briefly for graceful shutdown, then force-kill same-UID :localai process
-            val deadline = System.currentTimeMillis() + 500
-            while (System.currentTimeMillis() < deadline && (binder?.isBinderAlive == true)) {
+            // Wait briefly for graceful shutdown, then force-kill every same-UID :localai process.
+            val deadline = System.currentTimeMillis() + 450
+            while (System.currentTimeMillis() < deadline && ((binder?.isBinderAlive == true) || findLocalAiPids().isNotEmpty())) {
                 try { Thread.sleep(40) } catch (_: InterruptedException) { break }
             }
-            if (binder == null || binder.isBinderAlive) {
-                try {
-                    Process.killProcess(pid)
-                } catch (_: Exception) {}
-                val killWait = System.currentTimeMillis() + 350
-                while (System.currentTimeMillis() < killWait && (binder?.isBinderAlive == true)) {
-                    try { Thread.sleep(30) } catch (_: InterruptedException) { break }
+            livePids.addAll(findLocalAiPids())
+            for (targetPid in livePids) {
+                if (targetPid > 0 && targetPid != Process.myPid()) {
+                    try {
+                        Process.killProcess(targetPid)
+                    } catch (_: Exception) {}
                 }
+            }
+            val killWait = System.currentTimeMillis() + 350
+            while (System.currentTimeMillis() < killWait && ((binder?.isBinderAlive == true) || findLocalAiPids().isNotEmpty())) {
+                try { Thread.sleep(30) } catch (_: InterruptedException) { break }
             }
         }
 

@@ -15,6 +15,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use parking_lot::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -38,15 +39,27 @@ pub struct Line {
     pub text: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ListenerKind {
+    Player,
+    Prepare,
+    Download,
+}
+
 #[derive(Default)]
 pub struct State {
     running: Mutex<HashMap<String, Arc<Job>>>,
+    /// Player-initiated cancel IDs received before the request entered `running` (e.g. while fetching AniList context).
+    canceled_ids: Mutex<HashSet<i64>>,
+    /// Bumped whenever the player closes (`cancel_player_runs`): aborts in-flight player/prepare setups before they start.
+    player_epoch: AtomicU64,
     /// anilistStory's answers (only the ones that came).
     stories: Mutex<HashMap<i64, Value>>,
 }
 
 struct Listener {
     id: Option<f64>,
+    kind: ListenerKind,
     /// The id translate:progress events carry (None: nobody hears them).
     event: Option<Value>,
     left: Abort,
@@ -844,7 +857,17 @@ fn state(app: &App) -> &State {
 }
 
 /// translate(): the run for this file and provider, joined when one is going.
-pub async fn translate(app: &Arc<App>, mut o: Options, id: Option<f64>, event: Option<Value>) -> Result<Value, String> {
+pub async fn translate(app: &Arc<App>, o: Options, id: Option<f64>, event: Option<Value>) -> Result<Value, String> {
+    let kind = if id.is_some() { ListenerKind::Player } else { ListenerKind::Download };
+    translate_with_kind(app, o, id, event, kind).await
+}
+
+pub async fn translate_with_kind(app: &Arc<App>, mut o: Options, id: Option<f64>, event: Option<Value>, kind: ListenerKind) -> Result<Value, String> {
+    if let Some(key_id) = id.map(|v| v as i64) {
+        if state(app).canceled_ids.lock().remove(&key_id) {
+            return Err(CANCELED.to_string());
+        }
+    }
     o.provider = provider_of(&o.provider).to_string();
     let content = std::fs::read(&o.file).map(|bytes| sha1_hex(&bytes)).unwrap_or_else(|_| o.file.to_string_lossy().into_owned());
     let key = format!("{content}\n{}{}", o.provider, if o.only { "\nonly" } else { "" });
@@ -875,7 +898,7 @@ pub async fn translate(app: &Arc<App>, mut o: Options, id: Option<f64>, event: O
             }
         }
     };
-    let listener = Arc::new(Listener { id, event, left: Abort::default() });
+    let listener = Arc::new(Listener { id, kind, event, left: Abort::default() });
     job.listeners.lock().push(listener.clone());
     let done = job.control.done.lock().as_ref().map(|f| f()).unwrap_or_default();
     if !done.is_empty() && listener.event.is_some() {
@@ -913,6 +936,28 @@ pub fn any_running(app: &App) -> bool {
     state(app).running.lock().values().any(|job| !job.abort.is())
 }
 
+pub fn player_epoch(app: &App) -> u64 {
+    state(app).player_epoch.load(Ordering::SeqCst)
+}
+
+/// Cancels all player-owned translations (current episode, Whisper live, and next-episode pre-translation) while
+/// keeping background download translations intact.
+pub fn cancel_player_runs(app: &App) {
+    state(app).player_epoch.fetch_add(1, Ordering::SeqCst);
+    let jobs: Vec<Arc<Job>> = state(app).running.lock().values().cloned().collect();
+    for job in jobs {
+        let mut listeners = job.listeners.lock();
+        let leaving: Vec<Arc<Listener>> = listeners.iter().filter(|l| l.kind != ListenerKind::Download).cloned().collect();
+        for listener in leaving {
+            listeners.retain(|l| !Arc::ptr_eq(l, &listener));
+            listener.left.abort();
+        }
+        if listeners.is_empty() {
+            job.abort.abort();
+        }
+    }
+}
+
 fn jump(app: &App, id: Option<f64>, seconds: f64) {
     let jobs: Vec<Arc<Job>> = state(app).running.lock().values().cloned().collect();
     for job in jobs {
@@ -925,16 +970,27 @@ fn jump(app: &App, id: Option<f64>, seconds: f64) {
 }
 
 fn cancel(app: &App, id: Option<f64>) {
+    let mut matched = false;
     let jobs: Vec<Arc<Job>> = state(app).running.lock().values().cloned().collect();
     for job in jobs {
         let mut listeners = job.listeners.lock();
         let leaving: Vec<Arc<Listener>> = listeners.iter().filter(|l| id.is_some() && l.id == id).cloned().collect();
         for listener in leaving {
+            matched = true;
             listeners.retain(|l| !Arc::ptr_eq(l, &listener));
             listener.left.abort();
             if listeners.is_empty() {
                 job.abort.abort();
             }
+        }
+    }
+    if !matched {
+        if let Some(key_id) = id.map(|v| v as i64) {
+            let mut canceled = state(app).canceled_ids.lock();
+            if canceled.len() > 256 {
+                canceled.clear();
+            }
+            canceled.insert(key_id);
         }
     }
 }
@@ -1024,7 +1080,17 @@ async fn subtitle_translate(app: &Arc<App>, request: &Value) -> Answer {
         return Err("번역할 자막 파일이 없습니다.".into());
     }
     let title = text(get("title"));
+    let lid = listener_id(request.get("id"));
+    let epoch = player_epoch(app);
     let context = translation_context(app, get("anime"), &title).await;
+    if player_epoch(app) != epoch {
+        return Err(CANCELED.to_string());
+    }
+    if let Some(key_id) = lid.map(|v| v as i64) {
+        if state(app).canceled_ids.lock().remove(&key_id) {
+            return Err(CANCELED.to_string());
+        }
+    }
     let provider = get("provider").as_str().filter(|p| ["cloud", "gemini", "local"].contains(p)).unwrap_or("").to_string();
     let mut o = Options::new(resolved.clone(), title, provider, context);
     o.playing = { let n = js_number(Some(get("playing"))); if n.is_nan() { 0.0 } else { n } };
@@ -1034,7 +1100,7 @@ async fn subtitle_translate(app: &Arc<App>, request: &Value) -> Answer {
     o.lines_key = text(get("linesKey"));
     o.partial = get("partial") == &json!(true);
     let event = request.get("id").cloned().unwrap_or(json!(0));
-    let result = translate(app, o, listener_id(request.get("id")), Some(event)).await?;
+    let result = translate_with_kind(app, o, lid, Some(event), ListenerKind::Player).await?;
     let field = |name: &str| result.get(name).cloned().unwrap_or(Value::Null);
     if result.get("partial").is_some_and(truthy) {
         return Ok(json!({ "partial": true, "engine": text(&field("engine")), "failed": field("failed"), "lines": field("lines") }));

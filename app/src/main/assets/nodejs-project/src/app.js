@@ -90,6 +90,7 @@ function switchView(name) {
   if(name==='history'){name='library';showLibraryTab('history')}
   if(name!=='player'&&typeof finishSpaceHold==='function')finishSpaceHold(false);
   const current=$('.view.active')?.id?.replace(/View$/,''),main=document.querySelector('main');
+  if(current==='player'&&name!=='player')releaseLocalAiAfterPlayer();
   if(name==='player'&&current&&current!=='player'){viewBeforePlayer=current;scrollBeforePlayer=main.scrollTop}
   document.body.classList.toggle('player-mode',name==='player');
   $$('.view').forEach(v => v.classList.toggle('active', v.id === `${name}View`));
@@ -1161,9 +1162,11 @@ async function translateSubtitleTrack(provider='cloud',manual=false){
 const translationButtons=new Map(),translationEpisodes=new Map();let translationRun=0,translating=null;
 const TRANSLATION_CANCELLED=/번역을 취소했습니다/;
 function cancelButtonRun(button){const run=Number(button.dataset.run);if(!run||!translationButtons.has(run))return false;window.lilac.cancelTranslation(run).catch(()=>{});return true}
-// The player closed: its translations stop (what they translated is kept, so reopening goes on from there) and the
-// local AI model leaves memory, unless the video goes on on a cast device or another translation still uses it.
-function releaseLocalAiAfterPlayer(){if(typeof castingThis==='function'&&castingThis())return;const runs=[...translationButtons.keys()];Promise.allSettled(runs.map(run=>window.lilac.cancelTranslation(run))).then(()=>window.lilac.releaseLocalAi?.()).catch(()=>{})}
+// The player closed: its translations (including Whisper live and next-episode prepare) stop (what they translated is
+// kept, so reopening goes on from there) and the local AI model leaves memory, unless the video goes on on a cast
+// device or a background download translation still uses it.
+let releaseLocalAiStamp=0;
+function releaseLocalAiAfterPlayer(){if(typeof castingThis==='function'&&castingThis())return;const now=Date.now();if(now-releaseLocalAiStamp<250)return;releaseLocalAiStamp=now;const whisperIds=typeof cancelWhisperForPlayerClose==='function'?cancelWhisperForPlayerClose():[];const runs=[...new Set([...translationButtons.keys(),...whisperIds])];Promise.allSettled(runs.map(run=>window.lilac.cancelTranslation(run))).then(()=>window.lilac.releaseLocalAi?.()).catch(()=>{})}
 function cancelOtherEpisodeTranslations(){const episode=subtitleStoreKey();for(const [run,key] of translationEpisodes)if(key!==episode)window.lilac.cancelTranslation(run).catch(()=>{})}
 // A translation for the episode on screen is running: its progress stays in the subtitle state line.
 const translatingNow=()=>translating?.requestId===playbackRequestId;

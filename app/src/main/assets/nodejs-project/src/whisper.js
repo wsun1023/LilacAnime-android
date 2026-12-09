@@ -142,6 +142,14 @@ window.lilac.onTranslateProgress(({ id, lines }) => {
   applyWhisperTranslations(run);
 });
 function stopWhisperLive(run) { const live = run?.live; if (!live) return; live.provider = null; if (live.id) window.lilac.cancelTranslation(live.id).catch(() => {}); }
+function cancelWhisperForPlayerClose() {
+  const ids = [...whisperLiveRuns.keys()];
+  if (whisperRun) {
+    stopWhisperLive(whisperRun);
+    window.lilac.whisperCancel?.();
+  }
+  return ids;
+}
 // The player moved: recognition (and the live translation) go on from there when it is a part not done yet.
 $('#video').addEventListener('seeked', () => {
   if (!whisperRunning()) return;

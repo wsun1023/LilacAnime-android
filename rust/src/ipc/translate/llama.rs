@@ -121,13 +121,19 @@ pub fn stop_if_idle(app: &App) {
     }
 }
 
-/// The player closed (its translation canceled first): the model leaves memory now instead of half a minute later,
-/// unless a translation that nobody canceled still uses it. Whether it was stopped.
+/// The player closed: cancels player-owned translations (current episode, Whisper live, next-episode pre-translation)
+/// and unloads the local model immediately unless a background download translation still uses it.
 pub fn release_unused(app: &App) -> bool {
+    super::run::cancel_player_runs(app);
     if super::run::any_running(app) {
         return false;
     }
-    stop(app);
+    let s = state(app);
+    s.generation.fetch_add(1, Ordering::SeqCst);
+    s.idle.fetch_add(1, Ordering::SeqCst);
+    s.server.lock().take();
+    // Always notify Kotlin to stop any lingering :localai process (even if still mid-init before `server` was stored).
+    app.bridge.send("/localai/stop", json!({}));
     true
 }
 
@@ -233,7 +239,7 @@ struct Started {
     smooth: &'static str,
 }
 
-async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: u64, status: &(dyn Fn(String) + Sync)) -> Result<Started, Failure> {
+async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: u64, abort: &crate::ipc::subsync::Abort, status: &(dyn Fn(String) + Sync)) -> Result<Started, Failure> {
     static DEVICE_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)using device \S+ \(([^\r\n]+?)\)(?:\s+\(\d|\s*$)").unwrap());
     static DEVICE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"using device \S+ \(([^)]+)\)").unwrap());
     static ARCH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)Hexagon Arch version (v\d+)").unwrap());
@@ -291,6 +297,9 @@ async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: 
         }
         None => json!({ "args": args, "env": env }),
     };
+    if abort.is() || state(app).generation.load(Ordering::SeqCst) != generation {
+        return Err(Failure { message: "번역을 취소했습니다.".into(), aborted: true, ..Default::default() });
+    }
     let started = bridge(app, "/localai/start", body).await.map_err(Failure::plain)?;
     let run_id = started.get("runId").filter(|v| truthy(v)).map(|v| js_string(Some(v)));
     let (true, Some(run_id)) = (started.get("ok").is_some_and(truthy), run_id) else {
@@ -318,9 +327,9 @@ async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: 
     let begun = Instant::now();
     let mut told = false;
     loop {
-        if state(app).generation.load(Ordering::SeqCst) != generation {
+        if abort.is() || state(app).generation.load(Ordering::SeqCst) != generation {
             let _ = bridge(app, "/localai/stop", json!({})).await;
-            return Err(Failure { message: "다른 번역을 시작해 이 모델 불러오기를 멈췄습니다.".into(), aborted: true, ..Default::default() });
+            return Err(Failure { message: if abort.is() { "번역을 취소했습니다.".into() } else { "다른 번역을 시작해 이 모델 불러오기를 멈췄습니다.".into() }, aborted: true, ..Default::default() });
         }
         let st = bridge(app, "/localai/status", json!({ "runId": run_id, "logOffset": offset }))
             .await
@@ -389,19 +398,34 @@ async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: 
             told = true;
             status("Vulkan GPU 셰이더 준비 중 (최초 1회, 잠시 걸려요)".into());
         }
-        tokio::time::sleep(Duration::from_millis(450)).await;
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(450)) => {}
+            _ = abort.wait() => {}
+        }
     }
 }
 
 /// start(): the server for this model (the running one when it still answers), loaded the Snapdragon way.
-async fn start(app: &Arc<App>, model: &Value, status: &(dyn Fn(String) + Sync)) -> Result<Server, String> {
+async fn start(app: &Arc<App>, model: &Value, abort: &crate::ipc::subsync::Abort, status: &(dyn Fn(String) + Sync)) -> Result<Server, String> {
+    if abort.is() {
+        return Err("번역을 취소했습니다.".into());
+    }
     let s = state(app);
     let file = local::path_of(app, model);
-    let _one = s.start.lock().await;
+    let _one = tokio::select! {
+        guard = s.start.lock() => guard,
+        _ = abort.wait() => return Err("번역을 취소했습니다.".into()),
+    };
+    if abort.is() {
+        return Err("번역을 취소했습니다.".into());
+    }
     let running = s.server.lock().clone();
     // (Started before 재생 중 GPU 부하 줄이기 changed: loaded again with the new setting.)
     if let Some(server) = running.filter(|r| r.model == file && r.smooth == smooth_on(app, r.backend)) {
         if healthy(app, server.port, 1200).await {
+            if abort.is() {
+                return Err("번역을 취소했습니다.".into());
+            }
             touch(app);
             return Ok(server);
         }
@@ -413,18 +437,25 @@ async fn start(app: &Arc<App>, model: &Value, status: &(dyn Fn(String) + Sync)) 
     }
     let generation = s.generation.load(Ordering::SeqCst);
     s.loading.store(true, Ordering::SeqCst);
-    let result = start_android(app, model, &file, generation, status).await;
+    let result = start_android(app, model, &file, generation, abort, status).await;
     s.loading.store(false, Ordering::SeqCst);
     let server = result?;
+    if abort.is() || s.generation.load(Ordering::SeqCst) != generation {
+        let _ = bridge(app, "/localai/stop", json!({})).await;
+        return Err("번역을 취소했습니다.".into());
+    }
     *s.server.lock() = Some(server.clone());
     touch(app);
     Ok(server)
 }
 
-async fn start_android(app: &Arc<App>, model: &Value, file: &Path, generation: u64, status: &(dyn Fn(String) + Sync)) -> Result<Server, String> {
+async fn start_android(app: &Arc<App>, model: &Value, file: &Path, generation: u64, abort: &crate::ipc::subsync::Abort, status: &(dyn Fn(String) + Sync)) -> Result<Server, String> {
     let s = state(app);
     status("로컬 AI 엔진 확인 중".into());
     let hw = local::hardware(app).await;
+    if abort.is() || s.generation.load(Ordering::SeqCst) != generation {
+        return Err("번역을 취소했습니다.".into());
+    }
     if !hw.get("supported").is_some_and(truthy) {
         return Err("로컬 AI는 64비트(arm64-v8a) 안드로이드 기기에서만 사용할 수 있습니다.".into());
     }
@@ -433,7 +464,7 @@ async fn start_android(app: &Arc<App>, model: &Value, file: &Path, generation: u
     let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
     let threads = gen_setting(app).get("threads").map_or_else(|| ((cpus as f64 * 0.75).floor() as usize).clamp(4, 6).to_string(), Value::to_string);
     if local::engine_of(model) == "litert" {
-        return start_litert(app, model, file, &hw, &threads, generation, status).await;
+        return start_litert(app, model, file, &hw, &threads, generation, abort, status).await;
     }
     let env_or = |key: &str, name: &str| hw.get(key).filter(|v| truthy(v)).map(|v| js_string(Some(v))).or_else(|| std::env::var(name).ok().filter(|v| !v.is_empty())).unwrap_or_default();
     let hex_dir = env_or("hexagonDir", "LILAC_HEXAGON_DIR");
@@ -515,7 +546,7 @@ async fn start_android(app: &Arc<App>, model: &Value, file: &Path, generation: u
             continue;
         }
         status(step.status.into());
-        match launch(app, file, step, &threads, generation, status).await {
+        match launch(app, file, step, &threads, generation, abort, status).await {
             Ok(done) => {
                 started = Some(done);
                 break;
@@ -657,7 +688,7 @@ fn litert_steps(model: &Value, hw: &Value, guard: &Map<String, Value>, accel: &s
     Ok(steps)
 }
 
-async fn start_litert(app: &Arc<App>, model: &Value, file: &Path, hw: &Value, threads: &str, generation: u64, status: &(dyn Fn(String) + Sync)) -> Result<Server, String> {
+async fn start_litert(app: &Arc<App>, model: &Value, file: &Path, hw: &Value, threads: &str, generation: u64, abort: &crate::ipc::subsync::Abort, status: &(dyn Fn(String) + Sync)) -> Result<Server, String> {
     if !hw.get("litert").is_some_and(truthy) {
         return Err("이 기기에서는 LiteRT-LM을 쓸 수 없습니다.".into());
     }
@@ -680,7 +711,7 @@ async fn start_litert(app: &Arc<App>, model: &Value, file: &Path, hw: &Value, th
         if device != "cpu" {
             litert_mark(app, &key, "trying");
         }
-        match launch(app, file, step, threads, generation, status).await {
+        match launch(app, file, step, threads, generation, abort, status).await {
             Ok(done) => {
                 if device != "cpu" {
                     litert_mark(app, &key, "good");
@@ -987,7 +1018,10 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
     let total = job.texts.len();
     (job.progress)(0, total);
     loop {
-        let server = match start(app, &model, job.status).await {
+        if job.abort.is() {
+            return Ok(translated.load(Ordering::SeqCst));
+        }
+        let server = match start(app, &model, job.abort, job.status).await {
             Ok(server) => server,
             Err(error) if translated.load(Ordering::SeqCst) == 0 => return Err(error),
             Err(_) => return Ok(translated.load(Ordering::SeqCst)),
@@ -1012,19 +1046,21 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
                 body["stream"] = json!(false);
                 body
             };
+            struct BusyGuard<'a>(&'a AtomicUsize);
+            impl Drop for BusyGuard<'_> {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
             async move {
                 s.busy.fetch_add(1, Ordering::SeqCst);
-                let result = async {
-                    let response = super::cloud::client().post(format!("http://127.0.0.1:{}/v1/chat/completions", server.port)).timeout(Duration::from_secs(120)).json(&body).send().await.map_err(|e| if e.is_timeout() { "The operation was aborted due to timeout".to_string() } else { "fetch failed".to_string() })?;
-                    if !response.status().is_success() {
-                        return Err(format!("{} HTTP {}", engine_name, response.status().as_u16()));
-                    }
-                    let root: Value = response.json().await.map_err(|e| e.to_string())?;
-                    Ok(root.pointer("/choices/0/message/content").filter(|v| truthy(v)).map(|v| js_string(Some(v))).unwrap_or_default())
+                let _guard = BusyGuard(&s.busy);
+                let response = super::cloud::client().post(format!("http://127.0.0.1:{}/v1/chat/completions", server.port)).timeout(Duration::from_secs(120)).json(&body).send().await.map_err(|e| if e.is_timeout() { "The operation was aborted due to timeout".to_string() } else { "fetch failed".to_string() })?;
+                if !response.status().is_success() {
+                    return Err(format!("{} HTTP {}", engine_name, response.status().as_u16()));
                 }
-                .await;
-                s.busy.fetch_sub(1, Ordering::SeqCst);
-                result
+                let root: Value = response.json().await.map_err(|e| e.to_string())?;
+                Ok(root.pointer("/choices/0/message/content").filter(|v| truthy(v)).map(|v| js_string(Some(v))).unwrap_or_default())
             }
         };
         // fatal: stop and report; crash: this GPU/NPU server died, load the next way and go on.
@@ -1055,6 +1091,9 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
                 apply_gen(&mut body, &gen);
                 let mut result = Ok(String::new());
                 for attempt in 0..3 {
+                    if job.abort.is() {
+                        break;
+                    }
                     let mut asked = body.clone();
                     if attempt > 0 {
                         // Asked again the same way, a model gives the same answer (LiteRT-LM samples with a fixed
@@ -1063,7 +1102,11 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
                         asked["temperature"] = json!(warmer);
                         asked["seed"] = json!(attempt);
                     }
-                    result = ask(asked, source).await.map(|out| clean(&out, source));
+                    let asked_res = tokio::select! {
+                        r = ask(asked, source) => r,
+                        _ = job.abort.wait() => break,
+                    };
+                    result = asked_res.map(|out| clean(&out, source));
                     let Ok(text) = &mut result else { break };
                     if language_input && LETTER.is_match(text) && !HANGUL.is_match(text) {
                         text.clear();
@@ -1071,6 +1114,9 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
                     if !text.is_empty() && !kana_left(text) {
                         break;
                     }
+                }
+                if job.abort.is() {
+                    break;
                 }
                 match result {
                     Ok(text) if !text.is_empty() => {

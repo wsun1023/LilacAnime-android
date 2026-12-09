@@ -112,7 +112,11 @@ class LocalAiService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
-        terminateEngine()
+        Thread({
+            terminateEngine()
+            try { Thread.sleep(200) } catch (_: InterruptedException) {}
+            Process.killProcess(Process.myPid())
+        }, "LilacLlamaDestroy").start()
     }
 
     private fun writeStatus(path: String, runId: String, running: Boolean, exited: Boolean, exitCode: Int, error: String) {

@@ -146,7 +146,15 @@ impl FilterOk for Result<Value, String> {
     }
 }
 
-async fn prepare_episode(app: &Arc<App>, request: &Value, provider: &str) {
+async fn prepare_episode(app: &Arc<App>, request: &Value, provider: &str, epoch: u64, key: &str) {
+    let stale = || run::player_epoch(app) != epoch;
+    let drop_key = || {
+        app.ipc.translate.prepare.prepared.lock().remove(key);
+    };
+    if stale() {
+        drop_key();
+        return;
+    }
     let get = |name: &str| request.get(name).unwrap_or(&Value::Null);
     let anime = get("anime").clone();
     let item = get("item").clone();
@@ -158,6 +166,10 @@ async fn prepare_episode(app: &Arc<App>, request: &Value, provider: &str) {
         return;
     }
     let (tracks, referer) = episode_tracks(app, &item, &anime, other_sites).await;
+    if stale() {
+        drop_key();
+        return;
+    }
     // A Korean track is what the episode opens with: nothing to translate ahead.
     if tracks.iter().any(is_korean) {
         return;
@@ -169,13 +181,30 @@ async fn prepare_episode(app: &Arc<App>, request: &Value, provider: &str) {
             return;
         }
     }
+    if stale() {
+        drop_key();
+        return;
+    }
     let jimaku = text(get("jimaku"));
     let Some(picked) = resolve(app, &tracks, &referer, &anime, number, &jimaku).await else { return };
+    if stale() {
+        drop_key();
+        return;
+    }
     let from = text(picked.file.get("path").unwrap_or(&Value::Null));
     let context = run::translation_context(app, &anime, &title).await;
+    if stale() {
+        drop_key();
+        return;
+    }
     let mut options = run::Options::new(std::path::PathBuf::from(&from), title, provider.to_string(), context);
     options.any_side = true;
-    let Ok(result) = run::translate(app, options, None, None).await else { return };
+    let Ok(result) = run::translate_with_kind(app, options, None, None, run::ListenerKind::Prepare).await else {
+        if stale() {
+            drop_key();
+        }
+        return;
+    };
     if truthy(get("sync")) && result.get("path").is_some_and(truthy) && !result.get("failed").is_some_and(truthy) {
         let name = if picked.jimaku { "Jimaku".to_string() } else { picked.value.get("label").filter(|l| truthy(l)).map(|l| js_string(Some(l))).unwrap_or_else(|| "자막".into()) };
         let engine = text(result.get("engine").unwrap_or(&Value::Null));
@@ -213,13 +242,14 @@ pub fn prepare(app: &Arc<App>, request: &Value) -> Answer {
     if !anime.get("id").is_some_and(truthy) || provider.is_empty() {
         return Ok(json!(false));
     }
-    if !app.ipc.translate.prepare.prepared.lock().insert(key) {
+    if !app.ipc.translate.prepare.prepared.lock().insert(key.clone()) {
         return Ok(json!(false));
     }
+    let epoch = run::player_epoch(app);
     let (app, request, provider) = (app.clone(), request.clone(), provider.to_string());
     tokio::spawn(async move {
         let _turn = app.ipc.translate.prepare.turn.lock().await;
-        prepare_episode(&app, &request, &provider).await;
+        prepare_episode(&app, &request, &provider, epoch, &key).await;
     });
     Ok(json!(true))
 }
