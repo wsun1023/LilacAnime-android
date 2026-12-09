@@ -1,5 +1,7 @@
 package com.lilac.anime.android
 
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -241,8 +243,31 @@ class LocalAiManager(private val appContext: Context) {
         return JSONObject().put("ok", true).put("runId", runId)
     }
 
+    /**
+     * Why the :localai process [pid] went away, from Android's own record (Android 11+): "low_memory" (lmkd or the
+     * system reclaimed it), "killed" (SIGKILL with no reason given, often memory as well), "crash" (a native abort or
+     * signal such as SIGABRT from GGML_ABORT or SIGSEGV in a GPU driver) or "" when unknown.
+     */
+    private fun exitReasonOf(pid: Int): String {
+        if (pid <= 0 || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return ""
+        return try {
+            val am = appContext.getSystemService(ActivityManager::class.java) ?: return ""
+            val info = am.getHistoricalProcessExitReasons(appContext.packageName, pid, 1).firstOrNull() ?: return ""
+            when (info.reason) {
+                ApplicationExitInfo.REASON_LOW_MEMORY -> "low_memory"
+                ApplicationExitInfo.REASON_CRASH, ApplicationExitInfo.REASON_CRASH_NATIVE -> "crash"
+                ApplicationExitInfo.REASON_SIGNALED -> if (info.status == 9) "killed" else "crash"
+                else -> ""
+            }
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     fun status(body: JSONObject): JSONObject {
         val reqRunId = body.optString("runId", "")
+        // logTail > 0: the last logTail bytes of the log instead of the chunk at logOffset (for a crash's last lines).
+        val logTail = body.optLong("logTail", 0L).coerceAtLeast(0L)
         val reqOffset = body.optLong("logOffset", 0L).coerceAtLeast(0L)
 
         val logFile: File?
@@ -269,15 +294,16 @@ class LocalAiManager(private val appContext: Context) {
         if (logFile != null && logFile.exists()) {
             try {
                 val len = logFile.length()
-                if (len > reqOffset) {
-                    val toRead = (len - reqOffset).coerceAtMost(65536L).toInt()
+                val from = if (logTail > 0) (len - logTail.coerceAtMost(65536L)).coerceAtLeast(0L) else reqOffset
+                if (len > from) {
+                    val toRead = (len - from).coerceAtMost(65536L).toInt()
                     val buf = ByteArray(toRead)
                     RandomAccessFile(logFile, "r").use { raf ->
-                        raf.seek(reqOffset)
+                        raf.seek(from)
                         val r = raf.read(buf)
                         if (r > 0) {
                             logChunk = String(buf, 0, r, Charsets.UTF_8)
-                            nextOffset = reqOffset + r
+                            nextOffset = from + r
                         }
                     }
                 }
@@ -303,12 +329,23 @@ class LocalAiManager(private val appContext: Context) {
         }
 
         val binderDead = serviceConnected && (remoteBinder?.isBinderAlive == false)
-        val killedBySystem = !exited && (serviceDied || binderDead)
-        if (killedBySystem) {
+        val died = !exited && (serviceDied || binderDead)
+        // A process that died without writing its status either crashed (GGML_ABORT, a GPU driver fault) or was
+        // killed for memory: only the second is killedBySystem, so a crash is not reported as "out of memory".
+        val exitReason = if (died) exitReasonOf(pid) else ""
+        val crashed = died && exitReason == "crash"
+        val killedBySystem = died && !crashed
+        if (died) {
             running = false
             exited = true
-            exitCode = -9
-            if (error.isEmpty()) error = "Process terminated by Android system (possible OOM or crash)"
+            exitCode = if (crashed) -6 else -9
+            if (error.isEmpty()) {
+                error = when (exitReason) {
+                    "crash" -> "native crash"
+                    "low_memory" -> "killed by Android for low memory"
+                    else -> "Process terminated by Android system (possible OOM or crash)"
+                }
+            }
         }
 
         return JSONObject()
@@ -319,6 +356,8 @@ class LocalAiManager(private val appContext: Context) {
             .put("exited", exited)
             .put("exitCode", exitCode)
             .put("killedBySystem", killedBySystem)
+            .put("crashed", crashed)
+            .put("exitReason", exitReason)
             .put("error", error)
             .put("logChunk", logChunk)
             .put("logOffset", nextOffset)

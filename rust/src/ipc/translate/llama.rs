@@ -25,6 +25,8 @@ struct Server {
     template: String,
     run_id: String,
     engine: &'static str,
+    /// The Step it was loaded with ("opencl", "hexagon-nohost", "cpu", "litert-gpu", ...).
+    backend: &'static str,
 }
 
 #[derive(Default)]
@@ -158,6 +160,7 @@ impl Failure {
 }
 
 struct Started {
+    backend: &'static str,
     port: u16,
     run_id: String,
     device: String,
@@ -177,7 +180,10 @@ async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: 
     static VK_ERR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)VK_ERROR_|ggml_vulkan|vk::|vulkan.*(failed|error)|shader|pipeline").unwrap());
     static ERROR_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i) E |error|failed|abort|assert|invalid|exception").unwrap());
     let port = free_port();
-    let mut args: Vec<String> = ["-m", &file.to_string_lossy(), "--host", "127.0.0.1", "--port", &port.to_string(), "-c", "2048", "-np", &PARALLEL.to_string(), "-t", threads, "-b", "512", "-ub", "256", "-ctk", "q8_0", "-ctv", "q8_0", "--jinja", "--no-webui", "-lv", "4"]
+    // Adreno OpenCL's flash attention has no direct q8_0 path: it dequantizes the GPU-resident cache into temporary
+    // buffers on every step, which is slow and crashed the server mid-translation. A 2048-token f16 cache is small.
+    let kv = if step.backend.starts_with("opencl") { "f16" } else { "q8_0" };
+    let mut args: Vec<String> = ["-m", &file.to_string_lossy(), "--host", "127.0.0.1", "--port", &port.to_string(), "-c", "2048", "-np", &PARALLEL.to_string(), "-t", threads, "-b", "512", "-ub", "256", "-ctk", kv, "-ctv", kv, "--jinja", "--no-webui", "-lv", "4"]
         .iter()
         .map(|s| s.to_string())
         .collect();
@@ -257,7 +263,7 @@ async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: 
                 }
             }
             if step.litert.is_some() {
-                return Ok(Started { port, run_id, device: step.label.into(), layers: 0.0, total: 0.0 });
+                return Ok(Started { backend: step.backend, port, run_id, device: step.label.into(), layers: 0.0, total: 0.0 });
             }
             let hex = step.backend.starts_with("hexagon");
             let ocl = step.backend.starts_with("opencl");
@@ -275,7 +281,7 @@ async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: 
             } else {
                 String::new()
             };
-            return Ok(Started { port, run_id, device, layers: if hex || ocl || vk { layers } else { 0.0 }, total });
+            return Ok(Started { backend: step.backend, port, run_id, device, layers: if hex || ocl || vk { layers } else { 0.0 }, total });
         }
         if begun.elapsed() > Duration::from_millis(step.timeout) {
             let _ = bridge(app, "/localai/stop", json!({})).await;
@@ -474,7 +480,7 @@ async fn start_android(app: &Arc<App>, model: &Value, file: &Path, generation: u
         let _ = bridge(app, "/localai/stop", json!({})).await;
         return Err("다른 번역을 시작해 이 모델 불러오기를 멈췄습니다.".into());
     }
-    Ok(Server { port: started.port, model: file.to_path_buf(), template, run_id: started.run_id, engine: "llama" })
+    Ok(Server { port: started.port, model: file.to_path_buf(), template, run_id: started.run_id, engine: "llama", backend: started.backend })
 }
 
 /// litert-accel.json: per "<backend>:<model file>", how LiteRT-LM's NPU/GPU went ("trying" while loading, then "good" or
@@ -607,7 +613,7 @@ async fn start_litert(app: &Arc<App>, model: &Value, file: &Path, hw: &Value, th
         let _ = bridge(app, "/localai/stop", json!({})).await;
         return Err("다른 번역을 시작해 이 모델 불러오기를 멈췄습니다.".into());
     }
-    Ok(Server { port: started.port, model: file.to_path_buf(), template: String::new(), run_id: started.run_id, engine: "litert" })
+    Ok(Server { port: started.port, model: file.to_path_buf(), template: String::new(), run_id: started.run_id, engine: "litert", backend: started.backend })
 }
 
 fn now() -> f64 {
@@ -795,24 +801,43 @@ pub struct Lines<'a> {
     pub pick: &'a (dyn Fn() -> Option<usize> + Sync),
 }
 
-/// translateLines(): every line once, two at a time (one on LiteRT-LM); failed lines are left out.
+/// The last line of a llama-server log that says what went wrong (a GGML_ABORT, an OpenCL error, ...).
+fn error_line(log: &str) -> Option<String> {
+    static ERROR_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i) E |error|failed|abort|assert|invalid|exception").unwrap());
+    log.lines().map(str::trim).filter(|l| !l.is_empty()).rev().find(|l| ERROR_LINE.is_match(l)).map(|l| l.chars().take(200).collect())
+}
+
+/// Whether the log shows the server crashed by itself (an assert, an abort, a driver error) rather than being killed.
+fn crashed_in_log(log: &str) -> bool {
+    static CRASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)GGML_ASSERT|GGML_ABORT|ggml_opencl: .*error|\berror -?\d+ at \S+:\d+|Fatal signal|SIGSEGV|SIGABRT|SIGBUS|terminate called|VK_ERROR_DEVICE_LOST").unwrap());
+    CRASH.is_match(log)
+}
+
+/// What the user calls the device a backend runs on, for "… stopped, loading again another way".
+fn backend_name(backend: &str) -> &'static str {
+    if backend.starts_with("opencl") {
+        "Adreno GPU(OpenCL)"
+    } else if backend.starts_with("hexagon") {
+        "Hexagon NPU"
+    } else if backend.starts_with("vulkan") {
+        "Vulkan GPU"
+    } else {
+        "가속기"
+    }
+}
+
+/// translateLines(): every line once, two at a time (one on LiteRT-LM); failed lines are left out. A GPU/NPU server
+/// that crashes mid-way is not tried again this session: the model is loaded the next way (down to the CPU) and the
+/// lines it was answering are asked again.
 pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, String> {
     static LETTER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{L}").unwrap());
     static HANGUL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Hangul}").unwrap());
     let list = local::models(app);
     let model = list.iter().find(|m| m["id"] == json!(job.model_id)).or_else(|| list.iter().find(|m| m["installed"] == json!(true))).cloned();
     let Some(model) = model else { return Err("로컬 AI 모델이 없습니다. 설정 > 자막 자동 번역에서 모델을 받아 주세요.".into()) };
-    let server = start(app, &model, job.status).await?;
     let file = local::path_of(app, &model);
-    let language_input = translation_input(&model, &server.template);
-    if !server.template.is_empty() && model.get("translationOnly").is_some_and(truthy) != language_template(&server.template) {
-        let mut run = run_of(app, &file).as_object().cloned().unwrap_or_default();
-        run.insert("languageTemplate".into(), json!(language_template(&server.template)));
-        save_run(app, &file, Value::Object(run));
-    }
     let characters: Vec<Value> = job.context.get("characters").and_then(Value::as_array).cloned().unwrap_or_default();
     let names = character_terms(&characters);
-    let kind = if model.get("inputMode") == Some(&json!("chat")) { "chat" } else { model_kind(&model, &server.template) };
     let e4b = is_gemma_4_e4b(&model);
     let cast: Vec<String> = characters
         .iter()
@@ -827,101 +852,141 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
     let custom = model.get("customPrompt").filter(|v| truthy(v)).map(|v| js_string(Some(v)));
     let configured = model.get("sourceLanguage").filter(|v| truthy(v)).map(|v| js_string(Some(v))).unwrap_or_else(|| "auto".into());
     let s = state(app);
-    let engine_name = if server.engine == "litert" { "LiteRT-LM" } else { "llama.cpp" };
-    let ask = |body: Value, source: &str| {
-        let body = {
-            let mut body = body;
-            body["max_tokens"] = json!(512.min(48 + source.encode_utf16().count() * 3));
-            body["stream"] = json!(false);
-            body
-        };
-        async move {
-            s.busy.fetch_add(1, Ordering::SeqCst);
-            let result = async {
-                let response = super::cloud::client().post(format!("http://127.0.0.1:{}/v1/chat/completions", server.port)).timeout(Duration::from_secs(120)).json(&body).send().await.map_err(|e| if e.is_timeout() { "The operation was aborted due to timeout".to_string() } else { "fetch failed".to_string() })?;
-                if !response.status().is_success() {
-                    return Err(format!("{} HTTP {}", engine_name, response.status().as_u16()));
-                }
-                let root: Value = response.json().await.map_err(|e| e.to_string())?;
-                Ok(root.pointer("/choices/0/message/content").filter(|v| truthy(v)).map(|v| js_string(Some(v))).unwrap_or_default())
-            }
-            .await;
-            s.busy.fetch_sub(1, Ordering::SeqCst);
-            result
-        }
-    };
-    let (done, fatal, translated) = (AtomicUsize::new(0), Mutex::new(None::<String>), AtomicUsize::new(0));
+    let (done, translated) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    // Lines whose answer a crashed server never gave: the next server asks them first.
+    let redo = Mutex::new(Vec::<usize>::new());
     let total = job.texts.len();
     (job.progress)(0, total);
-    let worker = || async {
-        while fatal.lock().is_none() && !job.abort.is() {
-            let Some(index) = (job.pick)() else { break };
-            let source = &job.texts[index];
-            let body = if language_input {
-                json!({ "messages": [{ "role": "user", "content": source }], "temperature": 0, "chat_template_kwargs": { "type": "text", "source_lang_code": source_language(source, &configured), "target_lang_code": "ko" } })
-            } else if let Some(prompt) = &custom {
-                static SLOT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{(text|source_lang|target_lang)\}").unwrap());
-                let content = SLOT.replace_all(prompt, |c: &regex::Captures| match &c[1] {
-                    "text" => source.clone(),
-                    "source_lang" => source_language(source, &configured),
-                    _ => "ko".into(),
-                });
-                json!({ "messages": [{ "role": "user", "content": content }], "temperature": 0.3 })
-            } else {
-                let mut terms = terms_for(source, &names);
-                terms.extend(speaker_terms(source, &characters));
-                let before: Vec<String> = job.texts[index.saturating_sub(2)..index].to_vec();
-                request(source, &terms, kind, &before, &cast, job.rules, e4b)
-            };
-            let mut result = Ok(String::new());
-            for attempt in 0..3 {
-                let mut asked = body.clone();
-                if attempt > 0 && kind == "jako" {
-                    asked["temperature"] = json!(0.5);
-                }
-                result = ask(asked, source).await.map(|out| clean(&out, source));
-                let Ok(text) = &mut result else { break };
-                if language_input && LETTER.is_match(text) && !HANGUL.is_match(text) {
-                    text.clear();
-                }
-                if !text.is_empty() && !kana_left(text) {
-                    break;
-                }
-            }
-            match result {
-                Ok(text) if !text.is_empty() => {
-                    translated.fetch_add(1, Ordering::SeqCst);
-                    (job.on_line)(index, text);
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    let st = bridge(app, "/localai/status", json!({ "runId": server.run_id, "logOffset": 0 })).await.ok();
-                    if st.as_ref().is_some_and(|st| st.get("exited").is_some_and(truthy)) {
-                        let st = st.unwrap_or_default();
-                        *s.server.lock() = None;
-                        *fatal.lock() = Some(if st.get("killedBySystem").is_some_and(truthy) {
-                            format!("기기 메모리 부족으로 로컬 AI가 종료되었습니다. {}", smaller_advice(app, &model, "다른 앱을 닫는 것"))
-                        } else {
-                            let why = st.get("error").filter(|v| truthy(v)).map(|v| js_string(Some(v))).unwrap_or_else(|| format!("code {}", js_string(st.get("exitCode"))));
-                            format!("로컬 AI({engine_name})가 예기치 않게 종료되었습니다 ({why}).")
-                        });
-                    }
-                    if s.server.lock().is_none() {
-                        fatal.lock().get_or_insert(error);
-                    }
-                }
-            }
-            touch(app);
-            (job.progress)(done.fetch_add(1, Ordering::SeqCst) + 1, total);
+    loop {
+        let server = match start(app, &model, job.status).await {
+            Ok(server) => server,
+            Err(error) if translated.load(Ordering::SeqCst) == 0 => return Err(error),
+            Err(_) => return Ok(translated.load(Ordering::SeqCst)),
+        };
+        let language_input = translation_input(&model, &server.template);
+        if !server.template.is_empty() && model.get("translationOnly").is_some_and(truthy) != language_template(&server.template) {
+            let mut run = run_of(app, &file).as_object().cloned().unwrap_or_default();
+            run.insert("languageTemplate".into(), json!(language_template(&server.template)));
+            save_run(app, &file, Value::Object(run));
         }
-    };
-    // LiteRT-LM's engine answers one request at a time.
-    let parallel = if server.engine == "litert" { 1 } else { PARALLEL };
-    futures_util::future::join_all((0..parallel).map(|_| worker())).await;
-    let fatal = fatal.into_inner();
-    match fatal {
-        Some(error) if translated.load(Ordering::SeqCst) == 0 => Err(error),
-        _ => Ok(translated.load(Ordering::SeqCst)),
+        let kind = if model.get("inputMode") == Some(&json!("chat")) { "chat" } else { model_kind(&model, &server.template) };
+        let engine_name = if server.engine == "litert" { "LiteRT-LM" } else { "llama.cpp" };
+        let accelerated = server.engine == "llama" && server.backend != "cpu";
+        let ask = |body: Value, source: &str| {
+            let body = {
+                let mut body = body;
+                body["max_tokens"] = json!(512.min(48 + source.encode_utf16().count() * 3));
+                body["stream"] = json!(false);
+                body
+            };
+            async move {
+                s.busy.fetch_add(1, Ordering::SeqCst);
+                let result = async {
+                    let response = super::cloud::client().post(format!("http://127.0.0.1:{}/v1/chat/completions", server.port)).timeout(Duration::from_secs(120)).json(&body).send().await.map_err(|e| if e.is_timeout() { "The operation was aborted due to timeout".to_string() } else { "fetch failed".to_string() })?;
+                    if !response.status().is_success() {
+                        return Err(format!("{} HTTP {}", engine_name, response.status().as_u16()));
+                    }
+                    let root: Value = response.json().await.map_err(|e| e.to_string())?;
+                    Ok(root.pointer("/choices/0/message/content").filter(|v| truthy(v)).map(|v| js_string(Some(v))).unwrap_or_default())
+                }
+                .await;
+                s.busy.fetch_sub(1, Ordering::SeqCst);
+                result
+            }
+        };
+        // fatal: stop and report; crash: this GPU/NPU server died, load the next way and go on.
+        let (fatal, crash) = (Mutex::new(None::<String>), Mutex::new(None::<String>));
+        let worker = || async {
+            while fatal.lock().is_none() && crash.lock().is_none() && !job.abort.is() {
+                let next = redo.lock().pop();
+                let Some(index) = next.or_else(|| (job.pick)()) else { break };
+                let source = &job.texts[index];
+                let body = if language_input {
+                    json!({ "messages": [{ "role": "user", "content": source }], "temperature": 0, "chat_template_kwargs": { "type": "text", "source_lang_code": source_language(source, &configured), "target_lang_code": "ko" } })
+                } else if let Some(prompt) = &custom {
+                    static SLOT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{(text|source_lang|target_lang)\}").unwrap());
+                    let content = SLOT.replace_all(prompt, |c: &regex::Captures| match &c[1] {
+                        "text" => source.clone(),
+                        "source_lang" => source_language(source, &configured),
+                        _ => "ko".into(),
+                    });
+                    json!({ "messages": [{ "role": "user", "content": content }], "temperature": 0.3 })
+                } else {
+                    let mut terms = terms_for(source, &names);
+                    terms.extend(speaker_terms(source, &characters));
+                    let before: Vec<String> = job.texts[index.saturating_sub(2)..index].to_vec();
+                    request(source, &terms, kind, &before, &cast, job.rules, e4b)
+                };
+                let mut result = Ok(String::new());
+                for attempt in 0..3 {
+                    let mut asked = body.clone();
+                    if attempt > 0 && kind == "jako" {
+                        asked["temperature"] = json!(0.5);
+                    }
+                    result = ask(asked, source).await.map(|out| clean(&out, source));
+                    let Ok(text) = &mut result else { break };
+                    if language_input && LETTER.is_match(text) && !HANGUL.is_match(text) {
+                        text.clear();
+                    }
+                    if !text.is_empty() && !kana_left(text) {
+                        break;
+                    }
+                }
+                match result {
+                    Ok(text) if !text.is_empty() => {
+                        translated.fetch_add(1, Ordering::SeqCst);
+                        (job.on_line)(index, text);
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        let st = bridge(app, "/localai/status", json!({ "runId": server.run_id, "logTail": 16384 })).await.ok();
+                        if let Some(st) = st.filter(|st| st.get("exited").is_some_and(truthy)) {
+                            {
+                                let mut current = s.server.lock();
+                                if current.as_ref().is_some_and(|c| c.run_id == server.run_id) {
+                                    *current = None;
+                                }
+                            }
+                            let log = st.get("logChunk").map(|v| js_string(Some(v))).unwrap_or_default();
+                            let crashed = st.get("crashed").is_some_and(truthy) || crashed_in_log(&log);
+                            if st.get("killedBySystem").is_some_and(truthy) && !crashed {
+                                *fatal.lock() = Some(format!("기기 메모리 부족으로 로컬 AI가 종료되었습니다. {}", smaller_advice(app, &model, "다른 앱을 닫는 것")));
+                            } else {
+                                let why = error_line(&log).or_else(|| st.get("error").filter(|v| truthy(v)).map(|v| js_string(Some(v)))).unwrap_or_else(|| format!("code {}", js_string(st.get("exitCode"))));
+                                if accelerated {
+                                    redo.lock().push(index);
+                                    crash.lock().get_or_insert(why);
+                                    continue;
+                                }
+                                *fatal.lock() = Some(format!("로컬 AI({engine_name})가 예기치 않게 종료되었습니다 ({why})."));
+                            }
+                        }
+                        if s.server.lock().is_none() {
+                            fatal.lock().get_or_insert(error);
+                        }
+                    }
+                }
+                touch(app);
+                (job.progress)(done.fetch_add(1, Ordering::SeqCst) + 1, total);
+            }
+        };
+        // LiteRT-LM's engine answers one request at a time.
+        let parallel = if server.engine == "litert" { 1 } else { PARALLEL };
+        futures_util::future::join_all((0..parallel).map(|_| worker())).await;
+        if let Some(fatal) = fatal.into_inner() {
+            return if translated.load(Ordering::SeqCst) == 0 { Err(fatal) } else { Ok(translated.load(Ordering::SeqCst)) };
+        }
+        if crash.into_inner().is_none() || job.abort.is() {
+            return Ok(translated.load(Ordering::SeqCst));
+        }
+        if server.backend.starts_with("opencl") {
+            s.opencl_failed.store(true, Ordering::SeqCst);
+        } else if server.backend.starts_with("hexagon") {
+            s.hexagon_failed.store(true, Ordering::SeqCst);
+        } else if server.backend.starts_with("vulkan") {
+            s.vulkan_failed.store(true, Ordering::SeqCst);
+        }
+        (job.status)(format!("{}에서 로컬 AI가 멈춰 다른 방식으로 다시 불러오는 중", backend_name(server.backend)));
     }
 }
 
@@ -932,6 +997,16 @@ mod tests {
         assert_eq!(super::clean("```text\n안녕<|im_end|>\n```", "こんにちは"), "안녕");
         assert_eq!(super::clean("앞 <target>안녕</target> 뒤", "x"), "안녕");
         assert_eq!(super::clean("하나\n둘\n셋", "a\nb"), "둘\n셋");
+    }
+
+    #[test]
+    fn crash_logs() {
+        let opencl = "srv  update_slots: id 0 | task 3 | prompt processing\nggml_opencl: clEnqueueNDRangeKernel error -5 at ggml-opencl.cpp:9120\n";
+        assert!(super::crashed_in_log(opencl));
+        assert_eq!(super::error_line(opencl).as_deref(), Some("ggml_opencl: clEnqueueNDRangeKernel error -5 at ggml-opencl.cpp:9120"));
+        assert!(super::crashed_in_log("/ggml/src/ggml-backend.cpp:1234: GGML_ASSERT(x) failed"));
+        assert!(!super::crashed_in_log("srv  log_server_r: request: POST /v1/chat/completions 127.0.0.1 200"));
+        assert_eq!(super::backend_name("opencl-safe"), "Adreno GPU(OpenCL)");
     }
 
     #[test]
