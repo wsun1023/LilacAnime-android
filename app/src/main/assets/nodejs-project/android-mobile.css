@@ -38,6 +38,12 @@ html.android body::after {
   transition: background-color .24s ease-out;
 }
 
+html.android .sidebar {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
 @media (min-width: 861px) {
   html.android .sidebar,
   html.android .topbar {
@@ -169,6 +175,7 @@ html.android .rail-arrow {
     background-color: var(--bg) !important;
     backdrop-filter: none !important;
     -webkit-app-region: no-drag !important;
+    touch-action: none;
   }
 
   html.android .sidebar .brand,

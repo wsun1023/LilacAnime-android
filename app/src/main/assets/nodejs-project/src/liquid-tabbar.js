@@ -158,7 +158,7 @@
   if (typeof ResizeObserver === 'function') new ResizeObserver(() => relayout()).observe(nav);
 
   /* ---- 누르기·끌기 ---- */
-  let pid = null, dragging = false, startX = 0, grabOffset = 0, swallowClick = false, hover = null;
+  let pid = null, glassPress = false, dragging = false, startX = 0, grabOffset = 0, swallowClick = false, swallowTimer = 0, hover = null;
 
   function nearest(centerX) {
     let best = null, bestD = Infinity;
@@ -176,24 +176,55 @@
   }
   const tick = ms => { try { navigator.vibrate && navigator.vibrate(ms); } catch {} };
   const navX = clientX => clientX - nav.getBoundingClientRect().left;
+  function armSwallow() {
+    swallowClick = true;
+    clearTimeout(swallowTimer);
+    swallowTimer = setTimeout(() => { swallowClick = false; }, 400);
+  }
+  function overTarget(target, ev) {
+    if (!target || !ev) return false;
+    if (typeof ev.clientX === 'number' && typeof ev.clientY === 'number') {
+      const r = target.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        return ev.clientX >= r.left && ev.clientX <= r.right &&
+          ev.clientY >= r.top - 16 && ev.clientY <= r.bottom + 16;
+      }
+      const hit = document.elementFromPoint(ev.clientX, ev.clientY);
+      return hit instanceof Node && target.contains(hit);
+    }
+    return ev.target instanceof Node && target.contains(ev.target);
+  }
+
+  // Android WebView에서 꾹 누르면 텍스트 선택·contextmenu·pointercancel이 발생하고 click이 생략된다.
+  nav.addEventListener('contextmenu', e => e.preventDefault());
+  nav.addEventListener('touchstart', e => {
+    if (e.cancelable && e.target.closest('.nav')) e.preventDefault();
+  }, { passive: false });
 
   nav.addEventListener('pointerdown', e => {
-    if (!enabled() || e.button > 0 || !e.isPrimary || pid != null) return;
+    if (e.button > 0 || !e.isPrimary || pid != null) return;
     const btn = e.target.closest('.nav');
     if (!btn) return;
+    swallowClick = false;
+    clearTimeout(swallowTimer);
     pid = e.pointerId;
+    glassPress = enabled();
     dragging = false;
     startX = e.clientX;
-    // 누르는 순간 렌즈가 떠올라 누른 탭으로 간다.
-    sidebar.classList.add('lg-pressing');
-    setHover(btn);
-    S.tl = 1;
-    S.tx = btn.offsetLeft; S.tw = btn.offsetWidth;
-    kick();
+    if (glassPress) {
+      // 누르는 순간 렌즈가 떠올라 누른 탭으로 간다.
+      sidebar.classList.add('lg-pressing');
+      setHover(btn);
+      S.tl = 1;
+      S.tx = btn.offsetLeft; S.tw = btn.offsetWidth;
+      kick();
+    } else {
+      hover = btn;
+    }
   });
 
-  nav.addEventListener('pointermove', e => {
-    if (e.pointerId !== pid) return;
+  addEventListener('pointermove', e => {
+    if (e.pointerId !== pid || !glassPress) return;
     if (!dragging) {
       if (Math.abs(e.clientX - startX) < 6) return;
       dragging = true;
@@ -209,35 +240,43 @@
     setHover(target);
     if (target) S.tw = target.offsetWidth;
     kick();
-  });
+  }, true);
 
-  function release(commit, upTarget) {
+  function release(commit, ev) {
     if (pid == null) return;
     try { nav.releasePointerCapture(pid); } catch {}
     pid = null;
     const target = hover;
+    const wasGlass = glassPress;
     const wasDragging = dragging;
+    glassPress = false;
     dragging = false;
-    sidebar.classList.remove('lg-pressing');
-    setHover(null);
-    S.tl = 0;
+    if (wasGlass) {
+      sidebar.classList.remove('lg-pressing');
+      setHover(null);
+      S.tl = 0;
+    } else {
+      hover = null;
+    }
+    const tapped = !wasDragging && overTarget(target, ev);
     if (wasDragging) {
       // 끌기 뒤에 오는 진짜 click은 처음 누른 탭으로 가버리므로 막고, 고른 탭을 직접 누른다.
-      swallowClick = true;
-      setTimeout(() => { swallowClick = false; }, 350);
+      armSwallow();
       if (commit && target && !target.classList.contains('active')) { tick(8); target.click(); }
+    } else if (commit && tapped) {
+      // 꾹 누른 뒤 떼면 브라우저 click이 생략되므로 직접 눌러 전환한다(뒤이은 신뢰 click은 중복 방지).
+      armSwallow();
+      target.click();
     }
-    // 그냥 탭: 누른 탭 위에서 뗐을 때만 그 탭으로(뒤이은 click이 화면을 바꾼다). 밖에서 뗐으면 원래 탭으로 돌아간다.
-    const tapped = !wasDragging && target && upTarget instanceof Node && target.contains(upTarget);
-    moveTo(commit && target && (wasDragging || tapped) ? target : activeTab(), false);
+    if (wasGlass) moveTo(commit && target && (wasDragging || tapped) ? target : activeTab(), false);
   }
 
   // 손가락이 바 밖에서 떨어져도 놓친 적이 없도록 window에서 받는다.
-  addEventListener('pointerup', e => { if (e.pointerId === pid) release(true, e.target); }, true);
+  addEventListener('pointerup', e => { if (e.pointerId === pid) release(true, e); }, true);
   addEventListener('pointercancel', e => { if (e.pointerId === pid) release(false); }, true);
   addEventListener('blur', () => release(false));
   nav.addEventListener('click', e => {
-    if (swallowClick && e.isTrusted) { e.stopImmediatePropagation(); e.preventDefault(); swallowClick = false; }
+    if (swallowClick && e.isTrusted) { e.stopImmediatePropagation(); e.preventDefault(); swallowClick = false; clearTimeout(swallowTimer); }
   }, true);
 
   requestAnimationFrame(relayout);
