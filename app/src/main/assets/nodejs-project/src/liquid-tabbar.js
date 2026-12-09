@@ -1,7 +1,9 @@
-/* 리퀴드 글래스 하단 탭 바 (Android, 폭 860px 이하, body.glass).
-   선택된 탭 아래에 유리 구슬(bead) 하나가 스프링으로 미끄러져 다니고, 바를 누른 채 좌우로 끌면
-   구슬이 손가락을 따라오며 커지고(렌즈) 아래 아이콘을 굴절시킨다. 손을 떼면 가장 가까운 탭으로 이동한다.
-   모양은 glass.css의 .lg-bead 규칙이 정한다. 글래스가 꺼져 있거나 넓은 화면이면 구슬이 숨겨져 아무 일도 하지 않는다. */
+/* 리퀴드 글래스 하단 탭 바 (Android, 폭 860px 이하, body.glass). iOS 26 탭 바처럼:
+   - 바 가장자리가 그 아래 화면을 굴절시키고(SVG 변위 필터, 바의 ::before),
+   - 선택된 탭 아래 무채색 알약(bead)이 스프링으로 미끄러지며,
+   - 탭을 누르는 순간 알약이 맑은 렌즈로 부풀어 아이콘 위로 떠오르고, 끄는 동안 손가락을 따라가며 아래를 확대·굴절시킨다.
+     손을 떼면 가장 가까운 탭으로 가라앉는다.
+   모양은 glass.css가 정한다. 글래스가 꺼져 있거나 넓은 화면이면 구슬이 숨겨져 아무 일도 하지 않는다. */
 (() => {
   'use strict';
   if (!document.documentElement.classList.contains('android')) return;
@@ -16,86 +18,87 @@
   bead.setAttribute('aria-hidden', 'true');
   nav.prepend(bead);
 
-  /* ---- 굴절 필터: 구슬 크기에 맞춘 변위 맵(가운데는 확대, 가장자리는 휘어짐). Chromium만 backdrop-filter:url()을 지원하고,
-     못 쓰면 glass.css의 일반 blur 선언이 그대로 남는다. ---- */
+  /* ---- 굴절 필터 두 개: 렌즈(가운데 확대 + 가장자리 휨)와 바(가장자리만 휨).
+     Chromium만 backdrop-filter:url()을 지원하고, 못 쓰면 glass.css의 일반 blur 선언이 남는다. ---- */
   const SVGNS = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(SVGNS, 'svg');
   svg.setAttribute('width', '0');
   svg.setAttribute('height', '0');
   svg.setAttribute('aria-hidden', 'true');
   svg.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden;pointer-events:none';
-  svg.innerHTML =
-    '<filter id="lgRefract" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">' +
-    '<feImage id="lgRefractMap" x="0" y="0" result="map" preserveAspectRatio="none"/>' +
-    '<feDisplacementMap in="SourceGraphic" in2="map" scale="0" xChannelSelector="R" yChannelSelector="G" result="bent"/>' +
-    '<feGaussianBlur in="bent" stdDeviation="0.35"/>' +
+  const filterMarkup = id =>
+    `<filter id="${id}" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">` +
+    '<feImage x="0" y="0" result="map" preserveAspectRatio="none"/>' +
+    '<feDisplacementMap in="SourceGraphic" in2="map" scale="0" xChannelSelector="R" yChannelSelector="G"/>' +
     '</filter>';
+  svg.innerHTML = filterMarkup('lgRefract') + filterMarkup('lgBarRefract');
   document.body.appendChild(svg);
-  const feImage = svg.querySelector('#lgRefractMap');
-  const feDisp = svg.querySelector('feDisplacementMap');
-  let mapKey = '';
+  const lensFx = { img: svg.querySelector('#lgRefract feImage'), disp: svg.querySelector('#lgRefract feDisplacementMap'), key: '' };
+  const barFx = { img: svg.querySelector('#lgBarRefract feImage'), disp: svg.querySelector('#lgBarRefract feDisplacementMap'), key: '' };
 
-  function buildMap(w, h) {
+  // 알약 모양 변위 맵. mag: 가운데 확대 정도(0이면 확대 없음), edge: 가장자리 굴절 띠 폭(px).
+  function buildMap(fx, w, h, mag, edge) {
     w = Math.max(8, Math.round(w)); h = Math.max(8, Math.round(h));
-    const key = w + 'x' + h;
-    if (key === mapKey) return;
-    mapKey = key;
+    const key = `${w}x${h}`;
+    if (key === fx.key) return;
+    fx.key = key;
     const c = document.createElement('canvas');
     c.width = w; c.height = h;
     const ctx = c.getContext('2d');
     const img = ctx.createImageData(w, h);
-    const r = Math.min(w, h) / 2;          // 알약 모양 반지름
-    const edge = Math.min(14, r * 0.8);    // 가장자리 굴절 띠 폭
+    const r = Math.min(w, h) / 2;
+    edge = Math.min(edge, r * 0.9);
     const cx = w / 2, cy = h / 2;
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
-        // 둥근 사각형까지의 부호 거리(안쪽이 음수)
-        const qx = Math.abs(x + 0.5 - cx) - (w / 2 - r);
-        const qy = Math.abs(y + 0.5 - cy) - (h / 2 - r);
-        const outside = Math.hypot(Math.max(qx, 0), Math.max(qy, 0));
-        const sd = outside + Math.min(Math.max(qx, qy), 0) - r;
-        const depth = Math.min(1, Math.max(0, -sd / edge)); // 0: 테두리, 1: 안쪽
-        const rim = 1 - depth * depth * (3 - 2 * depth);    // 테두리에서 강하게
-        // 가운데를 향하는 방향(정규화)
-        let nx = (x + 0.5 - cx) / (w / 2), ny = (y + 0.5 - cy) / (h / 2);
-        // 확대: 바깥쪽 픽셀이 안쪽을 샘플링 → 선형 성분. 테두리: 더 세게 안쪽으로.
-        const mag = 0.28 + rim * 0.72;
-        const dx = -nx * mag, dy = -ny * mag;
+        const px = x + 0.5 - cx, py = y + 0.5 - cy;
+        const qx = Math.abs(px) - (w / 2 - r);
+        const qy = Math.abs(py) - (h / 2 - r);
+        const sd = Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
+        const t = Math.min(1, Math.max(0, -sd / edge));       // 0: 테두리, 1: 안쪽
+        const rim = Math.pow(1 - t, 2.2);                     // 볼록 렌즈처럼 테두리에서 급하게
+        // 테두리의 법선 방향(가장 가까운 둥근 모서리 중심에서 바깥으로)
+        let nx = Math.max(qx, 0) * Math.sign(px), ny = Math.max(qy, 0) * Math.sign(py);
+        if (qx <= 0 && qy <= 0) { if (qx > qy) { nx = Math.sign(px); ny = 0; } else { nx = 0; ny = Math.sign(py); } }
+        const nl = Math.hypot(nx, ny) || 1;
+        nx /= nl; ny /= nl;
+        // 바깥 픽셀이 안쪽을 샘플링하면 확대·휨이 된다.
+        const dx = -(px / (w / 2)) * mag - nx * rim * (1 - mag);
+        const dy = -(py / (h / 2)) * mag - ny * rim * (1 - mag);
         const i = (y * w + x) * 4;
-        img.data[i] = Math.round(127.5 + dx * 127.5);
-        img.data[i + 1] = Math.round(127.5 + dy * 127.5);
+        img.data[i] = Math.round(127.5 + Math.max(-1, Math.min(1, dx)) * 127.5);
+        img.data[i + 1] = Math.round(127.5 + Math.max(-1, Math.min(1, dy)) * 127.5);
         img.data[i + 2] = 128;
         img.data[i + 3] = 255;
       }
     }
     ctx.putImageData(img, 0, 0);
-    feImage.setAttribute('width', w);
-    feImage.setAttribute('height', h);
-    feImage.setAttribute('href', c.toDataURL());
+    fx.img.setAttribute('width', w);
+    fx.img.setAttribute('height', h);
+    fx.img.setAttribute('href', c.toDataURL());
+  }
+
+  function buildBarMap() {
+    const w = sidebar.offsetWidth, h = sidebar.offsetHeight;
+    if (!w || !h) return;
+    buildMap(barFx, w, h, 0, 18);
+    barFx.disp.setAttribute('scale', '26');
   }
 
   /* ---- 스프링 ---- */
   const S = { x: 0, w: 0, vx: 0, vw: 0, tx: 0, tw: 0, lens: 0, vl: 0, tl: 0 };
   let raf = 0, last = 0, placed = false;
 
-  function enabled() {
-    return getComputedStyle(bead).display !== 'none';
-  }
-
-  function geom(btn) {
-    return { x: btn.offsetLeft, w: btn.offsetWidth };
-  }
+  const enabled = () => getComputedStyle(bead).display !== 'none';
 
   function step(now) {
     const dt = Math.min(0.032, (now - (last || now)) / 1000) || 0.016;
     last = now;
-    const k = dragging ? 520 : 300, d = dragging ? 38 : 26; // 끌 때는 더 단단히 따라온다
-    const ax = k * (S.tx - S.x) - d * S.vx;
-    const aw = k * (S.tw - S.w) - d * S.vw;
-    const al = 380 * (S.tl - S.lens) - 30 * S.vl;
-    S.vx += ax * dt; S.x += S.vx * dt;
-    S.vw += aw * dt; S.w += S.vw * dt;
-    S.vl += al * dt; S.lens += S.vl * dt;
+    const k = dragging ? 600 : 260, d = dragging ? 42 : 24;  // 놓을 때는 살짝 지나쳤다 돌아온다
+    S.vx += (k * (S.tx - S.x) - d * S.vx) * dt; S.x += S.vx * dt;
+    S.vw += (k * (S.tw - S.w) - d * S.vw) * dt; S.w += S.vw * dt;
+    const kl = S.tl > S.lens ? 520 : 300, dl = S.tl > S.lens ? 26 : 22;
+    S.vl += (kl * (S.tl - S.lens) - dl * S.vl) * dt; S.lens += S.vl * dt;
     render();
     const settled = Math.abs(S.tx - S.x) < 0.2 && Math.abs(S.vx) < 2 && Math.abs(S.tw - S.w) < 0.2 &&
       Math.abs(S.vw) < 2 && Math.abs(S.tl - S.lens) < 0.002 && Math.abs(S.vl) < 0.02;
@@ -107,27 +110,24 @@
     }
     raf = requestAnimationFrame(step);
   }
-
-  function kick() { if (!raf) raf = requestAnimationFrame(step); }
+  const kick = () => { if (!raf) raf = requestAnimationFrame(step); };
 
   function render() {
-    // 속도만큼 늘어나고 눌리는 젤리 느낌. 렌즈일 때는 전체가 부풀어 오른다.
-    const v = Math.max(-1, Math.min(1, S.vx / 1400));
-    const stretch = Math.abs(v) * 0.22;
-    const grow = 1 + S.lens * 0.16;
-    const sx = grow * (1 + stretch);
-    const sy = grow * (1 - stretch * 0.55) + S.lens * 0.08;
+    // 렌즈는 옆으로 조금, 위아래로 많이 부풀어 바 밖으로 튀어나온다. 움직이는 속도만큼 늘어나고 눌린다.
+    const v = Math.max(-1, Math.min(1, S.vx / 1600));
+    const stretch = Math.abs(v) * 0.18;
+    const L = Math.max(-0.2, S.lens);
+    const sx = (1 + L * 0.22) * (1 + stretch);
+    const sy = (1 + L * 0.38) * (1 - stretch * 0.6);
     bead.style.width = S.w.toFixed(2) + 'px';
     bead.style.transform = `translate3d(${S.x.toFixed(2)}px,0,0) scale(${sx.toFixed(4)},${sy.toFixed(4)})`;
-    bead.style.setProperty('--lg-lens', Math.max(0, Math.min(1, S.lens)).toFixed(3));
-    feDisp.setAttribute('scale', (S.lens * 18 + 4).toFixed(1));
+    lensFx.disp.setAttribute('scale', (Math.max(0, S.lens) * 16).toFixed(1));
   }
 
   function moveTo(btn, instant) {
     if (!btn || !enabled()) return;
-    const g = geom(btn);
-    S.tx = g.x; S.tw = g.w;
-    buildMap(g.w, btn.offsetHeight);
+    S.tx = btn.offsetLeft; S.tw = btn.offsetWidth;
+    buildMap(lensFx, btn.offsetWidth, btn.offsetHeight, 0.18, 14);
     if (instant || !placed) {
       S.x = S.tx; S.w = S.tw; S.vx = S.vw = 0; placed = true;
       render();
@@ -137,13 +137,14 @@
   }
 
   const activeTab = () => nav.querySelector('.nav.active') || tabs()[0];
-  const syncToActive = instant => { if (!dragging) moveTo(activeTab(), instant); };
+  const syncToActive = instant => { if (pid == null) moveTo(activeTab(), instant); };
+  const relayout = () => { placed = false; barFx.key = ''; lensFx.key = ''; if (enabled()) { buildBarMap(); syncToActive(true); } };
 
   // 탭은 app.js의 switchView가 .active로 바꾼다. 어떤 경로로 바뀌든 구슬이 따라간다.
   new MutationObserver(muts => {
-    if (muts.some(m => m.target !== bead)) syncToActive(false);
-  }).observe(nav, { subtree: true, attributes: true, attributeFilter: ['class'] });
-  // 글래스 켜고 끄기, 화면 회전, 플레이어에서 돌아올 때 바가 다시 그려지는 경우.
+    if (muts.some(m => m.target !== bead && m.attributeName === 'class' &&
+      (m.oldValue || '').includes('active') !== m.target.classList.contains('active'))) syncToActive(false);
+  }).observe(nav, { subtree: true, attributes: true, attributeFilter: ['class'], attributeOldValue: true });
   // body 클래스는 스크롤 중에도 바뀌므로(ott-scrolled) 바 모양에 영향을 주는 것만 본다.
   const bodySig = () => ['glass', 'light', 'player-mode'].map(c => document.body.classList.contains(c) ? 1 : 0).join('');
   let lastSig = bodySig();
@@ -151,15 +152,13 @@
     const sig = bodySig();
     if (sig === lastSig) return;
     lastSig = sig;
-    placed = false;
-    requestAnimationFrame(() => syncToActive(true));
+    requestAnimationFrame(relayout);
   }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
-  addEventListener('resize', () => { placed = false; mapKey = ''; syncToActive(true); });
-  if (typeof ResizeObserver === 'function') new ResizeObserver(() => { placed = false; syncToActive(true); }).observe(nav);
+  addEventListener('resize', relayout);
+  if (typeof ResizeObserver === 'function') new ResizeObserver(() => relayout()).observe(nav);
 
-  /* ---- 끌어서 고르기 ---- */
-  let dragging = false, pressed = null, startX = 0, grabOffset = 0, pid = null, swallowClick = false;
-  let hover = null;
+  /* ---- 누르기·끌기 ---- */
+  let pid = null, dragging = false, startX = 0, grabOffset = 0, swallowClick = false, hover = null;
 
   function nearest(centerX) {
     let best = null, bestD = Infinity;
@@ -169,72 +168,77 @@
     }
     return best;
   }
-
   function setHover(btn) {
     if (btn === hover) return;
     if (hover) hover.classList.remove('lg-hover');
     hover = btn;
     if (hover) hover.classList.add('lg-hover');
   }
-
-  function navX(clientX) { return clientX - nav.getBoundingClientRect().left; }
+  const tick = ms => { try { navigator.vibrate && navigator.vibrate(ms); } catch {} };
+  const navX = clientX => clientX - nav.getBoundingClientRect().left;
 
   nav.addEventListener('pointerdown', e => {
-    if (!enabled() || e.button > 0 || !e.isPrimary) return;
-    pressed = e.target.closest('.nav');
-    if (!pressed) return;
+    if (!enabled() || e.button > 0 || !e.isPrimary || pid != null) return;
+    const btn = e.target.closest('.nav');
+    if (!btn) return;
     pid = e.pointerId;
+    dragging = false;
     startX = e.clientX;
-    // 구슬 위를 잡았으면 잡은 지점을 유지, 아니면 구슬 가운데가 손가락으로 온다.
-    const x = navX(e.clientX);
-    grabOffset = (x >= S.x && x <= S.x + S.w) ? x - S.x : S.w / 2;
-  });
-
-  nav.addEventListener('pointermove', e => {
-    if (e.pointerId !== pid || !pressed) return;
-    if (!dragging) {
-      if (Math.abs(e.clientX - startX) < 8) return;
-      dragging = true;
-      try { nav.setPointerCapture(pid); } catch {}
-      sidebar.classList.add('lg-dragging');
-      S.tl = 1;
-      if (navigator.vibrate) try { navigator.vibrate(8); } catch {}
-    }
-    const maxX = nav.clientWidth - S.w;
-    const x = navX(e.clientX) - grabOffset;
-    // 양 끝에서는 고무줄처럼 덜 따라간다.
-    S.tx = x < 0 ? x / 3 : x > maxX ? maxX + (x - maxX) / 3 : x;
-    const target = nearest(S.tx + S.w / 2);
-    if (target && target !== hover && hover && navigator.vibrate) try { navigator.vibrate(4); } catch {}
-    setHover(target);
-    if (target) { S.tw = target.offsetWidth; }
+    // 누르는 순간 렌즈가 떠올라 누른 탭으로 간다.
+    sidebar.classList.add('lg-pressing');
+    setHover(btn);
+    S.tl = 1;
+    S.tx = btn.offsetLeft; S.tw = btn.offsetWidth;
     kick();
   });
 
-  function release(commit) {
+  nav.addEventListener('pointermove', e => {
+    if (e.pointerId !== pid) return;
+    if (!dragging) {
+      if (Math.abs(e.clientX - startX) < 6) return;
+      dragging = true;
+      try { nav.setPointerCapture(pid); } catch {}
+      const x = navX(startX);
+      grabOffset = (x >= S.x && x <= S.x + S.w) ? x - S.x : S.w / 2;
+    }
+    const maxX = nav.clientWidth - S.w;
+    const x = navX(e.clientX) - grabOffset;
+    S.tx = x < 0 ? x / 3 : x > maxX ? maxX + (x - maxX) / 3 : x;   // 양 끝은 고무줄처럼
+    const target = nearest(S.tx + S.w / 2);
+    if (target && hover && target !== hover) tick(5);
+    setHover(target);
+    if (target) S.tw = target.offsetWidth;
+    kick();
+  });
+
+  function release(commit, upTarget) {
     if (pid == null) return;
     try { nav.releasePointerCapture(pid); } catch {}
     pid = null;
-    if (dragging) {
-      const target = hover || activeTab();
-      dragging = false;
-      sidebar.classList.remove('lg-dragging');
-      setHover(null);
-      S.tl = 0;
-      swallowClick = true; // 끌기 뒤에 오는 click은 처음 누른 탭으로 가버리므로 막는다.
+    const target = hover;
+    const wasDragging = dragging;
+    dragging = false;
+    sidebar.classList.remove('lg-pressing');
+    setHover(null);
+    S.tl = 0;
+    if (wasDragging) {
+      // 끌기 뒤에 오는 진짜 click은 처음 누른 탭으로 가버리므로 막고, 고른 탭을 직접 누른다.
+      swallowClick = true;
       setTimeout(() => { swallowClick = false; }, 350);
-      if (commit && target && !target.classList.contains('active')) target.click();
-      moveTo(commit ? target : activeTab(), false);
+      if (commit && target && !target.classList.contains('active')) { tick(8); target.click(); }
     }
-    pressed = null;
+    // 그냥 탭: 누른 탭 위에서 뗐을 때만 그 탭으로(뒤이은 click이 화면을 바꾼다). 밖에서 뗐으면 원래 탭으로 돌아간다.
+    const tapped = !wasDragging && target && upTarget instanceof Node && target.contains(upTarget);
+    moveTo(commit && target && (wasDragging || tapped) ? target : activeTab(), false);
   }
 
-  nav.addEventListener('pointerup', e => { if (e.pointerId === pid) release(true); });
-  nav.addEventListener('pointercancel', e => { if (e.pointerId === pid) release(false); });
+  // 손가락이 바 밖에서 떨어져도 놓친 적이 없도록 window에서 받는다.
+  addEventListener('pointerup', e => { if (e.pointerId === pid) release(true, e.target); }, true);
+  addEventListener('pointercancel', e => { if (e.pointerId === pid) release(false); }, true);
+  addEventListener('blur', () => release(false));
   nav.addEventListener('click', e => {
     if (swallowClick && e.isTrusted) { e.stopImmediatePropagation(); e.preventDefault(); swallowClick = false; }
   }, true);
 
-  // 처음 배치: 레이아웃과 글래스 클래스가 잡힌 뒤.
-  requestAnimationFrame(() => syncToActive(true));
+  requestAnimationFrame(relayout);
 })();
