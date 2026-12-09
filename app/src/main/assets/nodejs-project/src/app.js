@@ -1619,7 +1619,7 @@ const CLOUD_FIELDS={
 };
 function renderTranslationSettings(value,message,messageFor){
   translationSettings=value||translationSettings;renderLocalAi(value);if(!value)return;
-  $('#geminiDownloads').checked=value.translateDownloads===true;$('#prepareNextCloud').checked=value.prepareNextCloud===true;$('#dropCaptions').checked=value.dropCaptions===true;for(const id of ['promptExtra','promptRules'])if(!$(`#${id}`).dataset.dirty)$(`#${id}`).value=value[id]||'';if(value.promptRules)$('.prompt-advanced').open=true;$$('#jimakuTranslateChoices button').forEach(button=>button.classList.toggle('selected',button.dataset.value===(value.jimakuTranslate||'off')));
+  $('#geminiDownloads').checked=value.translateDownloads===true;$('#prepareNextCloud').checked=value.prepareNextCloud===true;$('#dropCaptions').checked=value.dropCaptions===true;$('#gpuSmooth').checked=value.gpuSmooth!==false;for(const id of ['promptExtra','promptRules'])if(!$(`#${id}`).dataset.dirty)$(`#${id}`).value=value[id]||'';if(value.promptRules)$('.prompt-advanced').open=true;$$('#jimakuTranslateChoices button').forEach(button=>button.classList.toggle('selected',button.dataset.value===(value.jimakuTranslate||'off')));
   $$('#cloudChoices button').forEach(button=>button.classList.toggle('selected',button.dataset.value===value.cloud));$$('.cloud-block').forEach(block=>block.classList.toggle('hidden',block.dataset.cloud!==value.cloud));
   $$('#qwenRegionChoices button').forEach(button=>button.classList.toggle('selected',button.dataset.value===value.qwenRegion));
   for(const field of Object.values(CLOUD_FIELDS)){
@@ -1646,7 +1646,7 @@ for(const cloud of Object.keys(CLOUD_FIELDS)){
 $$('#cloudChoices button').forEach(button=>button.onclick=()=>saveTranslation({cloud:button.dataset.value}));
 $$('#qwenRegionChoices button').forEach(button=>button.onclick=()=>saveTranslation({qwenRegion:button.dataset.value}));
 $('#geminiDownloads').onchange=()=>saveTranslation({translateDownloads:$('#geminiDownloads').checked});
-$('#prepareNextCloud').onchange=()=>saveTranslation({prepareNextCloud:$('#prepareNextCloud').checked});$('#dropCaptions').onchange=()=>saveTranslation({dropCaptions:$('#dropCaptions').checked});
+$('#prepareNextCloud').onchange=()=>saveTranslation({prepareNextCloud:$('#prepareNextCloud').checked});$('#dropCaptions').onchange=()=>saveTranslation({dropCaptions:$('#dropCaptions').checked});$('#gpuSmooth').onchange=()=>saveTranslation({gpuSmooth:$('#gpuSmooth').checked});
 // 번역 프롬프트: the boxes keep what is typed (dirty) until 저장, when another setting redraws the page.
 for(const id of ['promptExtra','promptRules'])$(`#${id}`).oninput=event=>{event.target.dataset.dirty='1'};
 async function savePrompt(change,message){
@@ -1768,6 +1768,8 @@ function renderNpuRuntime(value){
 function renderLocalAccel(value){
   const accels=value.best?.installed?value.accels||[]:[],choices=$('#localAccelChoices');
   $('#localAccelBlock').classList.toggle('hidden',accels.length<2);
+  // 재생 중 GPU 부하 줄이기: only where the translation can run on the GPU.
+  $('#gpuSmoothRow').classList.toggle('hidden',!accels.some(accel=>accel.id==='gpu'));
   choices.replaceChildren(...accels.map(accel=>{const button=document.createElement('button'),selected=accel.id===value.accel;button.type='button';button.dataset.value=accel.id;button.className=selected?'selected':'';button.setAttribute('aria-pressed',String(selected));const title=document.createElement('b'),sub=document.createElement('small');title.textContent=accel.label;sub.textContent=accel.sub||'';button.replaceChildren(title,sub);
     button.onclick=async()=>{if(selected)return;try{renderLocalRuntime(await window.lilac.localAiAccel(accel.id));toast(`로컬 번역 가속: ${accel.label}`)}catch(error){toast(`가속 방식을 바꾸지 못했습니다: ${ipcMessage(error)}`)}};return button}));
 }

@@ -347,6 +347,8 @@ pub(crate) fn read(app: &App) -> Map<String, Value> {
     out.insert("localModel".into(), json!(local::installed_model(app, &local_model, &engine)));
     out.insert("prepareNextCloud".into(), json!(get("prepareNextCloud") == &json!(true)));
     out.insert("dropCaptions".into(), json!(get("dropCaptions") == &json!(true)));
+    // 재생 중 GPU 부하 줄이기 (on unless turned off): see llama.rs' GPU_REST.
+    out.insert("gpuSmooth".into(), json!(get("gpuSmooth") != &json!(false)));
     out.insert("promptExtra".into(), text("promptExtra"));
     out.insert("promptRules".into(), text("promptRules"));
     let jimaku = get("jimakuTranslate");
@@ -590,7 +592,7 @@ pub async fn save_settings(app: &App, change: &Map<String, Value>) -> Answer {
     if given("jimakuTranslate").as_str().is_some_and(|v| ["off", "cloud", "local"].contains(&v)) {
         next.insert("jimakuTranslate".into(), given("jimakuTranslate").clone());
     }
-    for name in ["prepareNextCloud", "dropCaptions"] {
+    for name in ["prepareNextCloud", "dropCaptions", "gpuSmooth"] {
         if has(name) {
             next.insert(name.into(), json!(given(name) == &json!(true)));
         }
@@ -757,6 +759,11 @@ pub async fn save_settings(app: &App, change: &Map<String, Value>) -> Answer {
     if let Some(dir) = file.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
+    let smooth_changed = next.get("gpuSmooth") != current.get("gpuSmooth");
     std::fs::write(&file, Value::Object(next).to_string()).map_err(|e| e.to_string())?;
+    // The server keeps the settings it was started with: an idle one stops so the next translation starts it again.
+    if smooth_changed {
+        llama::stop_if_idle(app);
+    }
     Ok(settings(app))
 }

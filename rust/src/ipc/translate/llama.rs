@@ -1,7 +1,7 @@
 //! local-ai.cjs' translation on Android: llama.cpp (.gguf: Hexagon NPU, Adreno OpenCL, Vulkan GPU for Exynos/ARM64,
 //! then the CPU) or LiteRT-LM (.litertlm: Snapdragon/Exynos NPU, GPU, then the CPU) started by the Kotlin side in
 //! :localai (/localai/start|status|stop), one line at a time through the same OpenAI-style server: llama.cpp two lines
-//! at once (one on a GPU, resting between lines), LiteRT-LM one. The server stops half a minute after its last answer,
+//! at once (one on a GPU with 재생 중 GPU 부하 줄이기, resting between lines), LiteRT-LM one. The server stops half a minute after its last answer,
 //! or as soon as the player closes (localai:release).
 
 use super::glossary::{character_terms, speaker_terms, terms_for, Term};
@@ -18,8 +18,9 @@ use std::time::{Duration, Instant};
 
 const PARALLEL: usize = 2;
 const IDLE_STOP: Duration = Duration::from_secs(30);
-/// On a GPU the translation shares the chip with the video and the screen: it goes one line at a time and rests after
-/// each line for this share of the time the line took (at most GPU_REST_MAX), so playback is not starved of GPU time.
+/// 재생 중 GPU 부하 줄이기 (on by default): on a GPU the translation shares the chip with the video and the screen, so
+/// it goes one line at a time and rests after each line for this share of the time the line took (at most
+/// GPU_REST_MAX), so playback is not starved of GPU time.
 const GPU_REST: f64 = 0.5;
 const GPU_REST_MAX: Duration = Duration::from_millis(2000);
 /// The nice value llama-server's threads run at (all of them inherit it): the screen and the video player go first.
@@ -28,6 +29,11 @@ const SERVER_NICE: &str = "4";
 /// Whether this backend runs the model on the GPU (llama.cpp's OpenCL / Vulkan, LiteRT-LM's GPU).
 fn on_gpu(backend: &str) -> bool {
     backend.starts_with("opencl") || backend.starts_with("vulkan") || backend == "litert-gpu"
+}
+
+/// 재생 중 GPU 부하 줄이기 (translation.json's gpuSmooth, on unless turned off).
+fn smooth_setting(app: &App) -> bool {
+    super::read(app).get("gpuSmooth") != Some(&json!(false))
 }
 
 #[derive(Clone)]
@@ -39,6 +45,8 @@ struct Server {
     engine: &'static str,
     /// The Step it was loaded with ("opencl", "hexagon-nohost", "cpu", "litert-gpu", ...).
     backend: &'static str,
+    /// On a GPU with 재생 중 GPU 부하 줄이기 on: one line at a time, resting between lines (GPU_REST).
+    smooth: bool,
 }
 
 #[derive(Default)]
@@ -188,6 +196,7 @@ struct Started {
     device: String,
     layers: f64,
     total: f64,
+    smooth: bool,
 }
 
 async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: u64, status: &(dyn Fn(String) + Sync)) -> Result<Started, Failure> {
@@ -207,10 +216,12 @@ async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: 
     // vulkan-safe runs with flash attention off, and llama.cpp refuses a quantized V cache without it
     // ("quantized V cache requires flash_attn to be enabled"), so it needs f16 as well.
     let kv = if step.backend.starts_with("opencl") || step.backend == "vulkan-safe" { "f16" } else { "q8_0" };
-    // On the GPU the prompt goes in smaller pieces (shorter stretches of GPU work between the video's frames) and the
-    // CPU threads sleep instead of spinning while they wait for the GPU.
+    // On the GPU the CPU threads sleep instead of spinning while they wait for it; with 재생 중 GPU 부하 줄이기 the prompt
+    // also goes in smaller pieces (shorter stretches of GPU work between the video's frames).
     let gpu = on_gpu(step.backend);
-    let (batch, ubatch, poll) = if gpu { ("256", "64", "0") } else { ("512", "256", "50") };
+    let smooth = gpu && smooth_setting(app);
+    let poll = if gpu { "0" } else { "50" };
+    let (batch, ubatch) = if smooth { ("256", "64") } else { ("512", "256") };
     let mut args: Vec<String> = ["-m", &file.to_string_lossy(), "--host", "127.0.0.1", "--port", &port.to_string(), "-c", "2048", "-np", &PARALLEL.to_string(), "-t", threads, "-b", batch, "-ub", ubatch, "--poll", poll, "-ctk", kv, "-ctv", kv, "--jinja", "--no-webui", "-lv", "4"]
         .iter()
         .map(|s| s.to_string())
@@ -218,11 +229,11 @@ async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: 
     args.extend(step.args.iter().cloned());
     let mut env = step.env.clone();
     env.insert("LILAC_THREAD_NICE".into(), json!(SERVER_NICE));
-    if step.backend.starts_with("opencl") {
+    if smooth && step.backend.starts_with("opencl") {
         // opencl_proxy.cpp makes ggml-opencl's command queue a low-priority one (cl_khr_priority_hints): the screen's
         // and the video's GPU work go before it.
         env.insert("LILAC_OCL_QUEUE_PRIORITY".into(), json!("low"));
-    } else if step.backend.starts_with("vulkan") {
+    } else if smooth && step.backend.starts_with("vulkan") {
         // Vulkan has no such hint here: the graph goes to the GPU in more, smaller submissions instead (100 nodes
         // each by default), so the compositor's work gets in between them sooner.
         env.insert("GGML_VK_MAX_NODES_PER_SUBMIT".into(), json!("24"));
@@ -302,7 +313,7 @@ async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: 
                 }
             }
             if step.litert.is_some() {
-                return Ok(Started { backend: step.backend, port, run_id, device: step.label.into(), layers: 0.0, total: 0.0 });
+                return Ok(Started { backend: step.backend, port, run_id, device: step.label.into(), layers: 0.0, total: 0.0, smooth });
             }
             let hex = step.backend.starts_with("hexagon");
             let ocl = step.backend.starts_with("opencl");
@@ -320,7 +331,7 @@ async fn launch(app: &App, file: &Path, step: &Step, threads: &str, generation: 
             } else {
                 String::new()
             };
-            return Ok(Started { backend: step.backend, port, run_id, device, layers: if hex || ocl || vk { layers } else { 0.0 }, total });
+            return Ok(Started { backend: step.backend, port, run_id, device, layers: if hex || ocl || vk { layers } else { 0.0 }, total, smooth });
         }
         if begun.elapsed() > Duration::from_millis(step.timeout) {
             let _ = bridge(app, "/localai/stop", json!({})).await;
@@ -343,7 +354,8 @@ async fn start(app: &Arc<App>, model: &Value, status: &(dyn Fn(String) + Sync)) 
     let file = local::path_of(app, model);
     let _one = s.start.lock().await;
     let running = s.server.lock().clone();
-    if let Some(server) = running.filter(|r| r.model == file) {
+    // (Started before 재생 중 GPU 부하 줄이기 changed: loaded again with the new setting.)
+    if let Some(server) = running.filter(|r| r.model == file && r.smooth == (on_gpu(r.backend) && smooth_setting(app))) {
         if healthy(app, server.port, 1200).await {
             touch(app);
             return Ok(server);
@@ -519,7 +531,7 @@ async fn start_android(app: &Arc<App>, model: &Value, file: &Path, generation: u
         let _ = bridge(app, "/localai/stop", json!({})).await;
         return Err("다른 번역을 시작해 이 모델 불러오기를 멈췄습니다.".into());
     }
-    Ok(Server { port: started.port, model: file.to_path_buf(), template, run_id: started.run_id, engine: "llama", backend: started.backend })
+    Ok(Server { port: started.port, model: file.to_path_buf(), template, run_id: started.run_id, engine: "llama", backend: started.backend, smooth: started.smooth })
 }
 
 /// litert-accel.json: per "<backend>:<model file>", how LiteRT-LM's NPU/GPU went ("trying" while loading, then "good" or
@@ -652,7 +664,7 @@ async fn start_litert(app: &Arc<App>, model: &Value, file: &Path, hw: &Value, th
         let _ = bridge(app, "/localai/stop", json!({})).await;
         return Err("다른 번역을 시작해 이 모델 불러오기를 멈췄습니다.".into());
     }
-    Ok(Server { port: started.port, model: file.to_path_buf(), template: String::new(), run_id: started.run_id, engine: "litert", backend: started.backend })
+    Ok(Server { port: started.port, model: file.to_path_buf(), template: String::new(), run_id: started.run_id, engine: "litert", backend: started.backend, smooth: started.smooth })
 }
 
 fn now() -> f64 {
@@ -911,7 +923,7 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
         let kind = if model.get("inputMode") == Some(&json!("chat")) { "chat" } else { model_kind(&model, &server.template) };
         let engine_name = if server.engine == "litert" { "LiteRT-LM" } else { "llama.cpp" };
         let accelerated = server.engine == "llama" && server.backend != "cpu";
-        let gpu = on_gpu(server.backend);
+        let smooth = server.smooth;
         let ask = |body: Value, source: &str| {
             let body = {
                 let mut body = body;
@@ -1009,13 +1021,13 @@ pub async fn translate_lines(app: &Arc<App>, job: Lines<'_>) -> Result<usize, St
                 }
                 touch(app);
                 (job.progress)(done.fetch_add(1, Ordering::SeqCst) + 1, total);
-                if gpu && !job.abort.is() {
+                if smooth && !job.abort.is() {
                     tokio::time::sleep(begun.elapsed().mul_f64(GPU_REST).min(GPU_REST_MAX)).await;
                 }
             }
         };
-        // LiteRT-LM's engine answers one request at a time; on a GPU one line goes at a time as well (see GPU_REST).
-        let parallel = if server.engine == "litert" || gpu { 1 } else { PARALLEL };
+        // LiteRT-LM's engine answers one request at a time; a smooth GPU one line at a time as well (see GPU_REST).
+        let parallel = if server.engine == "litert" || smooth { 1 } else { PARALLEL };
         futures_util::future::join_all((0..parallel).map(|_| worker())).await;
         if let Some(fatal) = fatal.into_inner() {
             return if translated.load(Ordering::SeqCst) == 0 { Err(fatal) } else { Ok(translated.load(Ordering::SeqCst)) };
