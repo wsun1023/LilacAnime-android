@@ -26,7 +26,7 @@ Python과 Node.js는 빌드에 필요 없습니다(웹 화면은 `app/src/main/a
 ### JDK 17
 - Temurin 17 등 아무 JDK 17 이상을 설치하고 `JAVA_HOME`을 지정합니다.
 - `build-apk.bat`은 `JAVA_HOME`이 없으면 `C:\jdk-17.0.2`, `D:\JAVA` 순서로 찾습니다.
-- JDK 25는 **필요 없습니다.** LiteRT-LM 0.20.1이 Java 25 바이트코드지만, 그걸 읽는 건 AGP 9의 D8이라 실행 JDK와 무관합니다. 다만 앞으로 `.java` 소스나 PC에서 도는 JVM 단위 테스트가 LiteRT-LM 클래스를 직접 쓰게 되면 그때는 JDK 25가 필요합니다.
+- JDK 25는 **필요 없습니다.** (LiteRT-LM 0.20.x는 Java 25 바이트코드지만 지금은 0.19.1(Java 21)을 씁니다. 0.20.x로 올려도) 그걸 읽는 건 AGP 9의 D8이라 실행 JDK와 무관합니다. 다만 앞으로 `.java` 소스나 PC에서 도는 JVM 단위 테스트가 LiteRT-LM 클래스를 직접 쓰게 되면 그때는 JDK 25가 필요합니다.
 
 ### Android SDK
 Android Studio를 설치하거나 command-line tools만 받은 뒤, SDK 경로(보통 `%LOCALAPPDATA%\Android\Sdk`)에 아래를 설치합니다.
@@ -67,7 +67,7 @@ Gradle의 `buildRust` 태스크가 `preBuild` 전에 `cargo ndk -t arm64-v8a -P 
 | `whisper-src/` | whisper.cpp 1.9.6 + ggml b12952 헤더(Whisper JNI를 CMake로 빌드) |
 | `app/src/main/assets/nodejs-project/` | WebView 화면(HTML/JS/CSS) |
 
-Maven에서 받는 것: `litertlm-android:0.20.1`(LiteRT 2.4.1 포함), `litert-npu-runtime-qualcomm`·`-mediatek`·`-google-tensor` 2.4.1(NPU 디스패치), AndroidX, Cast SDK 등. 첫 빌드에 인터넷이 필요합니다.
+Maven에서 받는 것: `litertlm-android:0.19.1`(LiteRT 내장), `litert-npu-runtime-qualcomm`·`-mediatek`·`-google-tensor` 2.3.2(NPU 디스패치), AndroidX, Cast SDK 등. 첫 빌드에 인터넷이 필요합니다.
 
 앱이 실행 중에 받는 것(빌드와 무관): 로컬 AI 모델(Hugging Face), Snapdragon NPU용 QNN 런타임(Maven Central `com.qualcomm.qti:qnn-runtime:2.52.0`, 설정 > 로컬 AI에서 받기 버튼).
 
@@ -148,7 +148,7 @@ keyPassword=...
 | CMake | 지정 없음 | 3.22.1 고정 | 같은 이유 |
 | CMake 인자 | `-DANDROID_STL=c++_shared` | + `-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON` | 16KB 페이지 정렬 |
 | coroutines | 1.9.0 | 1.11.0 | litertlm 의존성에 맞춤 |
-| 새 의존성 | — | `litertlm-android:0.20.1`, `litert-npu-runtime-qualcomm`·`-mediatek`·`-google-tensor:2.4.1` | 로컬 AI LiteRT-LM 엔진, 벤더별 NPU |
+| 새 의존성 | — | `litertlm-android:0.19.1`, `litert-npu-runtime-qualcomm`·`-mediatek`·`-google-tensor:2.3.2` | 로컬 AI LiteRT-LM 엔진, 벤더별 NPU. 0.20.x는 NPU JIT 컴파일을 Kotlin에서 켤 수 없어 0.19.1 유지(계획서 10-8) |
 | Manifest | `libOpenCL`, `libcdsprpc` | + `libvndksupport`, `libOpenCL-pixel`, `libOpenCL-car`, `libenn_public_api_cpp/ndk` | LiteRT GPU, Exynos ENN (MediaTek·Tensor 시스템 NPU 라이브러리는 디스패치 AAR이 Manifest에 합쳐 줌) |
 | ProGuard | — | `com.google.ai.edge.litertlm.**`, `com.google.ai.edge.litert.**` keep | Release(R8)에서 JNI 클래스 보존 |
 

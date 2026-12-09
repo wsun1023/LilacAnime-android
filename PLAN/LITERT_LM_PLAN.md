@@ -304,7 +304,7 @@ LiteRT-LM의 백엔드 우선순위는 **`NPU (Snapdragon / Exynos) → GPU (ML 
   - MediaTek NeuroPilot: `com.google.ai.edge.litert:litert-npu-runtime-mediatek` (Dimensity 7300/8300/9000~9500)
   - Google Tensor: `com.google.ai.edge.litert:litert-npu-runtime-google-tensor` (Pixel)
 
-> 변경: 구현했습니다(10-7). 두 디스패치 모두 2.4.1을 APK에 넣었고, NPU 드라이버는 폰 시스템 것을 씁니다.
+> 변경: 구현했습니다(10-7). 두 디스패치를 APK에 넣었고(현재 2.3.2, 10-8), NPU 드라이버는 폰 시스템 것을 씁니다.
 
 ---
 
@@ -400,7 +400,7 @@ LiteRT-LM의 백엔드 우선순위는 **`NPU (Snapdragon / Exynos) → GPU (ML 
 | NDK | 지정 없음 | **27.2.12479018** 고정 | AGP 9 기본 NDK(28+, 약 1GB) 자동 다운로드 방지. NDK 28은 이 PC 네트워크로 1시간 이상 걸려 보류 |
 | CMake | 지정 없음 | **3.22.1** 고정 | 같은 이유 |
 | CMake 인자 | — | `-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON` | 16KB 페이지 정렬(10-5) |
-| 의존성 | — | `litertlm-android:0.20.1`(LiteRT 2.4.1 포함), `litert-npu-runtime-qualcomm:2.4.1`, `litert-npu-runtime-mediatek:2.4.1`, `litert-npu-runtime-google-tensor:2.4.1`, coroutines 1.11.0 | |
+| 의존성 | — | `litertlm-android:0.19.1`(LiteRT 내장), `litert-npu-runtime-qualcomm`·`-mediatek`·`-google-tensor:2.3.2`, coroutines 1.11.0 (0.20.1·2.4.1에서 내림, 10-8) | |
 | Gradle 스크립트 | `kotlinOptions`, `tasks.registering`, `jniLibs.srcDir`, `android.ndkDirectory` | `kotlin { compilerOptions }`, `tasks.register<Exec>`, `jniLibs.directories`, `androidComponents.sdkComponents.ndkDirectory` | Gradle 9/AGP 9에서 막힌 API |
 
 APK 크기(Release, R8): 기존 v0.0.12 약 42MB → **52.5MB**(+약 10MB: `liblitertlm_jni` 10.9MB, `libLiteRt` 5.9MB, GPU 가속기 3.4MB, Qualcomm 디스패치 1.4MB, 압축 후). 6단계에서 MediaTek(약 0.5MB)·Google Tensor(약 1.5MB) 디스패치가 더해졌습니다(압축 전).
@@ -450,3 +450,13 @@ APK 크기(Release, R8): 기존 v0.0.12 약 42MB → **52.5MB**(+약 10MB: `libl
   - 미리 컴파일된 NPU 모델은 그 벤더 NPU에서만 실행합니다(`npu_vendor_of_model`). 다른 칩에서 고르면 "이 모델은 ○○ NPU 전용입니다"로 막습니다.
 - **가속 방식 카드**(LiteRT-LM): MediaTek은 "MediaTek NPU / NeuroPilot", Tensor는 "Tensor NPU / Google Tensor", GPU는 "Mali GPU / ML Drift". 실행 환경 문구는 "MediaTek NPU(NeuroPilot)", "Tensor NPU(Edge TPU)".
 - **미검증**: MediaTek·Tensor 실기기 전부. 특히 (1) 시스템 NeuroPilot 버전이 디스패치 2.4.1과 맞는지(Dimensity 9000 이후 권장), (2) Tensor G5/G6 파일이 `Backend.NPU`로 바로 로딩되는지, (3) 앱의 `uses-native-library` 허용으로 Tensor `libedgetpu_litert.so`가 실제로 열리는지.
+
+### 10-8. NPU 번역이 GPU보다 느렸던 원인과 조치 (LiteRT-LM 0.20.1 → 0.19.1)
+
+- **증상**: 실기기에서 QNN NPU로 번역하면 GPU보다 훨씬 느림.
+- **원인**: LiteRT-LM 0.20.0(2026-11-23)부터 컴파일러 플러그인 폴더(`litert_compiler_lib_dir`)를 **따로 지정했을 때만** 미리 컴파일되지 않은 모델을 NPU용으로 JIT 컴파일합니다(커밋 d7ed592, 2026-11-21). 지정하지 않으면 런타임이 "No compiler library dir set… run on the CPU"를 남기고 **CPU에서 실행**합니다. 그런데 Kotlin API `Backend.NPU(nativeLibraryDir)`는 이 값을 디스패치 폴더로만 넘기고(JNI `SetLitertDispatchLibDir`), 컴파일러 폴더를 넘기는 방법은 0.20.1에도 main에도 없습니다. → `gemma-4-E2B-it_NPU_Uncompiled.litertlm`이 CPU에서 돌았습니다.
+- **확인한 것(원인 아님)**: HTP 성능 모드는 LiteRT-LM이 이미 Burst로 설정, NPU 샘플링은 기본 greedy, 줄마다 Conversation을 새로 만드는 비용은 KV 캐시 지우기 정도.
+- **조치**: `litertlm-android`를 **0.19.1**로 내렸습니다. 0.19.1은 디스패치 폴더를 컴파일러 플러그인 폴더로 함께 씁니다("Setting compiler plugin library path from main_executor_settings"). 우리 디스패치 폴더에는 이미 `libLiteRtCompilerPlugin_<벤더>.so`를 링크해 두므로 코드는 그대로입니다. 디스패치는 0.19.1이 쓰는 LiteRT에 맞춰 2.3.2로 내렸습니다. Debug·Release 빌드 통과, Release APK 54.0MB, `liblitertlm_jni.so` 16KB 정렬.
+- **0.19.1의 차이**: LiteRT·GPU 가속이 JNI 하나(22.7MB)에 들어 있어 `litert`·`litert-gpu` 의존성이 없습니다. 0.20.x에서 이 문제를 고친 커밋 설명대로, 0.19.1은 보조 모델(임베딩 등)도 NPU로 JIT 컴파일하려 합니다.
+- **미검증(실기기)**: (1) 첫 실행 때 NPU용 컴파일이 실제로 일어나는지(엔진 준비 시간이 길어짐), (2) 그 뒤 속도가 GPU와 비교해 어떤지(공식 수치에서도 NPU decode는 GPU보다 빠르지 않음: QCS8275 AOT 31.7 tok/s, S26 Ultra GPU 52.1 tok/s), (3) 0.19.1에서 GPU·CPU 경로와 Tensor G5/G6 모델이 그대로 동작하는지, (4) 컴파일 결과가 다음 실행 때 재사용되는지.
+- **나중에**: Kotlin API가 컴파일러 폴더를 받게 되면(또는 0.20.x에 실험 플래그가 생기면) 다시 올립니다.

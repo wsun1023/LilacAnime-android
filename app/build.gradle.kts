@@ -114,17 +114,19 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
-    // LiteRT-LM (.litertlm models, run in :localai by LiteRtLmServer): GPU (ML Drift) and CPU (XNNPACK) built in.
-    // 0.20.x is Java 25 bytecode (class 69): AGP 9's D8 dexes it (8.x's could not).
-    implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.1")
-    // Snapdragon NPU dispatch for LiteRT (~1.4 MB), on the LiteRT litertlm 0.20.1 is built on (2.4.1). The QNN HTP
+    // LiteRT-LM (.litertlm models, run in :localai by LiteRtLmServer): GPU (ML Drift), CPU (XNNPACK) and LiteRT built in.
+    // Kept at 0.19.1: from 0.20.0 LiteRT-LM JIT-compiles an NPU_Uncompiled model for the NPU only when given a
+    // compiler plugin directory (litert_compiler_lib_dir), which its Kotlin API cannot pass, so the model ran on the
+    // CPU. 0.19.1 takes the plugin from the dispatch directory Backend.NPU names. Move up once the Kotlin API takes it.
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.1")
+    // NPU dispatches at the LiteRT 0.19.1 is built on (2.3.x). Snapdragon (~1.4 MB): the QNN HTP
     // runtime it drives is not bundled: 설정 downloads it
     // (rust/src/ipc/translate/qnn.rs) from Maven Central (com.qualcomm.qti:qnn-runtime) when the user asks for it.
-    implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1")
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.3.2")
     // MediaTek Dimensity (NeuroPilot, ~0.5 MB) and Google Tensor (Edge TPU, ~1.5 MB) NPU dispatches: both drive the
     // phone's own system NPU libraries, which their AARs declare as <uses-native-library> (merged into the manifest).
-    implementation("com.google.ai.edge.litert:litert-npu-runtime-mediatek:2.4.1")
-    implementation("com.google.ai.edge.litert:litert-npu-runtime-google-tensor:2.4.1")
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-mediatek:2.3.2")
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-google-tensor:2.3.2")
     implementation("com.google.android.gms:play-services-cast-framework:22.0.0")
     implementation("androidx.mediarouter:mediarouter:1.7.0")
     testImplementation("junit:junit:4.13.2")
