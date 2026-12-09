@@ -92,6 +92,8 @@ body.glass .player-settings .episode-pick.current{
 body.glass .library-tabs{border-bottom:0}
 
 /* ---- Android ---- */
+/* liquid-tabbar.js의 구슬: 글래스 + 모바일 하단 바에서만 보인다(아래 media 규칙). */
+.lg-bead{display:none}
 /* 태블릿(861px+)은 상단 메뉴 바 레이아웃: 상단 메뉴에는 글래스를 적용하지 않는다. */
 @media (min-width:861px){
   :root.android body.glass .topbar{background-color:transparent;background-image:none;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none}
@@ -114,13 +116,58 @@ body.glass .library-tabs{border-bottom:0}
   -webkit-backdrop-filter:var(--glass-blur) !important;
   backdrop-filter:var(--glass-blur) !important;
 }
-:root.android body.glass .sidebar .nav{border-radius:calc(var(--nav-height) / 2 - 4px) !important;transition:background-color .22s ease,color .22s ease !important}
-:root.android body.glass .sidebar .nav.active{
-  background-color:var(--glass-bead) !important;
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.35),inset 0 0 0 1px rgba(255,255,255,.12) !important;
-}
+:root.android body.glass .sidebar{touch-action:none}
+:root.android body.glass .sidebar nav{position:relative !important;isolation:isolate}
+:root.android body.glass .sidebar .nav{position:relative;z-index:1;border-radius:calc(var(--nav-height) / 2 - 4px) !important;transition:color .22s ease !important}
+:root.android body.glass .sidebar .nav.active{background:transparent !important;box-shadow:none !important}
 :root.android body.glass .sidebar .nav.active i{background:transparent !important}
-:root.android body.glass .sidebar .nav:active{transform:scale(.94)}
+:root.android body.glass .sidebar .nav i{transition:transform .28s cubic-bezier(.3,1.6,.5,1) !important}
+:root.android body.glass .sidebar .nav:active i{transform:scale(.9)}
+
+/* 미끄러지는 유리 구슬(liquid-tabbar.js가 위치·폭·변형을 매 프레임 지정). 평소엔 아이콘 뒤의 옅은 라일락 구슬,
+   끌면 아이콘 위로 떠오른 투명한 렌즈가 되어 아래 아이콘을 확대·굴절시킨다. */
+:root.android body.glass .sidebar .lg-bead{
+  display:block;
+  position:absolute;
+  z-index:0;
+  left:0;
+  top:0;
+  height:100%;
+  width:0;
+  border-radius:999px;
+  pointer-events:none;
+  transform-origin:center;
+  will-change:transform,width;
+  background-color:var(--glass-bead);
+  background-image:linear-gradient(180deg,rgba(255,255,255,.22) 0%,rgba(255,255,255,.04) 48%,rgba(255,255,255,0) 62%,rgba(255,255,255,.10) 100%);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.38),inset 0 -1px 0 rgba(255,255,255,.10),inset 0 0 0 1px rgba(255,255,255,.12);
+  transition:background-color .25s ease,box-shadow .25s ease;
+}
+:root.android body.glass .sidebar.lg-dragging .lg-bead{
+  z-index:2;
+  background-color:rgba(255,255,255,.06);
+  background-image:
+    radial-gradient(120% 90% at 50% 0%,rgba(255,255,255,.30),rgba(255,255,255,0) 55%),
+    radial-gradient(90% 70% at 50% 120%,rgba(255,255,255,.16),rgba(255,255,255,0) 60%);
+  box-shadow:
+    0 8px 22px rgba(0,0,0,.30),
+    inset 0 1.5px 0 rgba(255,255,255,.70),
+    inset 0 -1px 0 rgba(255,255,255,.22),
+    inset 0 0 0 1px rgba(255,255,255,.30),
+    inset 0 0 14px rgba(255,255,255,.10);
+  -webkit-backdrop-filter:saturate(160%) brightness(1.06);
+  backdrop-filter:saturate(160%) brightness(1.06);
+  -webkit-backdrop-filter:url(#lgRefract) saturate(160%) brightness(1.06);
+  backdrop-filter:url(#lgRefract) saturate(160%) brightness(1.06);
+}
+:root.android body.glass.light .sidebar.lg-dragging .lg-bead{
+  background-color:rgba(255,255,255,.18);
+  box-shadow:0 8px 22px rgba(60,40,70,.18),inset 0 1.5px 0 #fff,inset 0 -1px 0 rgba(255,255,255,.5),inset 0 0 0 1px rgba(255,255,255,.7);
+}
+/* 끄는 동안은 손가락 아래 탭이 강조된다. */
+:root.android body.glass .sidebar.lg-dragging .nav.active:not(.lg-hover){color:var(--muted) !important}
+:root.android body.glass .sidebar.lg-dragging .nav.lg-hover{color:var(--lilac) !important}
+:root.android body.glass .sidebar.lg-dragging .nav.lg-hover i{transform:scale(1.12)}
 
 :root.android body.glass .toast{bottom:calc(var(--nav-height) + 24px + env(safe-area-inset-bottom,0px)) !important}
 :root.android body.glass .update-banner{bottom:calc(var(--nav-height) + 22px + env(safe-area-inset-bottom,0px)) !important}
@@ -139,6 +186,7 @@ body.glass .library-tabs{border-bottom:0}
     -webkit-backdrop-filter:none !important;
     backdrop-filter:none !important;
   }
+  :root.android body.glass .sidebar .lg-bead{-webkit-backdrop-filter:none !important;backdrop-filter:none !important;background-color:var(--glass-bead) !important}
   body.glass .toast{background:#312f33 !important}
   body.glass .player-settings{background:#141416f2;-webkit-backdrop-filter:none;backdrop-filter:none}
 }
