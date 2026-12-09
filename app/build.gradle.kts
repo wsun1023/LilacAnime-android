@@ -119,14 +119,16 @@ dependencies {
     // compiler plugin directory (litert_compiler_lib_dir), which its Kotlin API cannot pass, so the model ran on the
     // CPU. 0.19.1 takes the plugin from the dispatch directory Backend.NPU names. Move up once the Kotlin API takes it.
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.1")
-    // NPU dispatches at the LiteRT 0.19.1 is built on (2.3.x). Snapdragon (~1.4 MB): the QNN HTP
-    // runtime it drives is not bundled: 설정 downloads it
+    // NPU dispatches: 2.4.x, not 2.3.x. The LiteRT in litertlm 0.19.1 looks up the new C ABI
+    // (LiteRtDispatchQueryInterface, LiteRtCompilerPluginQueryInterface); 2.3.2 exports only the old one
+    // (LiteRtDispatchGetApi, LiteRtCreateCompilerPlugin), so the NPU failed to register and the model ran on the CPU.
+    // Snapdragon (~1.4 MB): the QNN HTP runtime it drives is not bundled: 설정 downloads it
     // (rust/src/ipc/translate/qnn.rs) from Maven Central (com.qualcomm.qti:qnn-runtime) when the user asks for it.
-    implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.3.2")
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1")
     // MediaTek Dimensity (NeuroPilot, ~0.5 MB) and Google Tensor (Edge TPU, ~1.5 MB) NPU dispatches: both drive the
     // phone's own system NPU libraries, which their AARs declare as <uses-native-library> (merged into the manifest).
-    implementation("com.google.ai.edge.litert:litert-npu-runtime-mediatek:2.3.2")
-    implementation("com.google.ai.edge.litert:litert-npu-runtime-google-tensor:2.3.2")
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-mediatek:2.4.1")
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-google-tensor:2.4.1")
     implementation("com.google.android.gms:play-services-cast-framework:22.0.0")
     implementation("androidx.mediarouter:mediarouter:1.7.0")
     testImplementation("junit:junit:4.13.2")

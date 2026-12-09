@@ -51,6 +51,8 @@ object LiteRtLmServer {
         val maxNumTokens: Int,
         val cacheDir: String,
         val threads: Int,
+        /** An NPU model compiled on the phone (NPU_Uncompiled), not one built ahead for this vendor's NPU. */
+        val npuJit: Boolean,
     ) {
         companion object {
             fun fromJson(o: JSONObject) = Config(
@@ -63,6 +65,7 @@ object LiteRtLmServer {
                 maxNumTokens = o.optInt("maxNumTokens", 2048),
                 cacheDir = o.optString("cacheDir", ""),
                 threads = o.optInt("threads", 4),
+                npuJit = o.optBoolean("npuJit", false),
             )
         }
     }
@@ -109,8 +112,10 @@ object LiteRtLmServer {
             }
         }, "LilacLiteRtAccept").apply { isDaemon = true; start() }
 
+        var watch: CompileWatch? = null
         val code = try {
             val backend = backendFor(config)
+            if (config.backend == "npu" && config.npuJit) watch = CompileWatch.start()
             val started = System.currentTimeMillis()
             val made = Engine(
                 EngineConfig(
@@ -122,6 +127,11 @@ object LiteRtLmServer {
             )
             engine = made
             made.initialize()
+            // A model the NPU compiler could not take still loads, its body on the CPU (XNNPACK): slower than the CPU
+            // backend itself, so it is a failed NPU start, not a ready one.
+            watch?.finish()?.let { why ->
+                throw IllegalStateException("NPU 컴파일에 실패해 모델 본체가 CPU에서 돌게 되어 중단했습니다 ($why). GPU용 LiteRT-LM 모델을 써 주세요.")
+            }
             ready = true
             log("I litert-lm: engine ready on ${config.backend} in ${System.currentTimeMillis() - started} ms")
             stopSignal.await()
@@ -130,6 +140,7 @@ object LiteRtLmServer {
             log("E litert-lm: engine init failed on ${config.backend}: ${t.javaClass.simpleName}: ${t.message ?: ""}".take(600))
             -110
         } finally {
+            watch?.stop()
             stopping = true
             ready = false
             try { server.close() } catch (_: Exception) {}
@@ -150,6 +161,44 @@ object LiteRtLmServer {
         try { active?.cancelProcess() } catch (_: Throwable) {}
         try { socket?.close() } catch (_: Exception) {}
         stopSignal.countDown()
+    }
+
+    /**
+     * Reads this process's LiteRT log while an NPU engine loads. LiteRT-LM's Kotlin API does not say whether the NPU
+     * compiler took the model; LiteRT logs "0 compiler plugins were applied successfully" (or "Failed to apply compiler
+     * plugins") when it did not and runs that model on the CPU instead.
+     */
+    private class CompileWatch(private val process: Process) {
+        @Volatile private var failure: String? = null
+        private val reader = Thread({
+            try {
+                process.inputStream.bufferedReader().forEachLine { line ->
+                    if (failure == null && FAILED.containsMatchIn(line)) failure = line.substringAfter("] ").trim().take(160)
+                }
+            } catch (_: Exception) {}
+        }, "LilacLiteRtWatch").apply { isDaemon = true; start() }
+
+        /** The failure line seen, if any; the reader gets a moment to catch up first. */
+        fun finish(): String? {
+            reader.join(300)
+            return failure
+        }
+
+        fun stop() {
+            try { process.destroy() } catch (_: Exception) {}
+        }
+
+        companion object {
+            private val FAILED = Regex("""\b0 compiler plugins were applied successfully|Failed to apply compiler plugins""")
+
+            fun start(): CompileWatch? = try {
+                // -T 1: only what is logged from now on (plus one line); --pid: this process only (an app may read its own).
+                CompileWatch(ProcessBuilder("logcat", "-v", "raw", "-T", "1", "--pid=${android.os.Process.myPid()}", "litert:I", "*:S").redirectErrorStream(true).start())
+            } catch (e: Exception) {
+                Log.w(TAG, "cannot watch the LiteRT log: ${e.message}")
+                null
+            }
+        }
     }
 
     // --- backends --------------------------------------------------------------------------------------------------
