@@ -29,12 +29,39 @@ Kotlin(WebView · Android 브리지)과 Rust 네이티브 백엔드(`liblilac_ru
   - 온디바이스 로컬 AI 번역(`llama.cpp`, Snapdragon Hexagon NPU · Adreno OpenCL · Vulkan GPU(Exynos 등) · ARM64 CPU), Gemma 4 E4B 전용 프롬프트
   - 온디바이스 Whisper AI 일본어 음성 인식 자막 생성(`whisper.cpp`)
 - **기기 동기화 및 인앱 업데이트**
-  - 시청 기록 · 내 목록 기기 간 동기화 및 GitHub 릴리스 기반 APK 업데이트
+  - 시청 기록 · 찜 목록 기기 간 동기화 및 GitHub 릴리스 기반 APK 업데이트
 - **보안 및 안정성**
   - 로컬 서버(`127.0.0.1`) · `/__flix` 프록시 토큰 인증, Cross-Site 요청 차단, CORS `*` 제거
   - 스트림 프록시의 루프백·사설 대역 접근(SSRF) 차단, 로컬 파일 경로 제한, ECH 프록시 호스트 화이트리스트
   - 숨김 WebView eval 채널 랜덤 호출 ID · 프레임 출처 검증 · 파일 접근 비활성화
   - Rust `parking_lot::Mutex` 및 IPC/JNI `catch_unwind` 패닉 격리, Release 빌드 R8 코드/리소스 축소 적용
+
+## 로컬 번역 권장 사양
+
+로컬 AI 번역은 64비트(arm64-v8a) 기기에서 동작합니다. 속도는 AP(가속 장치)가, 고를 수 있는 모델은 램 용량이 정합니다.
+
+### AP별 가속
+
+| AP | 가속 방식 | 비고 |
+|---|---|---|
+| Snapdragon 8 Gen 2 이상 (8 Gen 2 · 8 Gen 3 · 8 Elite · 8 Elite Gen 5) | Hexagon NPU → Adreno GPU(OpenCL) → CPU | 가장 빠름. 앱에 Hexagon v73 이상용 NPU 라이브러리 내장 |
+| Snapdragon 8 Gen 1 이하, 7 시리즈 등 | Adreno GPU(OpenCL) → CPU | NPU 미지원 |
+| Exynos | GPU(Vulkan) → CPU | NPU 미지원 |
+| 그 외 (Dimensity 등) | CPU | 가벼운 모델 권장 |
+
+**설정 > 자막 자동 번역 > 가속 방식**에서 이 기기에서 쓸 수 있는 장치만 고를 수 있습니다. 고른 장치로 모델을 불러오지 못하면 CPU로 번역합니다.
+
+### 램별 모델
+
+| 모델 | 크기 | 권장 | 기종 예 |
+|---|---|---|---|
+| **Gemma 4 E4B** (기본, 가장 정확) | 5.2GB | Snapdragon 8 Gen 2 이상 + 램 12GB 이상 | 갤럭시 S25 시리즈, S24 Ultra, S23 Ultra, Z 폴드5 · 6, Z 플립6 |
+| **Gemma 4 E2B** (가볍고 빠름) | 3.4GB | Snapdragon 8 Gen 2 이상 + 램 8GB 이상 | 갤럭시 S23 · S23+, Z 플립5 |
+| **Hy-MT2 1.8B** (가장 가벼움) | 1.1GB | 그 외 기기 | Snapdragon 8 Gen 1 이하, Exynos · Dimensity 기기 |
+
+- 램이 10GB 미만인 기기에서 Gemma 4 E4B를 고르면 앱이 메모리 부족 경고를 띄웁니다.
+- 국내판 갤럭시 S24 · S24+는 Exynos 2400이라 NPU 가속이 되지 않습니다(S24 Ultra만 Snapdragon).
+- Whisper AI 자막(음성 인식)의 NPU 가속도 Snapdragon 8 Gen 2 이상에서만 동작하며, 그 외 기기에서는 CPU로 처리합니다.
 
 ## 기술 스택
 
