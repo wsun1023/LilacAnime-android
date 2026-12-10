@@ -57,12 +57,12 @@ dialog:not(#detailDialog), .player-settings { border-radius: var(--radius-panel)
 /* Centre: the episode and 10-second buttons as one set of round glass buttons, 재생 the white one. */
 .player-center { gap: 28px; }
 :is(.player-episode, .player-skip) { width: 56px; height: 56px; border: 0; border-radius: 50%; background: #0000004d; color: #fff; backdrop-filter: blur(10px); transition: background .14s ease, transform .14s ease; }
-:is(.player-episode, .player-skip):hover:not(:disabled) { background: #ffffff29; }
+@media (hover: hover) { :is(.player-episode, .player-skip):hover:not(:disabled) { background: #ffffff29; } }
 :is(.player-episode, .player-skip):active:not(:disabled) { transform: scale(.94); }
 :is(.player-episode, .player-skip) svg { width: 26px; height: 26px; }
 .player-episode:disabled { opacity: .35; cursor: default; }
 .player-play { width: 76px; height: 76px; background: #fff; box-shadow: 0 14px 40px #0009; transition: transform .14s ease; }
-.player-play:hover { transform: scale(1.04); }
+@media (hover: hover) { .player-play:hover { transform: scale(1.04); } }
 .player-play:active { transform: scale(.96); }
 
 /* Bottom: a slim lilac seek bar that grows under the pointer, the time, and the buttons in one row. */

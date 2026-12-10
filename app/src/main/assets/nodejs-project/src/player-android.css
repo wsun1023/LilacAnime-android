@@ -18,7 +18,7 @@
   background: #00000075; color: #fff; cursor: pointer;
 }
 .player-episode svg { width: 23px; height: 23px; fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
-.player-episode:hover:not(:disabled) { background: #ffffff1c; }
+@media (hover: hover) { .player-episode:hover:not(:disabled) { background: #ffffff1c; } }
 .player-episode:disabled { background: #00000042; border-color: #ffffff0f; color: #ffffff47; cursor: default; }
 
 .player-bottom { right: 96px; }
@@ -150,6 +150,31 @@
 .player-seek-hint.show { opacity: 1; transition: opacity .08s; }
 .player-seek-hint b { font-size: 18px; }
 .player-seek-hint span { font-size: 12px; color: #fffc; font-variant-numeric: tabular-nums; }
+#playerSeekHint.show b { animation: motion-pop .3s cubic-bezier(.2, .8, .2, 1); }
+
+/* Controls: quick ease-out fade in, a slower fade out; the centre row settles from a slight scale.
+   While the spinner shows the row fades instead of vanishing (visibility waits for the fade). */
+#immersivePlayer :is(.player-top, .player-center, .player-bottom) { transition: opacity .3s cubic-bezier(.2, .8, .2, 1), transform .3s cubic-bezier(.2, .8, .2, 1), visibility .3s; }
+#immersivePlayer.controls-visible :is(.player-top, .player-center, .player-bottom) { transition-duration: .2s, .24s, .2s; }
+#immersivePlayer .player-shade { transition: opacity .3s ease-out; }
+#immersivePlayer.controls-visible .player-shade { transition-duration: .2s; }
+#immersivePlayer .player-center { transform: scale(.96); }
+#immersivePlayer.controls-visible .player-center { transform: none; }
+#immersivePlayer:has(#playerEmpty:not(.hidden)) .player-center { opacity: 0; pointer-events: none; }
+/* No grey tap rectangle; a press shrinks the button at once and it springs back on release. */
+#immersivePlayer :is(button, input) { -webkit-tap-highlight-color: transparent; }
+#immersivePlayer .player-center button { transition: background-color .14s ease, opacity .14s ease, transform .22s cubic-bezier(.2, .8, .2, 1); }
+#immersivePlayer .player-center button:active:not(:disabled) { transform: scale(.88); transition-duration: .06s; }
+#immersivePlayer .player-center :is(.player-skip, .player-episode):active:not(:disabled) { background-color: #ffffff33; }
+#immersivePlayer .player-skip svg { transition: transform .22s cubic-bezier(.2, .8, .2, 1); }
+#immersivePlayer #rewindPlayer:active svg { transform: translateX(-3px); transition-duration: .06s; }
+#immersivePlayer #forwardPlayer:active svg { transform: translateX(3px); transition-duration: .06s; }
+/* Play ↔ pause: both icons stay laid out and cross-fade with a small scale, instead of a display swap. */
+#immersivePlayer #togglePlayer svg { grid-area: 1 / 1; display: block; transition: opacity .18s ease, transform .24s cubic-bezier(.2, .8, .2, 1); }
+#immersivePlayer #togglePlayer .play-shape { opacity: 1; transform: translateX(2px); }
+#immersivePlayer #togglePlayer .pause-shape { opacity: 0; transform: scale(.5); }
+#immersivePlayer.is-playing #togglePlayer .play-shape { opacity: 0; transform: translateX(2px) scale(.5); }
+#immersivePlayer.is-playing #togglePlayer .pause-shape { opacity: 1; transform: none; }
 
 /* Picture-in-picture source: composed frames with subtitles; it only has to exist in the page. */
 .pip-source { position: fixed; left: 0; top: 0; width: 2px; height: 2px; opacity: 0; pointer-events: none; }

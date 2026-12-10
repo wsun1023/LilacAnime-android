@@ -248,7 +248,7 @@ body.light .hero-pick.active{box-shadow:0 18px 40px #1c1b1f40,0 0 0 1px #1c1b1f1
    the bottom row with the other buttons, and the loading message takes the centre on its own. */
 .player-center{gap:28px}
 .player-episode,.player-skip{width:56px;height:56px;border:0;border-radius:50%;background:transparent;color:#fff}
-.player-episode:hover:not(:disabled),.player-skip:hover{background:#ffffff1f}
+@media(hover:hover){.player-episode:hover:not(:disabled),.player-skip:hover{background:#ffffff1f}}
 .player-episode:disabled{background:transparent;color:#ffffff4d}
 .player-episode svg{width:26px;height:26px}
 .player-skip svg{width:30px;height:30px;fill:currentColor;stroke:currentColor;stroke-width:1.6;stroke-linejoin:round}
