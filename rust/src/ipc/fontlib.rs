@@ -32,13 +32,37 @@ fn be32(data: &[u8], at: usize) -> Option<usize> {
 /// Every name a subtitle may call the font by (family, full and typographic family, any language, every face of a
 /// collection), lowercased: the Korean name ("a연애소설") as well as the English one ("KoreanYASSR").
 pub fn font_names(data: &[u8]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for (_, name) in name_records(data) {
+        let name = name.to_lowercase();
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// The name a person knows the font by: its Korean family name when it has one ("a연애소설"), else its family name.
+fn font_label(data: &[u8]) -> String {
+    let records = name_records(data);
+    let family = || records.iter().filter(|(id, _)| *id == 1);
+    family()
+        .find(|(_, n)| !n.is_ascii())
+        .or_else(|| family().next())
+        .or(records.first())
+        .map(|(_, n)| n.clone())
+        .unwrap_or_default()
+}
+
+/// (name ID, name) of the family, full and typographic family names of every face, as written.
+fn name_records(data: &[u8]) -> Vec<(usize, String)> {
     let faces: Vec<usize> = if data.get(..4) == Some(b"ttcf") {
         let count = be32(data, 8).unwrap_or(0).min(64);
         (0..count).filter_map(|i| be32(data, 12 + 4 * i)).collect()
     } else {
         vec![0]
     };
-    let mut names: Vec<String> = Vec::new();
+    let mut names: Vec<(usize, String)> = Vec::new();
     for face in faces {
         let Some(tables) = be16(data, face + 4) else { continue };
         let Some(table) = (0..tables).find_map(|i| {
@@ -65,9 +89,9 @@ pub fn font_names(data: &[u8]) -> Vec<String> {
                 1 if encoding == 0 => raw.iter().map(|&b| b as char).collect(),
                 _ => continue,
             };
-            let name = name.trim().to_lowercase();
-            if !name.is_empty() && !names.contains(&name) {
-                names.push(name);
+            let name = name.trim().to_string();
+            if !name.is_empty() && !names.iter().any(|(_, n)| *n == name) {
+                names.push((name_id, name));
             }
         }
     }
@@ -149,8 +173,118 @@ fn fnv(data: &[u8]) -> u64 {
     data.iter().fold(0xcbf29ce484222325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3))
 }
 
-fn index_of(value: &Value, key: &str) -> Map<String, Value> {
-    value.get(key).and_then(Value::as_object).cloned().unwrap_or_default()
+/// <userData>/fonts and its index.json: {files: {lib: [names]}, labels: {lib: label}, sources: {"path|size": lib},
+/// removed: [lib]}. A font taken out in 설정 stays out of what subtitles bring, until it is added by hand again.
+struct Library {
+    dir: PathBuf,
+    files: Map<String, Value>,
+    labels: Map<String, Value>,
+    sources: Map<String, Value>,
+    removed: BTreeSet<String>,
+    changed: bool,
+}
+
+impl Library {
+    fn open(app: &App) -> Library {
+        let dir = app.config.user_data.join("fonts");
+        let _ = std::fs::create_dir_all(&dir);
+        let index: Value = std::fs::read(dir.join("index.json")).ok().and_then(|raw| serde_json::from_slice(&raw).ok()).unwrap_or(Value::Null);
+        let map = |key: &str| index.get(key).and_then(Value::as_object).cloned().unwrap_or_default();
+        let removed = index.get("removed").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
+        Library { files: map("files"), labels: map("labels"), sources: map("sources"), removed, dir, changed: false }
+    }
+
+    fn names(&self, lib: &str) -> Vec<String> {
+        self.files.get(lib).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default()
+    }
+
+    /// Keeps a font file: its library name, or None when it is no font or was taken out (unless added by hand).
+    fn store(&mut self, data: &[u8], ext: &str, by_hand: bool) -> Option<String> {
+        let names = font_names(data);
+        if names.is_empty() {
+            return None;
+        }
+        let lib = format!("{:016x}.{ext}", fnv(data));
+        if self.removed.contains(&lib) {
+            if !by_hand {
+                return None;
+            }
+            self.removed.remove(&lib);
+        }
+        let target = self.dir.join(&lib);
+        if !target.is_file() && std::fs::write(&target, data).is_err() {
+            return None;
+        }
+        self.files.insert(lib.clone(), json!(names));
+        self.labels.insert(lib.clone(), json!(font_label(data)));
+        self.changed = true;
+        Some(lib)
+    }
+
+    fn remove(&mut self, lib: &str) {
+        let _ = std::fs::remove_file(self.dir.join(lib));
+        self.files.remove(lib);
+        self.labels.remove(lib);
+        self.sources.retain(|_, v| v.as_str() != Some(lib));
+        self.removed.insert(lib.to_string());
+        self.changed = true;
+    }
+
+    fn save(&self) {
+        if self.changed {
+            let index = json!({ "files": self.files, "labels": self.labels, "sources": self.sources, "removed": self.removed });
+            let _ = std::fs::write(self.dir.join("index.json"), serde_json::to_vec(&index).unwrap_or_default());
+        }
+    }
+
+    /// [{id, name, names, size}] by name, for 설정 > 자막.
+    fn list(&self) -> Value {
+        let mut fonts: Vec<Value> = self
+            .files
+            .keys()
+            .filter_map(|lib| {
+                let size = std::fs::metadata(self.dir.join(lib)).ok()?.len();
+                let names = self.names(lib);
+                let label = self.labels.get(lib).and_then(Value::as_str).filter(|l| !l.is_empty()).map(str::to_string);
+                let name = label.or_else(|| names.first().cloned()).unwrap_or_else(|| lib.clone());
+                Some(json!({ "id": lib, "name": name, "names": names, "size": size }))
+            })
+            .collect();
+        fonts.sort_by_key(|f| f["name"].as_str().unwrap_or("").to_lowercase());
+        Value::Array(fonts)
+    }
+}
+
+fn font_ext(path: &str) -> String {
+    Path::new(path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_else(|| "ttf".into())
+}
+
+/// font:library: the fonts kept so far.
+pub fn library(app: &App) -> Answer {
+    Ok(Library::open(app).list())
+}
+
+/// font:library-add: a font file the person picks, kept in the library; the list after it.
+pub async fn library_add(app: &App) -> Answer {
+    let Some(path) = super::files::pick(app, "공용 폰트 추가", "Font", &["ttf", "otf", "ttc"]).await else { return Ok(Value::Null) };
+    let data = std::fs::read(&path).map_err(|e| e.to_string())?;
+    let mut lib = Library::open(app);
+    if lib.store(&data, &font_ext(&path), true).is_none() {
+        return Err("폰트 파일을 읽지 못했습니다.".into());
+    }
+    lib.save();
+    Ok(lib.list())
+}
+
+/// font:library-remove: one font taken out of the library; the list after it.
+pub fn library_remove(app: &App, id: &Value) -> Answer {
+    let id = text(id);
+    let mut lib = Library::open(app);
+    if lib.files.contains_key(&id) && !id.contains(['/', '\\']) {
+        lib.remove(&id);
+        lib.save();
+    }
+    Ok(lib.list())
 }
 
 /// font:resolve: keeps the subtitle's own fonts in the library, then answers {fonts, aliases}: library fonts for the
@@ -161,24 +295,16 @@ pub fn resolve(app: &App, ass_path: &Value, fonts: &Value) -> Answer {
         return Ok(json!({ "fonts": [], "aliases": {} }));
     }
     let wanted = ass_font_names(&super::subfile::ass_text(app, Path::new(&ass)));
-    let dir = app.config.user_data.join("fonts");
-    let _ = std::fs::create_dir_all(&dir);
-    let index_file = dir.join("index.json");
-    let index: Value = std::fs::read(&index_file).ok().and_then(|raw| serde_json::from_slice(&raw).ok()).unwrap_or(Value::Null);
-    let (mut files, mut sources) = (index_of(&index, "files"), index_of(&index, "sources"));
-    let names_of = |files: &Map<String, Value>, lib: &str| -> Vec<String> {
-        files.get(lib).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default()
-    };
+    let mut lib = Library::open(app);
 
     let mut provided: BTreeSet<String> = BTreeSet::new();
-    let mut changed = false;
     for font in fonts.as_array().into_iter().flatten() {
         let Some(path) = font_path(&text(font)) else { continue };
         let Ok(meta) = std::fs::metadata(&path) else { continue };
         let key = format!("{path}|{}", meta.len());
-        if let Some(lib) = sources.get(&key).and_then(Value::as_str) {
-            if dir.join(lib).is_file() {
-                provided.extend(names_of(&files, lib));
+        if let Some(known) = lib.sources.get(&key).and_then(Value::as_str).map(str::to_string) {
+            if lib.dir.join(&known).is_file() {
+                provided.extend(lib.names(&known));
                 continue;
             }
         }
@@ -186,29 +312,17 @@ pub fn resolve(app: &App, ass_path: &Value, fonts: &Value) -> Answer {
             continue;
         }
         let Ok(data) = std::fs::read(&path) else { continue };
-        let names = font_names(&data);
-        if names.is_empty() {
-            continue;
+        provided.extend(font_names(&data));
+        if let Some(stored) = lib.store(&data, &font_ext(&path), false) {
+            lib.sources.insert(key, json!(stored));
         }
-        provided.extend(names.iter().cloned());
-        let ext = Path::new(&path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_else(|| "ttf".into());
-        let lib = format!("{:016x}.{ext}", fnv(&data));
-        let target = dir.join(&lib);
-        if !target.is_file() && std::fs::write(&target, &data).is_err() {
-            continue;
-        }
-        files.insert(lib.clone(), json!(names));
-        sources.insert(key, json!(lib));
-        changed = true;
     }
-    if changed {
-        let _ = std::fs::write(&index_file, serde_json::to_vec(&json!({ "files": files, "sources": sources })).unwrap_or_default());
-    }
+    lib.save();
 
     let mut by_name: BTreeMap<String, String> = BTreeMap::new();
-    for lib in files.keys() {
-        for name in names_of(&files, lib) {
-            by_name.entry(name).or_insert_with(|| lib.clone());
+    for id in lib.files.keys() {
+        for name in lib.names(id) {
+            by_name.entry(name).or_insert_with(|| id.clone());
         }
     }
     let mut extra: Vec<Value> = Vec::new();
@@ -217,14 +331,14 @@ pub fn resolve(app: &App, ass_path: &Value, fonts: &Value) -> Answer {
         if provided.contains(name) {
             continue;
         }
-        if let Some(lib) = by_name.get(name) {
-            let file: PathBuf = dir.join(lib);
+        if let Some(id) = by_name.get(name) {
+            let file: PathBuf = lib.dir.join(id);
             if file.is_file() {
                 let url = json!(file_url(&file.to_string_lossy()));
                 if !extra.contains(&url) {
                     extra.push(url);
                 }
-                provided.extend(names_of(&files, lib));
+                provided.extend(lib.names(id));
                 continue;
             }
         }
@@ -269,6 +383,7 @@ mod tests {
         }
         encoded.iter().for_each(|b| font.extend_from_slice(b));
         assert_eq!(font_names(&font), vec!["koreanyassr", "a연애소설"]);
+        assert_eq!(font_label(&font), "a연애소설");
     }
 
     #[test]

@@ -227,6 +227,9 @@
       return res;
     },
     resolveSubtitleFonts: (assPath, fonts) => invoke('font:resolve', assPath, fonts),
+    fontLibrary: () => invoke('font:library'),
+    addLibraryFont: () => invoke('font:library-add'),
+    removeLibraryFont: (id) => invoke('font:library-remove', id),
     chooseFont: () => invoke('file:font'),
     updateNotes: () => invoke('update:notes'),
     openExternal: (url) => invoke('open:external', url),

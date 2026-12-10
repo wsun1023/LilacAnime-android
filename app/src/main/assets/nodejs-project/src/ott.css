@@ -300,6 +300,13 @@ body.light .hero-pick.active{box-shadow:0 18px 40px #1c1b1f40,0 0 0 1px #1c1b1f1
 .android-settings .setting-block:is(:has(>.tmdb-row),:has(>.local-models),:has(>.choice-row>button:nth-child(5)))>*{grid-column:1;grid-row:auto;justify-self:stretch}
 .android-settings .setting-block:is(:has(>.tmdb-row),:has(>.local-models),:has(>.choice-row>button:nth-child(5)))>:is(.choice-row,.button-row){justify-content:flex-start;margin:6px 0 2px}
 .android-settings .setting-block>.tmdb-row,.android-settings .setting-block>.local-models{margin:6px 0 2px}
+/* 공용 폰트 보관함: the kept fonts under the title, one row each. */
+.android-settings .setting-block>.font-library-list{grid-column:1/-1;grid-row:auto;justify-self:stretch;width:100%;max-height:320px;overflow-y:auto;margin:8px 0 0;padding:0;list-style:none;border-top:1px solid var(--line)}
+.font-library-list li{display:flex;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid var(--line)}
+.font-library-list li>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13.5px}
+.font-library-list li>small{color:var(--muted);font-size:12px;white-space:nowrap}
+.font-library-list li>button{flex:none}
+.font-library-list li.empty{color:var(--muted);font-size:12.5px}
 /* Controls: one height, one radius; the chosen option filled. */
 .android-settings :is(.choice-row,.button-row){gap:6px}
 .android-settings :is(.choice-row button,.button-row button,.tmdb-row button,.local-model-action){height:34px;min-height:34px;padding:0 14px;border:1px solid var(--line);border-radius:var(--ott-radius);background:var(--panel2);color:var(--text);font:inherit;font-size:13px;font-weight:600;white-space:nowrap}

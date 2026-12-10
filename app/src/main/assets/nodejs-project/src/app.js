@@ -1049,6 +1049,15 @@ function communityLabel(source,result={}){return source==='anissia'?`Anissia${re
 function subtitleSearchAnime(){const anime=currentPlaybackContext.anime;return anime?{provider:anime.provider,id:anime.id,title:anime.title||anime.title_english||'',anilistId:anime.anilistId||null,malId:anime.malId||null}:null}
 function syncAssEffectsUI(){$('#assEffectsSheet').checked=assEffectsEnabled()}
 function syncSubtitleFontUI(){const choice=localStorage.getItem('subtitleFont')||'기본체',file=localStorage.getItem('subtitleFontPath')||'';$$('#fontChoices button').forEach(button=>button.classList.toggle('selected',!file&&button.dataset.value===choice));$('#subtitleFontFile').textContent=file?`사용자 폰트: ${file.split(/[\\/]/).pop()}`:'폰트 파일을 지정하면 선택한 폰트 대신 사용합니다.';$('#resetSubtitleFont').classList.toggle('hidden',!file)}
+// 공용 폰트 보관함 (설정 > 자막): the fonts kept from subtitles, added or taken out here. 제거 asks for a second tap.
+function renderFontLibrary(list){const ul=$('#fontLibraryList');if(!ul)return;$('#fontLibraryCount').textContent=String(list.length);
+  if(!list.length){const li=document.createElement('li');li.className='empty';li.textContent='아직 모인 폰트가 없습니다.';ul.replaceChildren(li);return}
+  ul.replaceChildren(...list.map(font=>{const li=document.createElement('li'),name=document.createElement('span'),size=document.createElement('small'),remove=document.createElement('button');
+    name.textContent=font.name;name.title=(font.names||[]).join(', ');size.textContent=`${(font.size/1048576).toFixed(1)}MB`;remove.type='button';remove.textContent='제거';
+    let armed=0;remove.onclick=async()=>{if(Date.now()-armed>3000){armed=Date.now();remove.textContent='한 번 더 눌러 제거';setTimeout(()=>{if(Date.now()-armed>=3000)remove.textContent='제거'},3000);return}
+      try{renderFontLibrary(await window.lilac.removeLibraryFont(font.id)||[]);toast(`${font.name} 폰트를 제거했습니다.`)}catch{toast('폰트를 제거하지 못했습니다.')}};
+    li.append(name,size,remove);return li}))}
+async function loadFontLibrary(){try{renderFontLibrary(await window.lilac.fontLibrary()||[])}catch{}}
 async function subtitleFontChanged(){subtitleFontPromise=null;syncSubtitleFontUI();await applyCueStyle();if(currentSubtitle?.assUrl)renderAssSubtitle()}
 function isKoreanTrack(track){return /kor|korean|한국/i.test(`${track.language} ${track.label}`)||/^ko(?:[-_]|$)/i.test(track.language||"")||/_kor_/i.test(track.url)}
 // Re:ANIME/FlixCloud and Miruro expose every subtitle language; Android v0.3.9 lets the user pick one. The "reanime"
@@ -1540,6 +1549,7 @@ $('#opedAudioAnalysis').onchange=e=>localStorage.setItem('opedAudioAnalysis',Str
 $('#selectHistory').onclick=()=>setHistorySelection(true);$('#historyCancelSelect').onclick=()=>setHistorySelection(false);$('#historySelectAll').onclick=()=>{state.history.forEach(item=>historySelection.keys.add(historyKeyOf(item)));renderHistory()};$('#historyDeleteSelected').onclick=()=>{const count=historySelection.keys.size;if(!count)return;state.history=state.history.filter(item=>!historySelection.keys.has(historyKeyOf(item)));store.set('history',state.history);setHistorySelection(false);renderContinue();toast(`${count}개 시청 기록을 삭제했습니다.`)};
 const setAssEffects=enabled=>{localStorage.setItem('assEffects',String(enabled));syncAssEffectsUI();if(currentSubtitle?.assUrl){renderAssSubtitle();$('#subtitleState').textContent=`${currentSubtitle.label} 적용됨${enabled?' · ASS 효과':''}`}};$('#assEffectsSheet').onchange=e=>setAssEffects(e.target.checked);
 $$('#fontChoices button').forEach(button=>button.onclick=()=>{localStorage.setItem('subtitleFont',button.dataset.value);localStorage.removeItem('subtitleFontPath');subtitleFontChanged()});$('#chooseSubtitleFont').onclick=async()=>{const file=await window.lilac.chooseFont();if(!file)return;localStorage.setItem('subtitleFontPath',file);subtitleFontChanged();toast('자막 폰트를 적용했습니다.')};$('#resetSubtitleFont').onclick=()=>{localStorage.removeItem('subtitleFontPath');subtitleFontChanged()};syncAssEffectsUI();syncSubtitleFontUI();
+$('#addLibraryFont').onclick=async()=>{try{const list=await window.lilac.addLibraryFont();if(list){renderFontLibrary(list);toast('공용 폰트 보관함에 추가했습니다.')}}catch{toast('폰트를 추가하지 못했습니다.')}};$('[data-settings-tab="subtitle"]')?.addEventListener('click',loadFontLibrary);loadFontLibrary();
 $('#reloadSubtitleTracks').onclick=()=>{currentPlaybackContext.subtitleTracks=[];loadMissingSubtitleTracks()};
 $('#clearHistory').onclick=()=>{state.history=[];store.set('history',[]);renderHistory();toast('시청 기록을 삭제했습니다.')};
 document.querySelector('main').addEventListener('scroll',event=>{const main=event.currentTarget;if($('#allView').classList.contains('active')&&main.scrollTop+main.clientHeight>=main.scrollHeight-700)loadFullCatalog()});
