@@ -173,14 +173,13 @@ fn fnv(data: &[u8]) -> u64 {
     data.iter().fold(0xcbf29ce484222325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3))
 }
 
-/// <userData>/fonts and its index.json: {files: {lib: [names]}, labels: {lib: label}, sources: {"path|size": lib},
-/// removed: [lib]}. A font taken out in 설정 stays out of what subtitles bring, until it is added by hand again.
+/// <userData>/fonts and its index.json: {files: {lib: [names]}, labels: {lib: label}, sources: {"path|size": lib}}.
+/// A font taken out in 설정 comes back when a subtitle brings it again.
 struct Library {
     dir: PathBuf,
     files: Map<String, Value>,
     labels: Map<String, Value>,
     sources: Map<String, Value>,
-    removed: BTreeSet<String>,
     changed: bool,
 }
 
@@ -190,27 +189,20 @@ impl Library {
         let _ = std::fs::create_dir_all(&dir);
         let index: Value = std::fs::read(dir.join("index.json")).ok().and_then(|raw| serde_json::from_slice(&raw).ok()).unwrap_or(Value::Null);
         let map = |key: &str| index.get(key).and_then(Value::as_object).cloned().unwrap_or_default();
-        let removed = index.get("removed").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
-        Library { files: map("files"), labels: map("labels"), sources: map("sources"), removed, dir, changed: false }
+        Library { files: map("files"), labels: map("labels"), sources: map("sources"), dir, changed: false }
     }
 
     fn names(&self, lib: &str) -> Vec<String> {
         self.files.get(lib).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default()
     }
 
-    /// Keeps a font file: its library name, or None when it is no font or was taken out (unless added by hand).
-    fn store(&mut self, data: &[u8], ext: &str, by_hand: bool) -> Option<String> {
+    /// Keeps a font file: its library name, or None when it is no font.
+    fn store(&mut self, data: &[u8], ext: &str) -> Option<String> {
         let names = font_names(data);
         if names.is_empty() {
             return None;
         }
         let lib = format!("{:016x}.{ext}", fnv(data));
-        if self.removed.contains(&lib) {
-            if !by_hand {
-                return None;
-            }
-            self.removed.remove(&lib);
-        }
         let target = self.dir.join(&lib);
         if !target.is_file() && std::fs::write(&target, data).is_err() {
             return None;
@@ -226,13 +218,12 @@ impl Library {
         self.files.remove(lib);
         self.labels.remove(lib);
         self.sources.retain(|_, v| v.as_str() != Some(lib));
-        self.removed.insert(lib.to_string());
         self.changed = true;
     }
 
     fn save(&self) {
         if self.changed {
-            let index = json!({ "files": self.files, "labels": self.labels, "sources": self.sources, "removed": self.removed });
+            let index = json!({ "files": self.files, "labels": self.labels, "sources": self.sources });
             let _ = std::fs::write(self.dir.join("index.json"), serde_json::to_vec(&index).unwrap_or_default());
         }
     }
@@ -269,7 +260,7 @@ pub async fn library_add(app: &App) -> Answer {
     let Some(path) = super::files::pick(app, "공용 폰트 추가", "Font", &["ttf", "otf", "ttc"]).await else { return Ok(Value::Null) };
     let data = std::fs::read(&path).map_err(|e| e.to_string())?;
     let mut lib = Library::open(app);
-    if lib.store(&data, &font_ext(&path), true).is_none() {
+    if lib.store(&data, &font_ext(&path)).is_none() {
         return Err("폰트 파일을 읽지 못했습니다.".into());
     }
     lib.save();
@@ -313,7 +304,7 @@ pub fn resolve(app: &App, ass_path: &Value, fonts: &Value) -> Answer {
         }
         let Ok(data) = std::fs::read(&path) else { continue };
         provided.extend(font_names(&data));
-        if let Some(stored) = lib.store(&data, &font_ext(&path), false) {
+        if let Some(stored) = lib.store(&data, &font_ext(&path)) {
             lib.sources.insert(key, json!(stored));
         }
     }
