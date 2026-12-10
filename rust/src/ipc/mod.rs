@@ -7,6 +7,7 @@
 
 pub mod downloads;
 mod files;
+mod fontlib;
 mod jikan;
 pub mod meta;
 pub mod oped;
@@ -122,6 +123,7 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
         "file:subtitle" => files::pick_subtitle(app).await,
         "file:font" => files::pick_font(app).await,
         "font:default" => files::default_font(app, arg(0), arg(1)),
+        "font:resolve" => fontlib::resolve(app, arg(0), arg(1)),
         "player:screenshot" => files::screenshot(app, arg(0)),
         "device-sync:status" => sync::status(app),
         "device-sync:connect" => sync::connect(app, opt(0), opt(1)).await,

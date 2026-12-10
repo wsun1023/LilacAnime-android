@@ -138,7 +138,7 @@ pub fn srt_to_vtt(file: &Path) -> PathBuf {
 }
 
 /// assText: an ASS file of the app's own (under userData) is kept as UTF-8.
-fn ass_text(app: &App, file: &Path) -> String {
+pub(crate) fn ass_text(app: &App, file: &Path) -> String {
     let (text, utf8) = decode(&std::fs::read(file).unwrap_or_default());
     if !utf8 && file.starts_with(&app.config.user_data) {
         let _ = std::fs::write(file, &text);

@@ -68,7 +68,7 @@ pub async fn pick_subtitle(app: &App) -> Answer {
 
 const FONT_DIRS: [&str; 3] = ["/system/fonts", "/product/fonts", "/vendor/fonts"];
 
-fn android_fonts(names: &[&str]) -> Vec<String> {
+pub(super) fn android_fonts(names: &[&str]) -> Vec<String> {
     names.iter().flat_map(|name| FONT_DIRS.iter().map(move |dir| format!("{dir}/{name}"))).collect()
 }
 

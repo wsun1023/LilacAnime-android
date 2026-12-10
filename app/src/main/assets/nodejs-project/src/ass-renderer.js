@@ -27,16 +27,53 @@ async function destroy() {
 // defaultFont: { family, data } of the 기본 자막 폰트. It becomes libass' fallback for styles
 // whose font is not installed, which also supplies Hangul glyphs. libass matches the fallback
 // by its real family name, and the font has to be handed over as a URL (a blob), not raw bytes.
-async function attach(video, { subUrl, fonts = [], defaultFont = null, offsetMs = 0, visible = true, fontScale = 1 } = {}) {
+// fontAliases: {lowercased name: {family, url}} for Windows fonts the file names but no ZIP ships (맑은 고딕, 바탕…).
+// libass finds a font only by its own names, so the file is handed over with those names changed to the phone font's.
+async function aliasedContent(subUrl, aliases) {
+  const response = await fetch(subUrl);
+  if (!response.ok) throw new Error(`subtitle ${response.status}`);
+  const swap = name => {
+    const alias = aliases[name.trim().replace(/^@/, '').trim().toLowerCase()];
+    return alias ? `${name.trim().startsWith('@') ? '@' : ''}${alias.family}` : name;
+  };
+  let styles = false, column = 1;
+  return (await response.text()).split(/\r?\n/).map(line => {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('[')) { styles = /styles/i.test(trimmed); column = 1; return line; }
+    if (styles && /^Format:/i.test(trimmed)) {
+      const at = trimmed.slice(7).split(',').findIndex(field => field.trim().toLowerCase() === 'fontname');
+      column = at < 0 ? 1 : at;
+      return line;
+    }
+    if (styles && /^Style:/.test(trimmed)) {
+      const head = line.slice(0, line.indexOf(':') + 1), fields = line.slice(head.length).split(',');
+      if (fields.length > column) fields[column] = swap(fields[column]);
+      line = head + fields.join(',');
+    }
+    return line.replace(/\\fn([^\\}]*)/g, (whole, name) => name.trim() ? `\\fn${swap(name)}` : whole);
+  }).join('\n');
+}
+
+async function attach(video, { subUrl, fonts = [], fontAliases = {}, defaultFont = null, offsetMs = 0, visible = true, fontScale = 1 } = {}) {
   await destroy();
   const token = generation;
-  const options = { video, subUrl, fonts, queryFonts: 'local' };
-  let url = null;
+  const options = { video, subUrl, fonts: [...fonts], queryFonts: 'local' };
+  let url = null, family = '';
   if (defaultFont?.data && defaultFont.family) {
     url = URL.createObjectURL(new Blob([defaultFont.data], { type: 'font/ttf' }));
-    const family = defaultFont.family.trim().toLowerCase();
+    family = defaultFont.family.trim().toLowerCase();
     options.availableFonts = { [family]: url };
     options.defaultFont = family;
+  }
+  const aliases = Object.values(fontAliases || {});
+  if (aliases.length) {
+    try {
+      options.subContent = await aliasedContent(subUrl, fontAliases);
+      delete options.subUrl;
+      // The phone font that is already the 기본 자막 폰트 is loaded once, by name.
+      for (const alias of aliases) if (alias.family.trim().toLowerCase() !== family && !options.fonts.includes(alias.url)) options.fonts.push(alias.url);
+    } catch { /* drawn with the 기본 자막 폰트, as before */ }
+    if (token !== generation) { await release(null, url); return false; }
   }
   const created = new JASSUB(options);
   // JASSUB assumes object-fit: contain; stretched video uses the entire element.

@@ -690,9 +690,10 @@ async function renderAssSubtitle(){
   const subtitle=currentSubtitle;if(!subtitle?.assUrl)return;
   if(!assEffectsEnabled()){subtitle.assRendering=false;window.LilacAss?.destroy();setVttVisible();return}
   try{
-    const [ass,font]=await Promise.all([assRendererReady(),subtitleFontData()]);if(currentSubtitle!==subtitle)return;
+    // 공용 폰트 보관함: fonts the file names but does not ship, and Windows fonts drawn with the phone's own.
+    const [ass,font,found]=await Promise.all([assRendererReady(),subtitleFontData(),window.lilac.resolveSubtitleFonts?.(subtitle.assPath||'',subtitle.fonts||[]).catch(()=>null)]);if(currentSubtitle!==subtitle)return;
     subtitle.assRendering=true;setVttVisible();
-    await ass.attach($('#video'),{subUrl:subtitle.assUrl,fonts:subtitle.fonts||[],defaultFont:font,offsetMs:Number(localStorage.getItem('subtitleSync')||0),visible:$('#subtitleEnabled').checked,fontScale:assFontScale()});
+    await ass.attach($('#video'),{subUrl:subtitle.assUrl,fonts:[...(subtitle.fonts||[]),...(found?.fonts||[])],fontAliases:found?.aliases||{},defaultFont:font,offsetMs:Number(localStorage.getItem('subtitleSync')||0),visible:$('#subtitleEnabled').checked,fontScale:assFontScale()});
   }catch{if(currentSubtitle===subtitle){subtitle.assRendering=false;setVttVisible();toast('ASS 자막 효과를 적용하지 못해 단순 자막으로 표시합니다.')}}
 }
 // options: {path, assUrl, assPath, fonts, source, saved}. A source+path is remembered per episode.
