@@ -1191,6 +1191,15 @@ fn naver_blog_ref(url: &str) -> Option<(String, String)> {
     Some((blog_id, log_no))
 }
 
+/// A linked post's title gets the work's name in front, unless it already names it ("작품명 작품명" reads as a spin-off).
+fn naver_linked_title(subject: &str, page_title: &str) -> String {
+    let key = super::matching::title_key(subject);
+    if !key.is_empty() && super::matching::title_key(page_title).contains(key.as_str()) {
+        return js_trim(page_title).to_string();
+    }
+    js_trim(&format!("{subject} {page_title}")).to_string()
+}
+
 async fn naver_post(app: &App, blog_id: &str, log_no: &str) -> Result<Post, String> {
     static FILES_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"aPostFiles\[\d+\] = JSON\.parse\('(.*?)'\.replace").unwrap());
     static TITLE_TAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\u{feff}]*:[\s\u{feff}]*네이버[\s\u{feff}]*블로그[\s\u{feff}]*$").unwrap());
@@ -1361,7 +1370,7 @@ async fn find_anissia_subtitle(app: &Arc<App>, title: &str, episode: f64, origin
         let mut linked = match &naver {
             Some((blog_id, log_no)) if !log_no.is_empty() => match naver_post(app, blog_id, log_no).await {
                 Ok(mut p) => {
-                    p.title = js_trim(&format!("{subject} {}", p.page_title)).to_string();
+                    p.title = naver_linked_title(&subject, &p.page_title);
                     Some(p)
                 }
                 Err(_) => {
@@ -2056,6 +2065,24 @@ pub async fn find_download_subtitle(app: &Arc<App>, job: &Value, stream: Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn naver_linked_post_titled_as_the_work_is_ranked() {
+        let subj = "세계 최강의 마녀, 시작했습니다";
+        assert_eq!(naver_linked_title(subj, subj), subj);
+        assert_eq!(naver_linked_title(subj, "10화 자막"), format!("{subj} 10화 자막"));
+        let post = Post {
+            url: "https://blog.naver.com/PostView.naver?blogId=b&logNo=1".into(),
+            title: naver_linked_title(subj, subj),
+            page_title: subj.into(),
+            html: r#"<a href="https://download.blog.naver.com/open/x/Majo%20-%2010.zip">Sekai Saikyou no Majo, Hajimemashita - 10.zip</a><a href="https://download.blog.naver.com/open/y/sekamajo%2001~10.zip">sekamajo 01~10.zip</a>"#.into(),
+            log_no: "1".into(),
+        };
+        for ep in [1.0, 10.0] {
+            let found = rank_community_posts(&[post.clone()], subj, ep, "Sekai Saikyou no Majo, Hajimemashita", &[], Some(1));
+            assert!(!found.is_empty(), "ep{ep}");
+        }
+    }
 
     #[test]
     fn aniall_clean_title_strips_release_tags() {
