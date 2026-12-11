@@ -729,7 +729,13 @@ function rememberSeriesPick(change){const key=seriesKey();if(!key)return;const a
 const engineSide=result=>result.engine==='로컬 AI'?'local':'cloud';
 // Android SubtitleStore parity: subtitles are remembered per episode and source.
 function subtitleStoreKey(){const episode=currentPlaybackContext.episode;return episode?episodeRef(episode):''}
-async function rememberSubtitle(subtitle){const key=subtitleStoreKey();if(!key)return;try{await window.lilac.saveSubtitle(key,{source:subtitle.source,label:subtitle.label,path:subtitle.path,assPath:subtitle.assPath||null,fonts:subtitle.fonts||[],from:subtitle.from||null,fromName:subtitle.fromName||''})}catch{}renderSubtitleSheet()}
+// 자막 저장 (설정 > 자막) lists kept subtitles by work: the work on screen and its episodes are noted, once per list.
+const notedSubtitleWorks=new Map();
+function noteSubtitleWork(){const context=currentPlaybackContext,title=context.subtitleTitle||$('#playerTitle').textContent.split(' · ')[0]||'',id=String(context.anime?.mal_id||context.anime?.id||title||'');if(!id)return;
+  const list=context.seriesEpisodes?.length?context.seriesEpisodes:[context.episode].filter(Boolean),image=context.image||'',seen=`${title}|${image}|${list.length}|${context.episode?episodeRef(context.episode):''}`;if(notedSubtitleWorks.get(id)===seen)return;notedSubtitleWorks.set(id,seen);
+  const episodes=[...list,...(context.episode&&!list.includes(context.episode)?[context.episode]:[])].map(episode=>({key:episodeRef(episode),number:episodeNumberOf(episode)??String(episode?.name||''),name:episodeTitle(episode)}));
+  window.lilac.noteSubtitleWork?.({work:{id,title,image},episodes}).catch(()=>{})}
+async function rememberSubtitle(subtitle){const key=subtitleStoreKey();if(!key)return;noteSubtitleWork();try{await window.lilac.saveSubtitle(key,{source:subtitle.source,label:subtitle.label,path:subtitle.path,assPath:subtitle.assPath||null,fonts:subtitle.fonts||[],from:subtitle.from||null,fromName:subtitle.fromName||''})}catch{}renderSubtitleSheet()}
 // A saved Re:Anime / Miruro track is matched to its track by name ("Re:Anime English (Dialogue) 자막"), so the list marks it and 번역 knows it.
 function applySavedSubtitle(entry){if(entry.source==='jimaku')return applySavedJimaku(entry);if(entry.source==='reanime'){const track=(currentPlaybackContext.subtitleTracks||[]).find(item=>entry.label===`${trackLabel(item)} ${item.label} 자막`);if(track)currentPlaybackContext.selectedSubtitleTrack=track.url}currentSubtitlePath=entry.path;attachSubtitle(entry.url,entry.label,{path:entry.path,assUrl:entry.assUrl,assPath:entry.assPath,fonts:entry.fonts,source:entry.source,from:entry.from||null,fromName:entry.fromName||'',saved:true})}
 // The subtitle sheet: the chip of the source on screen is lit (a machine translation lights AI 번역), the list of the

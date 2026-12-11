@@ -131,6 +131,11 @@ fn reconvert(app: &Arc<App>, file: String) {
     });
 }
 
+/// Every episode with saved subtitles (자막 저장's list).
+pub(crate) fn keys(app: &App) -> Vec<String> {
+    with_data(app, |data| data.keys().cloned().collect())
+}
+
 /// An episode's saved subtitles whose files are still there, newest first, as the page gets them (자막 내보내기).
 pub(crate) fn saved(app: &App, key: &str) -> Vec<Value> {
     with_data(app, |data| items(data, key)).iter().filter(|e| e.get("path").is_some_and(|p| truthy(p) && exists(p))).map(with_urls).collect()

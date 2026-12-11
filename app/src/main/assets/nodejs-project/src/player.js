@@ -1553,10 +1553,9 @@ window.LilacAnime4K?.init({ getAspect: playerAspect, notify: toast });
 syncPlayerSettingsUI();
 applyPlayerAspect();
 // 자막 파일 저장: the subtitle on screen (with the fonts its ASS uses) to the phone's Download/LilacAnime/자막 folder or
-// the share menu (Drive's "Drive에 저장"); 작품 전체 as one ZIP of every episode with a subtitle kept.
+// the share menu (Drive's "Drive에 저장"). Several episodes at once: 설정 > 자막 > 자막 저장.
 const exportTitle = () => currentPlaybackContext.subtitleTitle || $('#playerTitle').textContent.split(' · ')[0] || '';
 const exportEpisodeNumber = episode => episodeNumberOf(episode) ?? String(episode?.name || '');
-const exportSize = bytes => bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)}MB` : `${Math.max(1, Math.round(bytes / 1e3))}KB`;
 function exportSkipped(skipped) {
   const parts = [];
   if (skipped?.partial?.length) parts.push(`번역 미완료 ${skipped.partial.length}개`);
@@ -1582,20 +1581,89 @@ async function exportCurrentSubtitle(share) {
   const current = { path: subtitle.path, assPath: subtitle.assPath || null, fonts: subtitle.fonts || [], label: subtitle.label || '', source: subtitle.source || '' };
   await runSubtitleExport({ title: exportTitle(), number: exportEpisodeNumber(currentPlaybackContext.episode), current }, share);
 }
-async function exportSeries(share) {
-  const list = currentPlaybackContext.seriesEpisodes?.length ? currentPlaybackContext.seriesEpisodes : [currentPlaybackContext.episode].filter(Boolean);
-  const request = { title: exportTitle(), episodes: list.map(episode => ({ key: episodeRef(episode), number: exportEpisodeNumber(episode) })) };
-  if (!request.episodes.length) { toast('회차 목록이 없어요.'); return; }
-  let plan;
-  try { plan = await window.lilac.planSubtitleExport(request); }
-  catch (error) { toast(ipcMessage(error)); return; }
-  if (!plan.subtitles) { toast('자막을 저장해 둔 회차가 없어요. 자막을 한 번 켠 회차만 저장할 수 있어요.'); return; }
-  const skipped = exportSkipped(plan);
-  const message = `${plan.subtitles}개 회차의 자막${plan.fonts ? `과 폰트 ${plan.fonts}개` : ''}를 ZIP 하나(약 ${exportSize(plan.size)}, 압축 전)로 묶어 ${share ? '공유 메뉴로 보내요' : '다운로드/LilacAnime/자막 폴더에 저장해요'}.${skipped ? `\n건너뛰는 회차: ${skipped}` : ''}\n자막과 폰트는 본인 보관용으로만 써 주세요.`;
-  if (!await askConfirm(message, { title: '작품 전체 자막 저장', ok: share ? '공유' : '저장' })) return;
-  await runSubtitleExport(request, share);
-}
 $('#exportSubtitleDevice').onclick = () => exportCurrentSubtitle(false);
 $('#exportSubtitleShare').onclick = () => exportCurrentSubtitle(true);
-$('#exportSeriesDevice').onclick = () => exportSeries(false);
-$('#exportSeriesShare').onclick = () => exportSeries(true);
+// 설정 > 자막 > 자막 저장: the kept subtitles as work cards (poster, title); 저장 / 공유 open a picker of its episodes.
+let subtitleSaveWorks = [];
+function historyWorkNotes() {
+  return (state.history || []).filter(item => item.episode).map(item => {
+    const title = item.subtitleTitle || String(item.name || '').split(' · ')[0];
+    return { work: { id: String(item.anime?.mal_id || item.anime?.id || title), title, image: historyImage(item) || '' }, episodes: [{ key: episodeRef(item.episode), number: episodeNumberOf(item.episode) ?? String(item.episode?.name || ''), name: episodeTitle(item.episode) }] };
+  });
+}
+const subtitleSaveEpisodeName = episode => episode.name || (episode.number !== null && episode.number !== '' ? `${episode.number}화` : '회차 모름');
+// The search: the title's words without spaces or case, any part of it ("모브 2기", "모브2").
+const subtitleSaveKey = value => String(value || '').toLowerCase().replace(/\s+/g, '');
+function renderSubtitleSaves() {
+  const list = $('#subtitleSavesList'); list.replaceChildren();
+  const query = subtitleSaveKey($('#subtitleSavesSearch').value);
+  const shown = query ? subtitleSaveWorks.filter(work => subtitleSaveKey(work.title || '작품을 모르는 자막').includes(query)) : subtitleSaveWorks;
+  $('#subtitleSavesState').textContent = !subtitleSaveWorks.length ? '저장된 자막이 없어요. 재생 중 자막을 켜면 여기에 모여요.' : query ? (shown.length ? `${subtitleSaveWorks.length}개 작품 중 ${shown.length}개` : '찾는 작품이 없어요.') : `${subtitleSaveWorks.length}개 작품`;
+  for (const work of shown) {
+    const card = document.createElement('button'); card.type = 'button'; card.className = 'subtitle-save-work';
+    const name = document.createElement('b'); name.className = 'subtitle-save-name'; name.textContent = work.title || '작품을 모르는 자막'; name.title = name.textContent;
+    // No poster (or one that does not load): the title's first letter.
+    const blank = () => { const box = document.createElement('div'); box.className = 'subtitle-save-thumb blank'; box.textContent = [...name.textContent][0] || '?'; return box; };
+    let thumb = blank();
+    if (work.image) { thumb = document.createElement('img'); thumb.className = 'subtitle-save-thumb'; thumb.alt = ''; thumb.loading = 'lazy'; thumb.src = work.image; thumb.onerror = () => thumb.replaceWith(blank()); }
+    const count = document.createElement('small'); count.className = 'subtitle-save-count'; count.textContent = `자막 ${work.episodes.length}화`;
+    card.setAttribute('aria-label', `${name.textContent} · 자막 ${work.episodes.length}화 · 회차 골라 저장`);
+    card.onclick = () => pickSubtitleSaveEpisodes(work);
+    card.append(thumb, name, count); list.append(card);
+  }
+}
+// The picker: every finished episode ticked, unfinished translations shown but not pickable; 저장 or 공유.
+function pickSubtitleSaveEpisodes(work) {
+  const dialog = $('#subtitleSaveDialog'), list = $('#subtitleSaveEpisodes'), all = $('#subtitleSaveAll'), ok = $('#subtitleSaveOk'), share = $('#subtitleSaveShare');
+  const ready = work.episodes.filter(episode => !episode.partial), picked = new Set(ready.map(episode => episode.key));
+  $('#subtitleSaveTitle').textContent = work.title || '작품을 모르는 자막';
+  const update = () => {
+    all.checked = ready.length > 0 && picked.size === ready.length; all.indeterminate = picked.size > 0 && picked.size < ready.length; all.disabled = !ready.length;
+    list.querySelectorAll('input').forEach(box => { box.checked = picked.has(box.value); });
+    ok.disabled = share.disabled = !picked.size;
+    $('#subtitleSaveSummary').textContent = !picked.size ? '저장할 회차를 골라 주세요.' : picked.size === 1 ? '1개 회차 · 자막 파일 하나로 저장해요' : `${picked.size}개 회차 · ZIP 하나로 묶어요`;
+  };
+  list.replaceChildren(...work.episodes.map(episode => {
+    const label = document.createElement('label'); if (episode.partial) label.className = 'partial';
+    const box = document.createElement('input'); box.type = 'checkbox'; box.value = episode.key; box.disabled = episode.partial;
+    box.onchange = () => { box.checked ? picked.add(episode.key) : picked.delete(episode.key); update(); };
+    const text = document.createElement('span'), what = document.createElement('small');
+    what.textContent = episode.partial ? '번역이 끝나지 않음' : (episode.label || episode.source || '');
+    text.append(document.createTextNode(subtitleSaveEpisodeName(episode)), what); label.append(box, text);
+    return label;
+  }));
+  all.onchange = () => { picked.clear(); if (all.checked) ready.forEach(episode => picked.add(episode.key)); update(); };
+  $('#subtitleSaveCancel').onclick = () => dialog.close();
+  const go = toShare => {
+    const episodes = work.episodes.filter(episode => picked.has(episode.key)).map(episode => ({ key: episode.key, number: episode.number ?? episode.name }));
+    dialog.close();
+    if (episodes.length) runSubtitleExport({ title: work.title || '자막', episodes }, toShare);
+  };
+  ok.onclick = () => go(false); share.onclick = () => go(true);
+  update(); dialog.showModal(); list.scrollTop = 0;
+}
+async function loadSubtitleSaves() {
+  $('#subtitleSavesState').textContent = '저장된 자막을 모으는 중...';
+  try { subtitleSaveWorks = await window.lilac.subtitleWorks({ notes: historyWorkNotes() }) || []; }
+  catch (error) { $('#subtitleSavesState').textContent = ipcMessage(error); return; }
+  renderSubtitleSaves();
+}
+$('#subtitleSavesSearch').oninput = () => renderSubtitleSaves();
+// The field goes beside the magnifier pressed: the phone's top bar, or the page's heading on a wide screen.
+function openSubtitleSavesSearch(open, button) {
+  const input = $('#subtitleSavesSearch'), head = document.querySelector('.settings-detail-head');
+  if (open && button) button.before(input);
+  input.hidden = !open; head?.classList.toggle('searching', open && head.contains(input));
+  document.querySelectorAll('[data-search-toggle]').forEach(toggle => { toggle.setAttribute('aria-expanded', String(open)); toggle.setAttribute('aria-label', open ? '검색 닫기' : '작품 검색'); });
+  if (open) input.focus();
+  else if (input.value) { input.value = ''; renderSubtitleSaves(); }
+}
+document.querySelectorAll('[data-search-toggle]').forEach(button => { button.onclick = () => openSubtitleSavesSearch($('#subtitleSavesSearch').hidden, button); });
+$('#subtitleSavesSearch').onkeydown = event => { if (event.key === 'Escape') { event.preventDefault(); openSubtitleSavesSearch(false); } };
+document.querySelector('.settings-back')?.addEventListener('click', () => openSubtitleSavesSearch(false));
+$('#openSubtitleSaves').onclick = () => {
+  openSubtitleSavesSearch(false);
+  window.showSettingsPane?.('subtitle-saves', 'subtitle');
+  const title = $('#settingsDetailTitle'); if (title) title.textContent = '자막 저장';
+  document.querySelector('main')?.scrollTo({ top: 0 }); loadSubtitleSaves();
+};

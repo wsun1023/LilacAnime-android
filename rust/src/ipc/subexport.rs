@@ -53,11 +53,6 @@ impl Collected {
         }
         out.into_iter().map(|(f, n, _)| (f, n)).collect()
     }
-
-    fn size(&self) -> u64 {
-        let subtitles: u64 = self.subtitles.iter().map(|s| s.made.as_ref().map(|m| m.len() as u64).unwrap_or_else(|| std::fs::metadata(&s.file).map(|m| m.len()).unwrap_or(0))).sum();
-        subtitles + self.fonts().iter().map(|(f, _)| std::fs::metadata(f).map(|m| m.len()).unwrap_or(0)).sum::<u64>()
-    }
 }
 
 /// A name a file can have on a phone, on Windows and in Drive: no / \ : * ? " < > | or control characters, one space
@@ -233,24 +228,9 @@ fn collect(app: &App, request: &Value) -> Result<(String, bool, Collected), Stri
         }
         taken.push(subtitle.name.clone());
     }
-    Ok((title, true, out))
-}
-
-fn summary(collected: &Collected) -> Value {
-    json!({
-        "subtitles": collected.subtitles.len(),
-        "fonts": collected.fonts().len(),
-        "size": collected.size(),
-        "missing": collected.missing,
-        "partial": collected.partial,
-    })
-}
-
-/// subtitle-export:plan: what saving would take ({subtitles, fonts, size, missing, partial}), for the page to show
-/// before it is done.
-pub async fn plan(app: &Arc<App>, request: Value) -> Answer {
-    let app = app.clone();
-    tokio::task::spawn_blocking(move || collect(&app, &request).map(|(_, _, c)| summary(&c))).await.map_err(|e| e.to_string())?
+    // One episode is saved as its own file, more as one ZIP.
+    let series = out.subtitles.len() + out.missing.len() + out.partial.len() > 1;
+    Ok((title, series, out))
 }
 
 fn export_dir(app: &App) -> PathBuf {
@@ -316,7 +296,8 @@ fn outputs(app: &App, title: &str, series: bool, collected: &Collected, share: b
     Ok(out)
 }
 
-/// subtitle-export:run: request as plan's, target "device" (Download/LilacAnime/자막) or "share" (the share menu), and
+/// subtitle-export:run: request {title, current?: the subtitle on screen, number?: its episode's, episodes?: [{key,
+/// number}]}, target "device" (Download/LilacAnime/자막) or "share" (the share menu), and
 /// timeZone (minutes ahead of UTC, for the ZIP's file times).
 /// {saved, where, missing, partial}, or {shared} for the share menu.
 pub async fn run(app: &Arc<App>, request: Value) -> Answer {
@@ -432,6 +413,145 @@ pub(crate) fn import_archive(app: &App, data: &[u8], dir: &Path, request: &Value
     out["imported"] = json!(imported);
     out["fontsKept"] = json!(fonts_kept);
     Ok(Some(out))
+}
+
+/// <userData>/subtitle-works.json: the work each episode's subtitles belong to (설정 > 자막 > 자막 저장 lists them by
+/// work): {works: {id: {title, image}}, episodes: {key: {work, number, name}}}. The page notes them as subtitles are
+/// applied, and from 시청 기록 for those kept before.
+fn works_file(app: &App) -> PathBuf {
+    app.config.user_data.join("subtitle-works.json")
+}
+
+static WORKS_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+fn short(value: Option<&Value>, max: usize) -> String {
+    text(value.unwrap_or(&Value::Null)).chars().take(max).collect()
+}
+
+/// A note ({work: {id, title, image}, episodes: [{key, number, name}]}) into the index. An episode already noted keeps
+/// its work unless `replace` (the player's own note, which is the newest).
+fn note_into(index: &mut Value, note: &Value, replace: bool) -> bool {
+    let work = note.get("work").unwrap_or(&Value::Null);
+    let id = short(work.get("id"), 300);
+    if id.is_empty() {
+        return false;
+    }
+    if !index.is_object() {
+        *index = json!({});
+    }
+    let mut changed = false;
+    let works = index.as_object_mut().unwrap().entry("works").or_insert_with(|| json!({}));
+    if !works.is_object() {
+        *works = json!({});
+    }
+    let known = works.get(&id).cloned().unwrap_or(json!({}));
+    let pick = |field: &str, max: usize| {
+        let given = short(work.get(field), max);
+        let kept = short(known.get(field), max);
+        if given.is_empty() || (!replace && !kept.is_empty()) { kept } else { given }
+    };
+    let entry = json!({ "title": pick("title", 300), "image": pick("image", 2000) });
+    if works.get(&id) != Some(&entry) {
+        works[id.as_str()] = entry;
+        changed = true;
+    }
+    let episodes = index.as_object_mut().unwrap().entry("episodes").or_insert_with(|| json!({}));
+    if !episodes.is_object() {
+        *episodes = json!({});
+    }
+    for episode in note.get("episodes").and_then(Value::as_array).into_iter().flatten().take(5000) {
+        let key = short(episode.get("key"), 2000);
+        if key.is_empty() || (!replace && episodes.get(&key).is_some()) {
+            continue;
+        }
+        let number = episode.get("number").filter(|n| n.is_number() || n.is_string()).cloned().unwrap_or(Value::Null);
+        let entry = json!({ "work": id, "number": number, "name": short(episode.get("name"), 100) });
+        if episodes.get(&key) != Some(&entry) {
+            episodes[key.as_str()] = entry;
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn with_works<T>(app: &App, f: impl FnOnce(&mut Value) -> (T, bool)) -> T {
+    let _guard = WORKS_LOCK.lock();
+    let file = works_file(app);
+    let mut index: Value = std::fs::read(&file).ok().and_then(|raw| serde_json::from_slice(&raw).ok()).unwrap_or_else(|| json!({}));
+    let (out, changed) = f(&mut index);
+    if changed {
+        if let Err(error) = std::fs::write(&file, serde_json::to_vec(&index).unwrap_or_default()) {
+            log::warn!("subtitle works: {error}");
+        }
+    }
+    out
+}
+
+/// subtitle-export:note: the player's note of the work on screen and its episodes.
+pub fn note(app: &App, note: &Value) -> Answer {
+    with_works(app, |index| ((), note_into(index, note, true)));
+    Ok(Value::Bool(true))
+}
+
+/// What an episode's kept subtitles give to save: (label, source, newest time, only unfinished translations).
+fn episode_summary(app: &App, entries: &[Value]) -> Option<(String, String, f64, bool)> {
+    let usable = |e: &Value, k: &str| {
+        let path = js_string(e.get(k));
+        !path.is_empty() && allowed_file(app, &path) && Path::new(&path).is_file()
+    };
+    let newest = entries.iter().filter_map(|e| e.get("saved").and_then(Value::as_f64)).fold(0.0, f64::max);
+    let field = |e: &Value, k: &str| text(e.get(k).unwrap_or(&Value::Null));
+    if let Some(entry) = entries.iter().find(|e| !is_partial(e) && (usable(e, "assPath") || usable(e, "path"))) {
+        return Some((field(entry, "label"), field(entry, "source"), newest, false));
+    }
+    entries.iter().find(|e| is_partial(e)).map(|e| (field(e, "label"), field(e, "source"), newest, true))
+}
+
+fn number_order(value: &Value) -> f64 {
+    match value {
+        Value::Number(n) => n.as_f64().unwrap_or(f64::MAX),
+        Value::String(s) => s.trim().parse().unwrap_or(f64::MAX),
+        _ => f64::MAX,
+    }
+}
+
+/// subtitle-export:works: request {notes: [note, …]} (from 시청 기록, for subtitles kept before notes were made). The
+/// episodes with a subtitle kept, by work, the newest first: [{id, title, image, saved, episodes: [{key, number, name,
+/// label, source, partial}]}]; episodes of no known work last, under id "".
+pub async fn works(app: &Arc<App>, request: Value) -> Answer {
+    let app = app.clone();
+    tokio::task::spawn_blocking(move || {
+        let index = with_works(&app, |index| {
+            let mut changed = false;
+            for note in request.get("notes").and_then(Value::as_array).into_iter().flatten().take(1000) {
+                changed |= note_into(index, note, false);
+            }
+            (index.clone(), changed)
+        });
+        let mut groups: indexmap::IndexMap<String, (Vec<Value>, f64)> = indexmap::IndexMap::new();
+        for key in crate::ipc::subtitles::keys(&app) {
+            let entries = crate::ipc::subtitles::saved(&app, &key);
+            let Some((label, source, saved, partial)) = episode_summary(&app, &entries) else { continue };
+            let noted = index.get("episodes").and_then(|e| e.get(&key)).cloned().unwrap_or(Value::Null);
+            let work = noted.get("work").and_then(Value::as_str).filter(|id| index.get("works").and_then(|w| w.get(*id)).is_some()).unwrap_or("").to_string();
+            let episode = json!({ "key": key, "number": noted.get("number").cloned().unwrap_or(Value::Null), "name": short(noted.get("name"), 100), "label": label, "source": source, "partial": partial });
+            let group = groups.entry(work).or_insert_with(|| (Vec::new(), 0.0));
+            group.0.push(episode);
+            group.1 = group.1.max(saved);
+        }
+        let mut out: Vec<Value> = groups
+            .into_iter()
+            .map(|(id, (mut episodes, saved))| {
+                episodes.sort_by(|a, b| number_order(&a["number"]).total_cmp(&number_order(&b["number"])));
+                let work = index.get("works").and_then(|w| w.get(&id)).cloned().unwrap_or(Value::Null);
+                json!({ "id": id, "title": short(work.get("title"), 300), "image": short(work.get("image"), 2000), "saved": saved, "episodes": episodes })
+            })
+            .collect();
+        out.sort_by(|a, b| (a["id"] == "").cmp(&(b["id"] == "")).then(b["saved"].as_f64().unwrap_or(0.0).total_cmp(&a["saved"].as_f64().unwrap_or(0.0))));
+        Ok(Value::Array(out))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 enum ZipData {
@@ -621,6 +741,31 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(collected.fonts(), vec![(a, "Font.ttf".to_string()), (b, "font (2).ttf".to_string())]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn works_list_kept_subtitles_by_work() {
+        let dir = test_dir("works");
+        let app = App::test_app(38933, dir.clone());
+        let file = |name: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, "WEBVTT\n").unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        for (key, path, label) in [("a2", file("a2.vtt"), "Anissia 자막"), ("a1", file("a1.vtt"), "Kairan 자막"), ("b1", file("b1-partial-1.vtt"), "Gemini 번역 (Jimaku)"), ("z", file("z.vtt"), "사용자 자막")] {
+            crate::ipc::subtitles::save(&app, key, Some(&json!({ "source": "anissia", "label": label, "path": path }))).unwrap();
+        }
+        note(&app, &json!({ "work": { "id": "11", "title": "작품 A", "image": "a.jpg" }, "episodes": [{ "key": "a1", "number": 1, "name": "1화" }, { "key": "a2", "number": 2, "name": "2화" }] })).unwrap();
+        // From 시청 기록: fills in what the player did not note, and changes nothing it did.
+        let notes = json!({ "notes": [{ "work": { "id": "22", "title": "작품 B", "image": "" }, "episodes": [{ "key": "b1", "number": 1 }] }, { "work": { "id": "99", "title": "다른 이름" }, "episodes": [{ "key": "a1", "number": 5 }] }] });
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let list = rt.block_on(works(&app, notes)).unwrap();
+        let summary: Vec<(String, Vec<(String, bool)>)> = list.as_array().unwrap().iter().map(|w| (w["title"].as_str().unwrap().to_string(), w["episodes"].as_array().unwrap().iter().map(|e| (e["key"].as_str().unwrap().to_string(), e["partial"].as_bool().unwrap())).collect())).collect();
+        assert_eq!(summary.len(), 3);
+        assert!(summary.contains(&("작품 A".into(), vec![("a1".into(), false), ("a2".into(), false)])));
+        assert!(summary.contains(&("작품 B".into(), vec![("b1".into(), true)])));
+        assert_eq!(summary.last().unwrap(), &("".to_string(), vec![("z".to_string(), false)]), "no known work: last");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

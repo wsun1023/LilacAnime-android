@@ -1048,6 +1048,25 @@ html.android .rail-arrow {
     background: color-mix(in srgb, var(--text) 7%, transparent) !important;
   }
 
+  /* 자막 저장's search: the magnifier at the right end; searching, the field takes the title's place. */
+  html.android #settingsView.settings-detail .settings-detail-head > .settings-search-button {
+    position: absolute !important;
+    right: -6px !important;
+    top: 50% !important;
+    transform: translateY(-50%) !important;
+  }
+  html.android .settings-detail-head > .subtitle-saves-search {
+    position: absolute !important;
+    left: 74px !important;
+    right: 40px !important;
+    top: 50% !important;
+    width: auto !important;
+    transform: translateY(-50%) !important;
+  }
+  html.android .settings-detail-head.searching #settingsDetailTitle {
+    visibility: hidden !important;
+  }
+
   html.android #settingsDetailTitle {
     max-width: calc(100% - 150px) !important;
     margin: 0 !important;
@@ -1382,6 +1401,11 @@ html.android .rail-arrow {
 
   html.android .sheet-button-row {
     grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  /* 자막 파일 저장: 이 회차 저장·공유, 전체 저장·공유 as 2 x 2. */
+  html.android .sheet-button-row.export-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important;
   }
 
   html.android .episode-pick-thumb {

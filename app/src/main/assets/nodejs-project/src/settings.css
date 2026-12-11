@@ -62,6 +62,35 @@ body.light .status-badge.ready{color:#1f9e45}
    (a Drive folder) is cut short in its row: the list's column and each row may be narrower than their text. */
 .blog-setting-list{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;margin:8px 0 2px;min-width:0}
 .blog-setting-list:empty{display:none}
+/* 설정 > 자막 > 자막 저장: works as poster cards (3 across on a phone); 저장 / 공유 open the episode picker. */
+.subtitle-saves-state{margin:4px 0 10px;color:var(--muted);font-size:13px}
+.subtitle-saves-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;min-width:0}
+.subtitle-save-work{display:grid;align-content:start;gap:3px;min-width:0;padding:0;border:0;background:none;color:var(--text);text-align:left;cursor:pointer;font:inherit}
+.subtitle-save-work:focus-visible{outline:2px solid var(--lilac);outline-offset:3px;border-radius:8px}
+.subtitle-save-thumb{width:100%;aspect-ratio:16/9;border-radius:8px;object-fit:cover;object-position:center 25%;background:var(--panel2);display:block}
+.subtitle-save-thumb.blank{display:grid;place-items:center;color:var(--muted);font-size:24px;font-weight:700}
+.subtitle-save-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;line-height:1.35}
+.subtitle-save-count{color:var(--muted);font-size:11px;line-height:1.2}
+@media (max-width:520px){.subtitle-saves-list{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 8px}}
+.subtitle-save-dialog .subtitle-save-summary{margin:0 0 6px;color:var(--muted);font-size:13px}
+/* The search: a magnifier at the right of the title (the phone's top bar, or the heading on a wide screen) opens the field
+   in the title's place; ✕ clears and closes it. Only on the 자막 저장 page. */
+.settings-search-button{display:none;place-items:center;width:40px;height:40px;padding:0;border:0;border-radius:20px;background:transparent;color:var(--text);cursor:pointer}
+.settings-search-button svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+.settings-search-button .search-close,.settings-search-button[aria-expanded="true"] .search-open{display:none}
+.settings-search-button[aria-expanded="true"] .search-close{display:block}
+#settingsView:has([data-settings-pane="subtitle-saves"]:not([hidden])) .settings-search-button{display:grid}
+.subtitle-saves-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.subtitle-saves-search{display:block;width:100%;box-sizing:border-box;height:38px;margin:0;padding:0 12px;border:1px solid var(--line);border-radius:19px;background:var(--panel);color:var(--text);font:inherit;font-size:15px}
+.subtitle-saves-search[hidden]{display:none}
+.subtitle-saves-search::-webkit-search-cancel-button{-webkit-appearance:none;display:none}
+.subtitle-saves-head .subtitle-saves-search{flex:1;margin:0 4px 0 12px;font-weight:400}
+.subtitle-save-dialog .subtitle-save-all{display:flex;align-items:center;gap:8px;padding:2px 0 8px;font-weight:600;cursor:pointer}
+.subtitle-save-episodes{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:2px 10px;min-width:0}
+.subtitle-save-episodes label{display:flex;align-items:center;gap:8px;min-width:0;padding:5px 0;font-size:13px;line-height:1.3;cursor:pointer}
+.subtitle-save-episodes label span{display:grid;min-width:0}
+.subtitle-save-episodes label small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:11px}
+.subtitle-save-episodes label.partial{opacity:.55;cursor:default}
 .blog-setting-row{display:flex;align-items:center;gap:10px;min-width:0;padding:8px 8px 8px 12px;border:1px solid var(--line);border-radius:9px;background:var(--panel)}
 .blog-setting-name{display:flex;flex:1;flex-direction:column;min-width:0}
 .blog-setting-name b{font-size:13px}
