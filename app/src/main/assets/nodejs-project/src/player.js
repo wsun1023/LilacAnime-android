@@ -235,8 +235,10 @@ function renderBlogResults() {
   }));
 }
 async function removeSubtitleBlog(blog) {
-  try { blogSubtitleList = (await window.lilac.removeSubtitleBlog(blog.url)).blogs || []; renderBlogSubtitles(); toast(`${blog.name} 블로그를 목록에서 지웠어요.`); }
-  catch (error) { toast(ipcMessage(error)); }
+  try {
+    blogSubtitleList = (await window.lilac.removeSubtitleBlog(blog.url)).blogs || []; renderBlogSubtitles();
+    toast(`${blog.name} 블로그를 목록에서 지웠어요.`); $('#settingsBlogState').textContent = `${blog.name} 블로그를 지웠어요.`;
+  } catch (error) { toast(ipcMessage(error)); }
 }
 // 설정 > 자막 > 블로그 관리 (사용자 지정 블로그, a screen of its own reached from 자막 like 공용 폰트 보관함): the same list, added to, renamed, moved to another address and taken from without
 // searching anything. 수정 turns a row into its name and address, saved in its place.
@@ -301,8 +303,9 @@ $('#settingsBlogForm').onsubmit = async event => {
   finally { button.disabled = false; }
 };
 $$('[data-settings-tab="subtitle"]').forEach(tab => tab.addEventListener('click', refreshSettingsBlogs));
+const SETTINGS_BLOG_HELP = $('#settingsBlogState').textContent;
 $('#openSubtitleBlogs').onclick = () => {
-  window.showSettingsPane?.('blogs', 'subtitle');
+  window.showSettingsPane?.('blogs', 'subtitle'); $('#settingsBlogState').textContent = SETTINGS_BLOG_HELP;
   const title = $('#settingsDetailTitle'); if (title) title.textContent = '사용자 지정 블로그';
   document.querySelector('main')?.scrollTo({ top: 0 }); refreshSettingsBlogs();
 };
