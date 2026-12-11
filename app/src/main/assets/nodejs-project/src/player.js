@@ -1674,6 +1674,14 @@ function openSubtitleSavesSearch(open, button) {
 document.querySelectorAll('[data-search-toggle]').forEach(button => { button.onclick = () => openSubtitleSavesSearch($('#subtitleSavesSearch').hidden, button); });
 $('#subtitleSavesSearch').onkeydown = event => { if (event.key === 'Escape') { event.preventDefault(); openSubtitleSavesSearch(false); } };
 document.querySelector('.settings-back')?.addEventListener('click', () => openSubtitleSavesSearch(false));
+// Leaving 자막 관리 any other way (Android back, another category, the bottom bar) closes the search too, so its field
+// does not stay in the top bar over another settings screen.
+{
+  const pane = document.querySelector('[data-settings-pane="subtitle-saves"]'), view = $('#settingsView');
+  const leave = () => { if (!$('#subtitleSavesSearch').hidden && (pane?.hidden || !view?.classList.contains('settings-detail') || !view?.classList.contains('active'))) openSubtitleSavesSearch(false); };
+  if (pane) new MutationObserver(leave).observe(pane, { attributes: true, attributeFilter: ['hidden'] });
+  if (view) new MutationObserver(leave).observe(view, { attributes: true, attributeFilter: ['class'] });
+}
 $('#openSubtitleSaves').onclick = () => {
   openSubtitleSavesSearch(false);
   window.showSettingsPane?.('subtitle-saves', 'subtitle');
