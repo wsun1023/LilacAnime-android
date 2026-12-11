@@ -40,7 +40,7 @@ pub fn read_text(file: &Path) -> String {
 /// vttCueText: plain text as a VTT cue (empty lines out, & < > escaped, "-->" made an arrow).
 pub fn cue_text(text: &str) -> String {
     static BREAK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\r?\n|\r").unwrap());
-    let joined = BREAK.split(text).map(|line| crate::ipc::meta::titles::js_trim(line)).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
+    let joined = BREAK.split(text).map(crate::ipc::meta::titles::js_trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
     joined.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace("--&gt;", "→")
 }
 

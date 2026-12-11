@@ -135,7 +135,7 @@ pub fn font_family_name(data: &[u8]) -> Option<String> {
         }
         let raw = data.get(start..(start + length).min(data.len())).unwrap_or(&[]);
         let text = if platform == 3 || platform == 0 {
-            let units: Vec<u16> = raw.chunks_exact(2).map(|pair| u16::from_be_bytes([pair[0], pair[1]])).collect();
+            let units: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|pair| u16::from_be_bytes([pair[0], pair[1]])).collect();
             String::from_utf16_lossy(&units)
         } else {
             raw.iter().map(|&b| b as char).collect()

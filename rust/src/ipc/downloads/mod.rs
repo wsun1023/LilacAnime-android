@@ -851,7 +851,7 @@ async fn transfer_episode(app: &Arc<App>, id: &str, cancel: &Cancel) -> Result<(
             let value = if total > 0 {
                 Value::from(((received as f64 / total as f64) * 95.0).floor().min(95.0) as u64)
             } else {
-                current.clone().filter(|v| truthy(v)).unwrap_or(json!(0))
+                current.clone().filter(truthy).unwrap_or(json!(0))
             };
             if current.as_ref() != Some(&value) {
                 manager.update(app, id, true, |job| {

@@ -6,6 +6,15 @@
 //!
 //! Each `Java_com_lilac_anime_android_RustNative_<name>` here is `external fun <name>` in RustNative.kt.
 
+// `!(x > y)` on floats is deliberate throughout (ported from the JS): NaN counts as "not greater", which `x <= y`
+// would not say. The others are about shape (big error types, long argument lists, nested tuples), left as they are.
+#![allow(
+    clippy::neg_cmp_op_on_partial_ord,
+    clippy::result_large_err,
+    clippy::too_many_arguments,
+    clippy::type_complexity
+)]
+
 pub mod bridge;
 pub mod cast_gateway;
 pub mod ech;

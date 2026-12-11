@@ -175,7 +175,7 @@ pub fn client() -> reqwest::Client {
 
 fn is_local(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
-    lower.strip_prefix("http://127.0.0.1").map_or(false, |rest| {
+    lower.strip_prefix("http://127.0.0.1").is_some_and(|rest| {
         let rest = match rest.strip_prefix(':') {
             Some(port) if port.starts_with(|c: char| c.is_ascii_digit()) => port.trim_start_matches(|c: char| c.is_ascii_digit()),
             Some(_) => return false,

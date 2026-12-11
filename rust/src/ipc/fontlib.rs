@@ -85,7 +85,7 @@ fn name_records(data: &[u8]) -> Vec<(usize, String)> {
             let start = table + strings + offset;
             let Some(raw) = data.get(start..start + length) else { continue };
             let name = match platform {
-                0 | 3 => String::from_utf16_lossy(&raw.chunks_exact(2).map(|p| u16::from_be_bytes([p[0], p[1]])).collect::<Vec<_>>()),
+                0 | 3 => String::from_utf16_lossy(&raw.as_chunks::<2>().0.iter().map(|p| u16::from_be_bytes([p[0], p[1]])).collect::<Vec<_>>()),
                 1 if encoding == 0 => raw.iter().map(|&b| b as char).collect(),
                 _ => continue,
             };

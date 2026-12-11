@@ -136,7 +136,7 @@ fn radix36(mut n: u64) -> String {
 fn rewrite(source: &str, target: &Path, change: impl Fn(&str) -> String) -> Result<(), String> {
     let raw = std::fs::read(source).map_err(|e| e.to_string())?;
     let out: Vec<u8> = if raw.len() >= 2 && raw[0] == 0xff && raw[1] == 0xfe {
-        let units: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         change(&String::from_utf16_lossy(&units)).encode_utf16().flat_map(u16::to_le_bytes).collect()
     } else {
         let text: String = raw.iter().map(|&b| b as char).collect();
@@ -250,7 +250,7 @@ async fn sync(app: &Arc<App>, request: &Value, status: &(dyn Fn(&str, Option<f64
         let lines = align::vtt_cues(&vtt).len();
         (vtt, lines)
     }).collect();
-    spoken.sort_by(|a, b| b.1.cmp(&a.1));
+    spoken.sort_by_key(|a| std::cmp::Reverse(a.1));
     let best = spoken.into_iter().next();
     let by_track = best.as_ref().is_some_and(|b| b.1 >= 20);
     static PLAYABLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(https?|file):").unwrap());
@@ -362,7 +362,7 @@ async fn sync(app: &Arc<App>, request: &Value, status: &(dyn Fn(&str, Option<f64
     }
     let offset = if segments.is_some() {
         let mut list: Vec<(f64, usize)> = count.values().copied().collect();
-        list.sort_by(|a, b| b.1.cmp(&a.1));
+        list.sort_by_key(|a| std::cmp::Reverse(a.1));
         list.first().map_or(chosen.offset, |x| x.0)
     } else {
         chosen.offset

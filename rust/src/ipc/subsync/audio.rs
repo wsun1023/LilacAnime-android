@@ -181,7 +181,7 @@ fn decrypt_block(keys: &[[u8; 16]; 11], block: &mut [u8; 16]) {
 /// AES-128-CBC with PKCS#7 padding, as crypto.createDecipheriv's update + final.
 pub fn aes128_cbc_decrypt(key: &[u8], iv: &[u8; 16], data: &[u8]) -> Result<Vec<u8>, String> {
     let key: [u8; 16] = key.try_into().map_err(|_| "Invalid key length".to_string())?;
-    if data.is_empty() || data.len() % 16 != 0 {
+    if data.is_empty() || !data.len().is_multiple_of(16) {
         return Err("wrong final block length".into());
     }
     let keys = expand(&key);

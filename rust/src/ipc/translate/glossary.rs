@@ -38,7 +38,7 @@ fn syllable(key: &str) -> Option<&'static str> {
 fn with_final(text: &mut String, last: u32) {
     if let Some(c) = text.chars().last() {
         let code = c as u32;
-        if (0xac00..0xac00 + 11172).contains(&code) && (code - 0xac00) % 28 == 0 {
+        if (0xac00..0xac00 + 11172).contains(&code) && (code - 0xac00).is_multiple_of(28) {
             text.pop();
             text.push(char::from_u32(code + last).unwrap_or(c));
         }
@@ -226,10 +226,10 @@ fn cast_member<'a>(tag: &str, characters: &'a [Value]) -> Option<&'a Value> {
         return None;
     }
     let parts = |c: &Value| {
-        let native = c.get("native").map(|v| crate::ipc::text(v)).unwrap_or_default();
+        let native = c.get("native").map(crate::ipc::text).unwrap_or_default();
         let mut list = vec![native.chars().filter(|c| !c.is_whitespace() && *c != '\u{3000}').collect::<String>()];
-        let last = c.get("last").map(|v| crate::ipc::text(v)).unwrap_or_default();
-        let first = c.get("first").map(|v| crate::ipc::text(v)).unwrap_or_default();
+        let last = c.get("last").map(crate::ipc::text).unwrap_or_default();
+        let first = c.get("first").map(crate::ipc::text).unwrap_or_default();
         if let Some((a, b)) = split_native(native.trim(), &last, &first) {
             list.push(a);
             list.push(b);

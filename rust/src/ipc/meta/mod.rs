@@ -156,7 +156,7 @@ pub(crate) fn same_value(a: Option<&Value>, b: Option<&Value>) -> bool {
     }
 }
 
-pub(crate) fn list<'a>(value: Option<&'a Value>) -> &'a [Value] {
+pub(crate) fn list(value: Option<&Value>) -> &[Value] {
     value.and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[])
 }
 

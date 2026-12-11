@@ -60,7 +60,7 @@ pub fn list(html: &str, base: &str, only_results: bool) -> Vec<Value> {
             continue;
         }
         let Ok(parsed) = url::Url::parse(&href) else { continue };
-        let episode_slug = parsed.path().split('/').filter(|s| !s.is_empty()).last().unwrap_or("").to_string();
+        let episode_slug = parsed.path().split('/').rfind(|s| !s.is_empty()).unwrap_or("").to_string();
         let series = if href.contains("/anime/") { episode_slug.clone() } else { SERIES.replace(&episode_slug, |c: &regex::Captures| without_dub(&c[1])).to_string() }.to_lowercase();
         if series.is_empty() || parsed.path() == "/anime/" {
             continue;

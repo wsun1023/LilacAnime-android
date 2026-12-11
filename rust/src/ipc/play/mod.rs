@@ -199,7 +199,7 @@ pub(crate) struct Server {
 pub(crate) async fn reanime_servers(app: &Arc<App>, episode: &Value) -> Result<Vec<Server>, String> {
     let url = s(episode.get("url"));
     let parsed = if url.is_empty() { None } else { Some(url::Url::parse(&url).map_err(|_| "Invalid URL".to_string())?) };
-    let slug = parsed.as_ref().and_then(|u| u.path().split('/').filter(|p| !p.is_empty()).next_back().map(str::to_string)).unwrap_or_default();
+    let slug = parsed.as_ref().and_then(|u| u.path().split('/').rfind(|p| !p.is_empty()).map(str::to_string)).unwrap_or_default();
     let ep = parsed.as_ref().and_then(|u| u.query_pairs().find(|(k, _)| k == "ep").map(|(_, v)| v.into_owned())).filter(|v| !v.is_empty());
     let number = match ep {
         Some(ep) => js_number(Some(&json!(ep))),
@@ -750,7 +750,7 @@ pub(crate) async fn ohli_subtitle_file(app: &App, files: &[String], player: &str
 async fn ohli_stream_direct(app: &App, player: &str) -> Result<(Map<String, Value>, Option<(Vec<u8>, &'static str)>), String> {
     let parsed = url::Url::parse(player).map_err(|_| "Invalid URL".to_string())?;
     let origin = parsed.origin().ascii_serialization();
-    let hash = parsed.path().split('/').filter(|p| !p.is_empty()).next_back().unwrap_or("").to_string();
+    let hash = parsed.path().split('/').rfind(|p| !p.is_empty()).unwrap_or("").to_string();
     let work = async {
         let web = format!("{}/", ohli24::WEB);
         let page_headers = [("User-Agent", LINKKF_UA.to_string()), ("Referer", web.clone())];

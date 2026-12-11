@@ -267,18 +267,23 @@ pub(crate) fn authorized(token: &str, headers: &axum::http::HeaderMap) -> bool {
     if header_authorized(token, headers) {
         return true;
     }
-    let expected = token.as_bytes();
-    for cookie_hdr in headers.get_all(axum::http::header::COOKIE) {
-        let Ok(raw) = cookie_hdr.to_str() else { continue };
-        for part in raw.split(';') {
-            if let Some(val) = part.trim().strip_prefix(&format!("{TOKEN_COOKIE}=")) {
-                if ring::constant_time::verify_slices_are_equal(val.as_bytes(), expected).is_ok() {
-                    return true;
-                }
-            }
-        }
+    let prefix = format!("{TOKEN_COOKIE}=");
+    headers
+        .get_all(axum::http::header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|raw| raw.split(';'))
+        .filter_map(|part| part.trim().strip_prefix(prefix.as_str()))
+        .any(|val| ct_eq(val.as_bytes(), token.as_bytes()))
+}
+
+/// Whether two byte strings are equal, in a time that depends only on their lengths (not on where they differ).
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
     }
-    false
+    let diff = a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y));
+    std::hint::black_box(diff) == 0
 }
 
 /// The token in the x-lilac-token header: only the app's own code (Rust, Kotlin) sends it. A page on another origin
@@ -289,7 +294,7 @@ fn header_authorized(token: &str, headers: &axum::http::HeaderMap) -> bool {
         && headers
             .get(TOKEN_HEADER)
             .and_then(|v| v.to_str().ok())
-            .is_some_and(|val| ring::constant_time::verify_slices_are_equal(val.as_bytes(), token.as_bytes()).is_ok())
+            .is_some_and(|val| ct_eq(val.as_bytes(), token.as_bytes()))
 }
 
 fn cross_site(port: u16, headers: &axum::http::HeaderMap) -> bool {
@@ -779,6 +784,24 @@ pub fn event_frame(channel: &str, value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ct_eq_compares_whole_strings() {
+        assert!(ct_eq(b"abc123", b"abc123"));
+        assert!(ct_eq(b"", b""));
+        assert!(!ct_eq(b"abc123", b"abc124"));
+        assert!(!ct_eq(b"abc123", b"xbc123"));
+        assert!(!ct_eq(b"abc", b"abc123"));
+    }
+
+    #[test]
+    fn token_in_a_later_cookie_header() {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(axum::http::header::COOKIE, format!("a=1; {TOKEN_COOKIE}=wrong").parse().unwrap());
+        assert!(!authorized("secret", &headers));
+        headers.append(axum::http::header::COOKIE, format!("b=2; {TOKEN_COOKIE}=secret").parse().unwrap());
+        assert!(authorized("secret", &headers));
+    }
     use axum::http::{HeaderMap, HeaderValue};
 
     #[test]

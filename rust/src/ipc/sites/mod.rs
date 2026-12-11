@@ -647,7 +647,7 @@ where
     }
     let trimmed = super::meta::titles::js_trim(query).to_string();
     pieces.retain(|text| *text != trimmed);
-    let lists = futures_util::future::join_all(pieces.into_iter().map(|text| search(text))).await;
+    let lists = futures_util::future::join_all(pieces.into_iter().map(search)).await;
     let mut found: Vec<Value> = Vec::new();
     for list in lists.into_iter().map(|r| r.unwrap_or_default()) {
         for item in list {
@@ -658,6 +658,11 @@ where
         }
     }
     found
+}
+
+/// String(value) (undefined: "undefined").
+pub fn js_text(value: &Value) -> String {
+    super::js_string(Some(value))
 }
 
 #[cfg(test)]
@@ -711,9 +716,4 @@ mod tests {
     fn spaces() {
         assert_eq!(space_key(" 원 피스 "), "원피스");
     }
-}
-
-/// String(value) (undefined: "undefined").
-pub fn js_text(value: &Value) -> String {
-    super::js_string(Some(value))
 }

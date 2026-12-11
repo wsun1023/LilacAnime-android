@@ -266,15 +266,15 @@ pub fn even_video_dts(body: &mut [u8]) {
     let base = frames[first].dts as f64;
     let gap = step / (frames.len() - first) as f64;
     let shown: Vec<i64> = frames.iter().map(|f| f.pts.unwrap_or(f.dts)).collect();
-    for k in first + 1..frames.len() {
+    for (k, frame) in frames.iter().enumerate().skip(first + 1) {
         let dts = (base + gap * (k - first) as f64 + 0.5).floor() as i64;
-        let before = shown.iter().copied().filter(|time| *time > frames[k].dts).min();
-        match frames[k].pts {
+        let before = shown.iter().copied().filter(|time| *time > frame.dts).min();
+        match frame.pts {
             Some(pts) if dts > pts => continue,
             None if before.is_some_and(|before| dts >= before) => continue,
             _ => {}
         }
-        let at = frames[k].at;
+        let at = frame.at;
         body[at] = (body[at] & 0xf0) | ((((dts / 1_073_741_824) & 7) as u8) << 1) | 1;
         body[at + 1] = ((dts / 4_194_304) & 0xff) as u8;
         body[at + 2] = ((((dts / 32_768) & 0x7f) as u8) << 1) | 1;
@@ -307,7 +307,7 @@ fn limited_until() -> Option<tokio::time::Instant> {
 fn note_limited(retry_after: Option<Duration>) {
     let until = tokio::time::Instant::now() + retry_after.unwrap_or(LIMIT_WAIT).clamp(Duration::from_secs(1), Duration::from_secs(3600));
     let mut current = LIMITED_UNTIL.lock();
-    if current.map_or(true, |current| current < until) {
+    if current.is_none_or(|current| current < until) {
         *current = Some(until);
     }
 }
@@ -870,7 +870,7 @@ mod tests {
         let media_url = format!("http://127.0.0.1:{cdn_port}/media.m3u8");
         let proxied = create_url(&app, &media_url, &pk_b64, Map::new());
         // 1. readable() returns true and holds the playlist (x-lilac-hold)
-        assert_eq!(readable(&app, &proxied).await.unwrap(), true);
+        assert!(readable(&app, &proxied).await.unwrap());
         assert_eq!(list_hits.load(Ordering::Relaxed), 1);
 
         // 2. stream:warm (prime) reuses held playlist (still 1 upstream playlist hit!) and primes both segments
@@ -893,7 +893,7 @@ mod tests {
 
         // 5. readable() returns false on non-media bytes
         let bad_proxied = create_url(&app, &format!("http://127.0.0.1:{cdn_port}/bad.m3u8"), &pk_b64, Map::new());
-        assert_eq!(readable(&app, &bad_proxied).await.unwrap(), false);
+        assert!(!readable(&app, &bad_proxied).await.unwrap());
 
         app_task.abort();
         cdn_task.abort();

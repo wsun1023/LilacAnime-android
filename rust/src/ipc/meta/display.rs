@@ -642,7 +642,7 @@ async fn english_title_for(app: &App, anime: &Map<String, Value>) -> Value {
 /// resolveDisplayTitle: {key, ko, en} of a work, kept for a week.
 pub async fn resolve(app: &Arc<App>, anime: &Map<String, Value>) -> Value {
     let key = key_of(anime);
-    let cached = with_store(app, |s| s.get(&key).cloned()).filter(|c| truthy(c));
+    let cached = with_store(app, |s| s.get(&key).cloned()).filter(truthy);
     let title = js_trim(&anime.get("title").filter(|v| truthy(v)).map(|v| js_string(Some(v))).unwrap_or_default()).to_string();
     let title_value = json!(title);
     let field = |c: &Option<Value>, k: &str| c.as_ref().and_then(|c| c.get(k)).filter(|v| truthy(v)).cloned();

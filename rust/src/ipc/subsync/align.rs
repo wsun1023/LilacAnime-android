@@ -199,7 +199,7 @@ fn speech_styles(rows: &[Row]) -> HashSet<String> {
         return speech;
     }
     let mut all: Vec<(&&str, &(usize, usize, f64, f64))> = styles.iter().collect();
-    all.sort_by(|a, b| (b.1 .0 as i64 - b.1 .1 as i64).cmp(&(a.1 .0 as i64 - a.1 .1 as i64)));
+    all.sort_by_key(|a| std::cmp::Reverse(a.1 .0 as i64 - a.1 .1 as i64));
     all.first().map(|(name, _)| [name.to_string()].into_iter().collect()).unwrap_or_default()
 }
 

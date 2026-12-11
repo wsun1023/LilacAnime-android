@@ -534,7 +534,7 @@ async fn drive_folder_files(app: &App, id: &str, title: &str) -> Vec<DriveEntry>
         listings += batch.len();
         let listed = futures_util::future::join_all(batch.iter().map(|item| async move { drive_folder_entries(app, &item.id).await.unwrap_or_default() })).await;
         let mut own: Option<Vec<Item>> = None;
-        for (item, entries) in batch.into_iter().zip(listed.into_iter()) {
+        for (item, entries) in batch.into_iter().zip(listed) {
             let (folders, files): (Vec<DriveEntry>, Vec<DriveEntry>) = entries.into_iter().partition(|e| e.folder);
             if files.iter().any(|e| SUB_OR_ARC.is_match(&e.name)) && (item.depth == 0 || item.matched) {
                 return files;
@@ -2079,7 +2079,7 @@ mod tests {
             log_no: "1".into(),
         };
         for ep in [1.0, 10.0] {
-            let found = rank_community_posts(&[post.clone()], subj, ep, "Sekai Saikyou no Majo, Hajimemashita", &[], Some(1));
+            let found = rank_community_posts(std::slice::from_ref(&post), subj, ep, "Sekai Saikyou no Majo, Hajimemashita", &[], Some(1));
             assert!(!found.is_empty(), "ep{ep}");
         }
     }

@@ -261,7 +261,7 @@ fn keep_subtitle(app: &App, origin: &str, subtitle: Option<&Value>) -> Option<Va
     Some(json!({
         "url": format!("{origin}/sub/{}.vtt", kept.0),
         "label": subtitle.get("label").and_then(Value::as_str).unwrap_or("자막"),
-        "enabled": subtitle.get("enabled").map_or(true, truthy),
+        "enabled": subtitle.get("enabled").is_none_or(truthy),
         "style": subtitle.get("style").cloned().unwrap_or_else(|| json!({})),
     }))
 }
@@ -309,7 +309,7 @@ async fn relay(gate: &Gate, method: &Method, headers: &HeaderMap, target: &str) 
     let lower = content_type.to_ascii_lowercase();
     let length = upstream.content_length();
     let maybe_playlist = lower.contains("mpegurl")
-        || ((lower.is_empty() || lower.starts_with("text/")) && length.map_or(true, |n| n <= PLAYLIST_LIMIT));
+        || ((lower.is_empty() || lower.starts_with("text/")) && length.is_none_or(|n| n <= PLAYLIST_LIMIT));
     if maybe_playlist && status.is_success() && method != Method::HEAD {
         let body = match upstream.bytes().await {
             Ok(body) => body,

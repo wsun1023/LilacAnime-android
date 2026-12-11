@@ -87,7 +87,7 @@ pub fn hangul_edit_similarity(first: &str, second: &str) -> (f64, f64) {
     }
     let jamo = |c: char| -> Option<(u32, u32, u32)> {
         let code = (c as u32).checked_sub(0xac00)?;
-        (code < 11172).then(|| (code / 588, (code / 28) % 21, code % 28))
+        (code < 11172).then_some((code / 588, (code / 28) % 21, code % 28))
     };
     let cost = |x: char, y: char| -> f64 {
         if x == y {

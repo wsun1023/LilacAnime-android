@@ -449,7 +449,7 @@ pub async fn episode_files(app: &Arc<App>, anime: &Map<String, Value>, episode: 
     }
     if files.is_empty() {
         if let Some(e) = first_err {
-            return Err(e.into());
+            return Err(e);
         }
     }
     let season = title_season(&s(anime.get("title")));

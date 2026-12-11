@@ -198,7 +198,7 @@ pub(crate) fn system(context: &Value, rules: &Rules, wrapped: bool, kind: super:
             Some("Male") => "male",
             _ => "",
         };
-        let ko = c.get("native").map(|_| korean.get(&js_string(c.get("native")))).flatten();
+        let ko = c.get("native").and_then(|_| korean.get(&js_string(c.get("native"))));
         format!("- {}{}{}", names.join(" / "), ko.map(|k| format!(" → {k}")).unwrap_or_default(), if gender.is_empty() { String::new() } else { format!(" ({gender})") })
     };
     let title = field(context, "title");

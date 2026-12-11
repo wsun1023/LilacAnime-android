@@ -214,7 +214,7 @@ async fn fetch_reanime(app: &Arc<App>) -> Result<Vec<Value>, String> {
     }
     let rest: Vec<Option<Value>> = futures_util::stream::iter(offsets)
         .map(|offset| {
-            let (app, page) = (app.clone(), page.clone());
+            let (app, page) = (app.clone(), page);
             async move {
                 if active(&app) != "reanime" {
                     return None;
