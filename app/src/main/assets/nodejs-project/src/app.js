@@ -1505,7 +1505,12 @@ $('#globalSearch').addEventListener('keydown',e=>{if(e.key==='Enter')doSearch(e.
 applyTheme(localStorage.getItem('theme')||'system');matchMedia('(prefers-color-scheme: light)').addEventListener('change',()=>{if((localStorage.getItem('theme')||'system')==='system')applyTheme('system')});
 
 $('#openVideo').onclick=async()=>{const src=await window.lilac.chooseVideo();if(src)play(src,decodeURIComponent(src.split('/').pop()))};$('#playUrl').onclick=()=>{const url=$('#streamUrl').value.trim();if(/^https?:\/\//i.test(url))play(url,'직접 스트림');else toast('올바른 https 영상 주소를 입력하세요.')};
-$('#openSubtitle').onclick=async()=>{const file=await window.lilac.chooseSubtitleDetails();if(!file)return;currentPlaybackContext.manualSubtitle=true;currentSubtitlePath=file.path;attachSubtitle(file.url,'사용자 자막',{path:file.path,assUrl:file.assUrl,assPath:file.assPath,fonts:file.fonts,source:'user'})};
+// A ZIP (자막 내보내기's 작품 전체 or 폰트 ZIP) is opened too: its subtitles kept for their episodes, its fonts in 공용 폰트 보관함.
+$('#openSubtitle').onclick=async()=>{const episodeNumber=episode=>episodeNumberOf(episode)??String(episode?.name||'');const episodes=(currentPlaybackContext.seriesEpisodes||[]).map(episode=>({key:episodeRef(episode),number:episodeNumber(episode)}));
+  let file;try{file=await window.lilac.chooseSubtitleDetails({episodes,number:episodeNumber(currentPlaybackContext.episode)})}catch(error){toast(ipcMessage(error));return}if(!file)return;
+  const brought=[file.imported>1?`${file.imported}개 회차 자막`:'',file.fontsKept?`폰트 ${file.fontsKept}개`:''].filter(Boolean).join('과 ');
+  if(!file.path){toast(!file.imported&&file.fontsKept&&!file.subtitles?`폰트 ${file.fontsKept}개를 공용 폰트 보관함에 넣었어요.`:brought?`${brought}를 가져왔어요.${file.subtitles?' 이 회차 자막은 ZIP에 없어요.':''}`:'ZIP에서 이 회차 자막을 찾지 못했어요.');return}
+  const label=file.label||'사용자 자막';currentPlaybackContext.manualSubtitle=true;currentSubtitlePath=file.path;attachSubtitle(file.url,label,{path:file.path,assUrl:file.assUrl,assPath:file.assPath,fonts:file.fonts,source:'user',...(brought?{notice:`${label}을 적용했어요. ${brought}를 가져왔어요.`}:{})})};
 $('#findSubtitle').onclick=async()=>{const title=$('#skipTitle').value.trim(),episode=Number($('#skipEpisode').value)||1;if(!title){toast('작품명을 확인하지 못했습니다.');return;}preferAiSubtitle(false);$('#downloadStatus').textContent='온라인 자막을 찾는 중...';currentPlaybackContext.selectedSubtitleTrack=null;renderSubtitleTracks();onlineSubtitleSearch=null;const found=await ensureSubtitle(null,title,episode,{skipSaved:true});$('#downloadStatus').textContent=found?'자막 적용 완료':'자막을 찾지 못했습니다.'};
 $('#miniPlayer').onclick=()=>togglePictureInPicture();
 $('#screenshotPlayer').onclick=()=>{takeScreenshot();showPlayerControls()};

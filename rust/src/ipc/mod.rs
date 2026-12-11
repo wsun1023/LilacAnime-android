@@ -13,6 +13,7 @@ pub mod meta;
 pub mod oped;
 pub mod play;
 pub(crate) mod misc;
+pub mod subexport;
 pub mod subfile;
 pub mod subfind;
 pub mod sites;
@@ -121,7 +122,7 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
         "cast:stop" => crate::cast_gateway::stop(app),
         "cast:stats" => crate::cast_gateway::stats(app),
         "file:video" => files::pick_video(app).await,
-        "file:subtitle" => files::pick_subtitle(app).await,
+        "file:subtitle" => files::pick_subtitle(app, arg(0)).await,
         "file:font" => files::pick_font(app).await,
         "font:default" => files::default_font(app, arg(0), arg(1)),
         "font:resolve" => fontlib::resolve(app, arg(0), arg(1)),
@@ -160,6 +161,8 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
         "subtitle-store:save" => subtitles::save(app, &text(arg(0)), opt(1)),
         "subtitle-store:remove" => subtitles::remove(app, &text(arg(0)), &text(arg(1))),
         "subtitle-store:data" => subtitles::data(app),
+        "subtitle-export:plan" => subexport::plan(app, arg(0).clone()).await,
+        "subtitle-export:run" => subexport::run(app, arg(0).clone()).await,
         "subtitle-cache:usage" => subtitles::usage(app),
         "subtitle-cache:clean" => subtitles::clean(app),
         "subtitle-cache:clear-all" => subtitles::clear_all(app),

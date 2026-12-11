@@ -24,6 +24,8 @@ class NativeBridgeServer private constructor() {
         fun onStatus(msg: String)
         fun onError(err: String)
         fun onOpenDialog(opts: JSONObject): List<String>?
+        fun onSaveFiles(body: JSONObject): JSONObject
+        fun onShareFiles(body: JSONObject): JSONObject
         fun onOpenExternal(url: String)
         fun onOpenPath(path: String)
         fun onFullscreen(enabled: Boolean)
@@ -300,6 +302,8 @@ class NativeBridgeServer private constructor() {
                         JSONObject().put("canceled", false).put("filePaths", arr)
                     }
                 }
+                "/files/save" -> delegate?.onSaveFiles(body) ?: JSONObject().put("error", "앱이 준비되지 않았어요.")
+                "/files/share" -> delegate?.onShareFiles(body) ?: JSONObject().put("error", "앱이 준비되지 않았어요.")
                 "/shell/open" -> {
                     delegate?.onOpenExternal(body.optString("url"))
                     JSONObject().put("ok", true)

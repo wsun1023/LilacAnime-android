@@ -1552,3 +1552,50 @@ window.LilacCleanup?.init({ getAspect: playerAspect, notify: toast });
 window.LilacAnime4K?.init({ getAspect: playerAspect, notify: toast });
 syncPlayerSettingsUI();
 applyPlayerAspect();
+// 자막 파일 저장: the subtitle on screen (with the fonts its ASS uses) to the phone's Download/LilacAnime/자막 folder or
+// the share menu (Drive's "Drive에 저장"); 작품 전체 as one ZIP of every episode with a subtitle kept.
+const exportTitle = () => currentPlaybackContext.subtitleTitle || $('#playerTitle').textContent.split(' · ')[0] || '';
+const exportEpisodeNumber = episode => episodeNumberOf(episode) ?? String(episode?.name || '');
+const exportSize = bytes => bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)}MB` : `${Math.max(1, Math.round(bytes / 1e3))}KB`;
+function exportSkipped(skipped) {
+  const parts = [];
+  if (skipped?.partial?.length) parts.push(`번역 미완료 ${skipped.partial.length}개`);
+  if (skipped?.missing?.length) parts.push(`자막 없음 ${skipped.missing.length}개`);
+  return parts.join(', ');
+}
+function exportDone(result, share) {
+  const skipped = exportSkipped(result.skipped);
+  if (share) toast(`공유 메뉴에서 'Drive에 저장'을 고르면 드라이브에 올라가요.${skipped ? ` (건너뜀: ${skipped})` : ''}`);
+  else toast(`${String(result.where || '').replace(/^Download\//, '다운로드/')} 폴더에 저장했어요.${skipped ? ` (건너뜀: ${skipped})` : ''}`);
+}
+let exportBusy = false;
+async function runSubtitleExport(request, share) {
+  if (exportBusy) return;
+  exportBusy = true;
+  try { exportDone(await window.lilac.exportSubtitles({ ...request, target: share ? 'share' : 'device', timeZone: -new Date().getTimezoneOffset() }), share); }
+  catch (error) { toast(ipcMessage(error)); }
+  finally { exportBusy = false; }
+}
+async function exportCurrentSubtitle(share) {
+  const subtitle = currentSubtitle;
+  if (!subtitle?.path) { toast('지금 적용된 자막이 없어요.'); return; }
+  const current = { path: subtitle.path, assPath: subtitle.assPath || null, fonts: subtitle.fonts || [], label: subtitle.label || '', source: subtitle.source || '' };
+  await runSubtitleExport({ title: exportTitle(), number: exportEpisodeNumber(currentPlaybackContext.episode), current }, share);
+}
+async function exportSeries(share) {
+  const list = currentPlaybackContext.seriesEpisodes?.length ? currentPlaybackContext.seriesEpisodes : [currentPlaybackContext.episode].filter(Boolean);
+  const request = { title: exportTitle(), episodes: list.map(episode => ({ key: episodeRef(episode), number: exportEpisodeNumber(episode) })) };
+  if (!request.episodes.length) { toast('회차 목록이 없어요.'); return; }
+  let plan;
+  try { plan = await window.lilac.planSubtitleExport(request); }
+  catch (error) { toast(ipcMessage(error)); return; }
+  if (!plan.subtitles) { toast('자막을 저장해 둔 회차가 없어요. 자막을 한 번 켠 회차만 저장할 수 있어요.'); return; }
+  const skipped = exportSkipped(plan);
+  const message = `${plan.subtitles}개 회차의 자막${plan.fonts ? `과 폰트 ${plan.fonts}개` : ''}를 ZIP 하나(약 ${exportSize(plan.size)}, 압축 전)로 묶어 ${share ? '공유 메뉴로 보내요' : '다운로드/LilacAnime/자막 폴더에 저장해요'}.${skipped ? `\n건너뛰는 회차: ${skipped}` : ''}\n자막과 폰트는 본인 보관용으로만 써 주세요.`;
+  if (!await askConfirm(message, { title: '작품 전체 자막 저장', ok: share ? '공유' : '저장' })) return;
+  await runSubtitleExport(request, share);
+}
+$('#exportSubtitleDevice').onclick = () => exportCurrentSubtitle(false);
+$('#exportSubtitleShare').onclick = () => exportCurrentSubtitle(true);
+$('#exportSeriesDevice').onclick = () => exportSeries(false);
+$('#exportSeriesShare').onclick = () => exportSeries(true);

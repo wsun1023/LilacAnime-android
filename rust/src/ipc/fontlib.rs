@@ -129,6 +129,58 @@ pub fn ass_font_names(ass: &str) -> BTreeSet<String> {
     names
 }
 
+/// The font files to keep beside an ASS that is saved out (자막 내보내기): those it came with (`fonts`, as the subtitle
+/// entry has them), then the library's for the names it uses that none of those has. (file, the name to give it)
+pub(crate) fn export_fonts(app: &App, ass: &Path, fonts: &Value) -> Vec<(PathBuf, String)> {
+    let wanted = ass_font_names(&super::subfile::ass_text(app, ass));
+    let mut out: Vec<(PathBuf, String)> = Vec::new();
+    let mut provided: BTreeSet<String> = BTreeSet::new();
+    for font in fonts.as_array().into_iter().flatten() {
+        let Some(path) = font_path(&text(font)) else { continue };
+        let file = PathBuf::from(&path);
+        if !allowed_file(app, &path) || !file.is_file() || out.iter().any(|(f, _)| *f == file) {
+            continue;
+        }
+        let Ok(data) = std::fs::read(&file) else { continue };
+        let names = font_names(&data);
+        if names.is_empty() {
+            continue;
+        }
+        provided.extend(names);
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        out.push((file, name));
+    }
+    let lib = Library::open(app);
+    let mut by_name: BTreeMap<String, String> = BTreeMap::new();
+    for id in lib.files.keys() {
+        for name in lib.names(id) {
+            by_name.entry(name).or_insert_with(|| id.clone());
+        }
+    }
+    for name in &wanted {
+        if provided.contains(name) {
+            continue;
+        }
+        let Some(id) = by_name.get(name) else { continue };
+        let file = lib.dir.join(id);
+        if !file.is_file() {
+            continue;
+        }
+        let label = lib.labels.get(id).and_then(Value::as_str).filter(|l| !l.is_empty()).map(str::to_string).unwrap_or_else(|| name.clone());
+        out.push((file, format!("{label}.{}", font_ext(id))));
+        provided.extend(lib.names(id));
+    }
+    out
+}
+
+/// Fonts a ZIP the person opened brought (내보낸 자막 다시 열기), kept in the library: how many were fonts.
+pub(crate) fn keep_fonts(app: &App, files: &[PathBuf]) -> usize {
+    let mut lib = Library::open(app);
+    let kept = files.iter().filter(|file| std::fs::read(file).ok().is_some_and(|data| lib.store(&data, &font_ext(&file.to_string_lossy())).is_some())).count();
+    lib.save();
+    kept
+}
+
 /// The kind of phone font a Windows font is drawn with, if it is one.
 fn windows_kind(name: &str) -> Option<&'static str> {
     if SERIF.contains(&name) {
@@ -159,7 +211,7 @@ fn system_font(kind: &str) -> Option<(String, String)> {
 }
 
 /// A font address the page holds (file://, /__lilac_fs/ or a path) as a path.
-fn font_path(value: &str) -> Option<String> {
+pub(crate) fn font_path(value: &str) -> Option<String> {
     if value.starts_with("file://") {
         return file_url_path(value);
     }

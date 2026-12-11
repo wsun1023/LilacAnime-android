@@ -131,6 +131,11 @@ fn reconvert(app: &Arc<App>, file: String) {
     });
 }
 
+/// An episode's saved subtitles whose files are still there, newest first, as the page gets them (자막 내보내기).
+pub(crate) fn saved(app: &App, key: &str) -> Vec<Value> {
+    with_data(app, |data| items(data, key)).iter().filter(|e| e.get("path").is_some_and(|p| truthy(p) && exists(p))).map(with_urls).collect()
+}
+
 pub fn list(app: &Arc<App>, key: &str) -> Answer {
     let mut remake = Vec::new();
     let out = with_data(app, |data| {

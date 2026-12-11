@@ -32,15 +32,24 @@ pub async fn pick_font(app: &App) -> Answer {
     Ok(pick(app, "기본 자막 폰트 선택", "Font", &["ttf", "otf", "ttc"]).await.map(Value::String).unwrap_or(Value::Null))
 }
 
-/// file:subtitle: copied into subtitles/user/<ts>/ (with sibling fonts beside an ASS file), then subtitleResult.
-pub async fn pick_subtitle(app: &App) -> Answer {
-    let Some(source) = pick(app, "자막 선택", "Subtitle", &["vtt", "srt", "ass", "ssa", "smi", "sami"]).await else {
+/// file:subtitle: copied into subtitles/user/<ts>/ (with sibling fonts beside an ASS file), then subtitleResult. A ZIP
+/// (one 자막 내보내기 made, or any) is opened by subexport::import_archive, with request {episodes, number}.
+pub async fn pick_subtitle(app: &App, request: &Value) -> Answer {
+    let Some(source) = pick(app, "자막 선택", "Subtitle", &["vtt", "srt", "ass", "ssa", "smi", "sami", "zip", "7z", "rar"]).await else {
         return Ok(Value::Null);
     };
     let source_path = Path::new(&source);
     let stamp = crate::ipc::js_number_format(crate::ipc::sites::now_ms());
     let dir = app.config.user_data.join("subtitles").join("user").join(stamp);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let lower_name = source.to_ascii_lowercase();
+    if [".zip", ".7z", ".rar"].iter().any(|ext| lower_name.ends_with(ext)) {
+        let data = std::fs::read(source_path).map_err(|e| e.to_string())?;
+        return match crate::ipc::subexport::import_archive(app, &data, &dir, request)? {
+            Some(out) => Ok(out),
+            None => Err("압축 파일을 읽지 못했어요.".into()),
+        };
+    }
     let name = source_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "subtitle.vtt".into());
     let copy = dir.join(&name);
     std::fs::copy(source_path, &copy).map_err(|e| e.to_string())?;

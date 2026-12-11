@@ -421,6 +421,8 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onOpenDialog(opts: JSONObject): List<String>? = launchFilePicker(opts)
+            override fun onSaveFiles(body: JSONObject): JSONObject = SubtitleExport.save(this@MainActivity, body)
+            override fun onShareFiles(body: JSONObject): JSONObject = SubtitleExport.share(this@MainActivity, body)
             override fun onOpenExternal(url: String) = openExternalUrl(url)
             override fun onOpenPath(path: String) {
                 runOnUiThread {
