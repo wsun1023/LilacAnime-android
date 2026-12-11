@@ -142,7 +142,7 @@
     onDownloadsChanged: (callback) => addListener('downloads:changed', callback),
     findSubtitle: (source, title, episode, anime, options) => invoke('subtitle:find', source, title, episode, anime, options),
     anissiaMakers: (title, anime) => invoke('anissia:makers', title, anime),
-    // 내가 넣은 블로그 (rust/src/ipc/subfind/blogs.rs): blogs Anissia does not list, searched as the "blog" source.
+    // 사용자 지정 블로그 (rust/src/ipc/subfind/blogs.rs): blogs Anissia does not list, searched as the "blog" source.
     subtitleBlogs: () => invoke('subtitle-blogs:list'),
     addSubtitleBlog: (address, name) => invoke('subtitle-blogs:add', address, name || ''),
     removeSubtitleBlog: url => invoke('subtitle-blogs:remove', url),

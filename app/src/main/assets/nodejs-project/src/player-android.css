@@ -294,7 +294,7 @@ body.light .episode-sheet .episode-pick-progress { background: #0000001a; }
 .continue-episodes:hover, .continue-episodes:focus-visible { border-color: var(--text, #fff); background: #8882; }
 .continue-episodes svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 
-/* 내가 넣은 블로그: a blog's name and its ✕ as one chip, and the address form under them. */
+/* 사용자 지정 블로그: a blog's name and its ✕ as one chip, and the address form under them. */
 .blog-list .blog-item { display: inline-flex; }
 .blog-list .blog-item > button:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .blog-list .blog-item > .blog-remove { min-width: 30px; margin-left: 1px; padding: 0 9px; border-top-left-radius: 0; border-bottom-left-radius: 0; }

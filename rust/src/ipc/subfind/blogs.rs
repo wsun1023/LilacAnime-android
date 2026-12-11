@@ -1,4 +1,4 @@
-//! 내가 넣은 블로그: Korean subtitle blogs the user added (userData/subtitle-blogs.json), for makers Anissia does not
+//! 사용자 지정 블로그: Korean subtitle blogs the user added (userData/subtitle-blogs.json), for makers Anissia does not
 //! list. Searched for every work like an Anissia maker's blog (community::find_in_blog), after the built-in sources
 //! (PLAN/BLOG_SUBTITLE_PLAN.md). Only blogs the finders can read are taken: Naver blogs, Tistory, Blogspot and Google
 //! Drive folders, which also keeps a typed address from reaching this phone or the LAN.

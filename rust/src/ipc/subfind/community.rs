@@ -1595,7 +1595,7 @@ async fn find_anissia_subtitle(app: &Arc<App>, title: &str, episode: f64, origin
     Err("Anissia 자막을 찾지 못했습니다.".into())
 }
 
-const NO_BLOGS: &str = "넣어 둔 블로그가 없습니다.";
+const NO_BLOGS: &str = "사용자 지정 블로그가 없습니다.";
 
 /// The episode's subtitle on the blogs the user added (or the one address asked for), searched as Anissia makers'
 /// blogs are, under the title asked (the caller tries each Korean title). Three blogs at a time, the first in the list
@@ -1645,7 +1645,7 @@ async fn find_blog_subtitle(app: &Arc<App>, title: &str, episode: f64, original_
     if !closed.is_empty() {
         return Err(format!("블로그 자막을 찾지 못했습니다. 글을 열 수 없습니다(비공개·삭제): {}", closed.join(", ")));
     }
-    Err(if blogs.len() == 1 { "이 블로그에서 자막을 찾지 못했습니다." } else { "넣어 둔 블로그에서 자막을 찾지 못했습니다." }.into())
+    Err(if blogs.len() == 1 { "이 블로그에서 자막을 찾지 못했습니다." } else { "사용자 지정 블로그에서 자막을 찾지 못했습니다." }.into())
 }
 
 /// 블로그 목록 (subtitle-blogs:search): the posts with the episode on every saved blog (or the one asked for), like
@@ -1704,7 +1704,7 @@ pub async fn blog_subtitle_list(app: &Arc<App>, title: &str, episode: f64, anime
     if !closed.is_empty() {
         return Err(format!("블로그 자막을 찾지 못했습니다. 글을 열 수 없습니다(비공개·삭제): {}", closed.join(", ")));
     }
-    Err(if blogs.len() == 1 { "이 블로그에서 자막을 찾지 못했습니다." } else { "넣어 둔 블로그에서 자막을 찾지 못했습니다." }.into())
+    Err(if blogs.len() == 1 { "이 블로그에서 자막을 찾지 못했습니다." } else { "사용자 지정 블로그에서 자막을 찾지 못했습니다." }.into())
 }
 
 // --- Aniall (aniall.tistory.com 자막자료실) -------------------------------------------------------------------------

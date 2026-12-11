@@ -155,7 +155,7 @@ async function selectAnissiaMaker(name) {
   } catch { if (current()) $('#subtitleState').textContent = `${name}의 ${episode}화 자막을 찾지 못했습니다.`; }
 }
 
-// 내가 넣은 블로그 (rust/src/ipc/subfind/blogs.rs): Korean subtitle blogs Anissia does not list, searched for every work
+// 사용자 지정 블로그 (rust/src/ipc/subfind/blogs.rs): Korean subtitle blogs Anissia does not list, searched for every work
 // after the built-in sources. Shown while 블로그 is the chosen source or the playing subtitle; pressing one lists this
 // episode's posts there, ✕ takes it off the list, and the form adds one and lists its posts at once.
 let blogSubtitleList = null;
@@ -192,7 +192,7 @@ async function searchBlogSubtitles(address = '', name = '', autoPick = true) {
   const current = () => requestId === playbackRequestId && searchId === subtitleSearchId;
   context.sheetSource = 'blog'; pressSubtitleSource('blog');
   context.blogResults = { key, items: null, error: '' }; renderSubtitleSheet();
-  $('#subtitleState').textContent = name ? `${name}에서 ${episode}화 자막을 찾는 중...` : `넣어 둔 블로그에서 ${episode}화 자막을 찾는 중...`;
+  $('#subtitleState').textContent = name ? `${name}에서 ${episode}화 자막을 찾는 중...` : `사용자 지정 블로그에서 ${episode}화 자막을 찾는 중...`;
   try {
     const found = await window.lilac.searchSubtitleBlogs(title, episode, subtitleSearchAnime(), address ? { blog: address } : {});
     if (!current()) return;
@@ -238,7 +238,7 @@ async function removeSubtitleBlog(blog) {
   try { blogSubtitleList = (await window.lilac.removeSubtitleBlog(blog.url)).blogs || []; renderBlogSubtitles(); toast(`${blog.name} 블로그를 목록에서 지웠어요.`); }
   catch (error) { toast(ipcMessage(error)); }
 }
-// 설정 > 자막 > 내가 넣은 블로그: the same list, added to, renamed, moved to another address and taken from without
+// 설정 > 자막 > 블로그 관리 (사용자 지정 블로그, a screen of its own reached from 자막 like 공용 폰트 보관함): the same list, added to, renamed, moved to another address and taken from without
 // searching anything. 수정 turns a row into its name and address, saved in its place.
 let editingBlogUrl = null;
 function blogEditRow(blog) {
@@ -268,7 +268,7 @@ function blogEditRow(blog) {
 }
 function renderSettingsBlogs() {
   const list = blogSubtitleList || [];
-  $('#settingsBlogCount').textContent = `${list.length}개`;
+  $('#settingsBlogCount').textContent = `${list.length}개`; $('#settingsBlogSummary').textContent = `${list.length}개`;
   if (editingBlogUrl && !list.some(blog => blog.url === editingBlogUrl)) editingBlogUrl = null;
   $('#settingsBlogList').replaceChildren(...list.map(blog => {
     if (blog.url === editingBlogUrl) return blogEditRow(blog);
@@ -301,6 +301,11 @@ $('#settingsBlogForm').onsubmit = async event => {
   finally { button.disabled = false; }
 };
 $$('[data-settings-tab="subtitle"]').forEach(tab => tab.addEventListener('click', refreshSettingsBlogs));
+$('#openSubtitleBlogs').onclick = () => {
+  window.showSettingsPane?.('blogs', 'subtitle');
+  const title = $('#settingsDetailTitle'); if (title) title.textContent = '사용자 지정 블로그';
+  document.querySelector('main')?.scrollTo({ top: 0 }); refreshSettingsBlogs();
+};
 refreshSettingsBlogs();
 $('#blogSubtitleForm').onsubmit = async event => {
   event.preventDefault();
