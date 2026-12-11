@@ -1614,13 +1614,13 @@ function renderSubtitleSaves() {
 }
 // The picker: every finished episode ticked, unfinished translations shown but not pickable; 저장 or 공유.
 function pickSubtitleSaveEpisodes(work) {
-  const dialog = $('#subtitleSaveDialog'), list = $('#subtitleSaveEpisodes'), all = $('#subtitleSaveAll'), ok = $('#subtitleSaveOk'), share = $('#subtitleSaveShare');
+  const dialog = $('#subtitleSaveDialog'), list = $('#subtitleSaveEpisodes'), all = $('#subtitleSaveAll'), ok = $('#subtitleSaveOk'), share = $('#subtitleSaveShare'), remove = $('#subtitleSaveDelete');
   const ready = work.episodes.filter(episode => !episode.partial), picked = new Set(ready.map(episode => episode.key));
   $('#subtitleSaveTitle').textContent = work.title || '작품을 모르는 자막';
   const update = () => {
     all.checked = ready.length > 0 && picked.size === ready.length; all.indeterminate = picked.size > 0 && picked.size < ready.length; all.disabled = !ready.length;
     list.querySelectorAll('input').forEach(box => { box.checked = picked.has(box.value); });
-    ok.disabled = share.disabled = !picked.size;
+    ok.disabled = share.disabled = remove.disabled = !picked.size;
     $('#subtitleSaveSummary').textContent = !picked.size ? '저장할 회차를 골라 주세요.' : picked.size === 1 ? '1개 회차 · 자막 파일 하나로 저장해요' : `${picked.size}개 회차 · ZIP 하나로 묶어요`;
   };
   list.replaceChildren(...work.episodes.map(episode => {
@@ -1640,6 +1640,19 @@ function pickSubtitleSaveEpisodes(work) {
     if (episodes.length) runSubtitleExport({ title: work.title || '자막', episodes }, toShare);
   };
   ok.onclick = () => go(false); share.onclick = () => go(true);
+  // 삭제: the picked episodes' kept subtitles (and the files the app downloaded for them) go, after a confirm.
+  remove.onclick = async () => {
+    const keys = [...picked];
+    if (!keys.length || !await askConfirm(`${work.title || '이 작품'}의 자막 ${keys.length}개 회차를 삭제할까요? 되돌릴 수 없어요.`, { title: '자막 삭제', ok: '삭제', danger: true })) return;
+    dialog.close();
+    let failed = 0;
+    for (const key of keys) {
+      try { for (const entry of await window.lilac.savedSubtitles(key) || []) await window.lilac.removeSavedSubtitle(key, entry.id); }
+      catch { failed++; }
+    }
+    toast(failed ? `${keys.length - failed}개 회차를 삭제했어요. ${failed}개는 지우지 못했어요.` : `${keys.length}개 회차 자막을 삭제했어요.`);
+    loadSubtitleSaves();
+  };
   update(); dialog.showModal(); list.scrollTop = 0;
 }
 async function loadSubtitleSaves() {
@@ -1664,6 +1677,6 @@ document.querySelector('.settings-back')?.addEventListener('click', () => openSu
 $('#openSubtitleSaves').onclick = () => {
   openSubtitleSavesSearch(false);
   window.showSettingsPane?.('subtitle-saves', 'subtitle');
-  const title = $('#settingsDetailTitle'); if (title) title.textContent = '자막 저장';
+  const title = $('#settingsDetailTitle'); if (title) title.textContent = '자막 관리';
   document.querySelector('main')?.scrollTo({ top: 0 }); loadSubtitleSaves();
 };

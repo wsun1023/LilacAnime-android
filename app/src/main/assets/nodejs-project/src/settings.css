@@ -91,6 +91,8 @@ body.light .status-badge.ready{color:#1f9e45}
 .subtitle-save-episodes label span{display:grid;min-width:0}
 .subtitle-save-episodes label small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:11px}
 .subtitle-save-episodes label.partial{opacity:.55;cursor:default}
+.subtitle-save-dialog .subtitle-save-delete{margin-right:auto}
+.subtitle-save-dialog .subtitle-save-delete:disabled{opacity:.45;cursor:default}
 .blog-setting-row{display:flex;align-items:center;gap:10px;min-width:0;padding:8px 8px 8px 12px;border:1px solid var(--line);border-radius:9px;background:var(--panel)}
 .blog-setting-name{display:flex;flex:1;flex-direction:column;min-width:0}
 .blog-setting-name b{font-size:13px}
