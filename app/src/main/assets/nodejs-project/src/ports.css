@@ -148,6 +148,8 @@ dialog { max-height: calc(100vh - 48px); }
 .selection-bar button:disabled { opacity: .45; cursor: default; }
 .danger-text { color: #e07a86 !important; }
 .history-card.selecting .history-card-play { display: none; }
+/* 꾹 눌러 선택: holding a card picks it, so it selects no text and opens no menu. */
+.history-card { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .history-check { position: absolute; top: 8px; left: 8px; display: grid; place-items: center; width: 24px; height: 24px; border: 2px solid #fff; border-radius: 50%; background: #0006; }
 .history-check svg { width: 16px; height: 16px; fill: none; stroke: transparent; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
 .history-card.selected .history-check { border-color: var(--lilac); background: var(--lilac); }
