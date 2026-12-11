@@ -13,6 +13,20 @@ function imageOf(a) { return a.images?.webp?.large_image_url || a.images?.jpg?.l
 async function displayImage(url){if(!url)return '';try{return await window.lilac.coverData(url)}catch{return url}}
 // The last picture asked for wins: one still loading does not replace a later one (the spotlight's banner).
 async function setBackgroundImage(element,url){if(!element||!url)return;element.dataset.backgroundFor=url;const resolved=await displayImage(url);if(element.isConnected&&element.dataset.backgroundFor===url)element.style.backgroundImage=`url(${JSON.stringify(resolved)})`}
+// A poster is asked for (coverData, a call to the app per picture) only when its card comes near the screen: a long
+// list, a tab not shown and the far end of a rail wait. The pages scroll in <main>, not the document, so <main> is the
+// root its margin (800px ahead) applies to; scrollMargin lets a rail's own scrolling count as near too (where the
+// WebView knows it; elsewhere those posters come as the rail scrolls them into view). A card put anywhere else gets
+// its poster at once.
+const lazyRoot=document.querySelector('main');
+const lazyBackgrounds=typeof IntersectionObserver==='function'&&lazyRoot?new IntersectionObserver(entries=>{for(const entry of entries){const target=entry.target;if(!entry.isIntersecting&&!(target.isConnected&&!lazyRoot.contains(target)))continue;lazyBackgrounds.unobserve(target);const url=target.dataset.lazyBackground;delete target.dataset.lazyBackground;setBackgroundImage(target,url)}},{root:lazyRoot,rootMargin:'800px 600px',scrollMargin:'600px'}):null;
+function lazyBackgroundImage(element,url){if(!element||!url)return;if(!lazyBackgrounds){setBackgroundImage(element,url);return}element.dataset.lazyBackground=url;lazyBackgrounds.observe(element)}
+// Cards rise in when they appear (motion.css). A list drawn again (a heart tapped, a sync, back from the player) keeps the
+// cards it already showed still: those get .settled, found by key(card), and only cards new to it rise in.
+function settleShown(container,cards,key){const shown=new Set([...container.children].map(key).filter(Boolean));for(const card of cards)if(shown.has(key(card)))card.classList.add('settled');return cards}
+// A card that has risen in stays settled, so showing its tab again (a view going from display:none to shown restarts its
+// CSS animations) fades the page in without every card rising again.
+document.addEventListener('animationend',event=>{if(event.animationName==='motion-rise'&&event.target.matches?.('.anime-card,.continue-card,.history-card'))event.target.classList.add('settled')},true);
 async function setImageSource(element,url){if(!element||!url)return;const resolved=await displayImage(url);if(element.isConnected)element.src=resolved}
 function normalize(a) { return { provider:a.provider,id:a.id,mal_id:a.mal_id,title:a.title,title_english:a.title_english,title_japanese:a.title_japanese,images:a.images,score:a.score,year:a.year,type:a.type,episodes:a.episodes,status:a.status,synopsis:a.synopsis,genres:a.genres,season:a.season,aired:a.aired,availableEpisodes:a.availableEpisodes,totalEpisodes:a.totalEpisodes,updatedAt:a.updatedAt,studios:a.studios,trailer:a.trailer,url:a.url,canWatch:a.canWatch,subbed:a.subbed,dubbed:a.dubbed,anilistId:a.anilistId||null,malId:a.malId||null,seriesTagIds:a.seriesTagIds||[] }; }
 

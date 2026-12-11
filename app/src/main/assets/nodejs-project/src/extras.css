@@ -22,3 +22,12 @@
 .continue-card.preview-loading .continue-play { animation: continue-preview-wait 1s ease-in-out infinite; }
 @keyframes continue-preview-wait { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .continue-preview { transition: none; } .continue-card.preview-loading .continue-play { animation: none; } }
+
+/* Long poster grids (전체 grows with every page, 검색, 찜): cards off screen are not laid out or painted until they come
+   near it. auto keeps the size a card had once drawn; 320px only stands in for cards never drawn yet. Touch screens only:
+   the containment clips what a card draws outside itself, which there is only the hover lift and focus ring, neither of
+   which a finger shows (the lift is dropped there, so a tapped card does not show it cut off). */
+@media (hover: none) {
+  .poster-grid > .anime-card { content-visibility: auto; contain-intrinsic-size: auto 320px; }
+  .poster-grid > .anime-card:hover .poster { transform: none; box-shadow: none; }
+}

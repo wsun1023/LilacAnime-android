@@ -154,6 +154,14 @@
     lastSig = sig;
     requestAnimationFrame(relayout);
   }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  // 아래 화면이 스크롤되는 동안은 바의 굴절 필터를 끈다(glass.css .lg-scrolling). 매 프레임 SVG 변위 필터를 다시
+  // 계산하지 않도록. 어느 스크롤 영역이든(main, 가로 레일) 캡처 단계에서 받고, 멈춘 뒤 잠시 있다 되돌린다.
+  let scrollIdle = 0;
+  document.addEventListener('scroll', () => {
+    if (!scrollIdle) sidebar.classList.add('lg-scrolling');
+    clearTimeout(scrollIdle);
+    scrollIdle = setTimeout(() => { scrollIdle = 0; sidebar.classList.remove('lg-scrolling'); }, 180);
+  }, { capture: true, passive: true });
   addEventListener('resize', relayout);
   if (typeof ResizeObserver === 'function') new ResizeObserver(() => relayout()).observe(nav);
 

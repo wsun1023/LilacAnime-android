@@ -150,6 +150,12 @@ body.glass .library-tabs{border-bottom:0}
   -webkit-backdrop-filter:url(#lgBarRefract) blur(4px) saturate(190%) brightness(1.03);
   backdrop-filter:url(#lgBarRefract) blur(4px) saturate(190%) brightness(1.03);
 }
+/* While the page under it scrolls (liquid-tabbar.js sets .lg-scrolling), the bar drops the SVG refraction: it would be
+   worked out again on every frame. Same blur and colour, so only the edge bend goes, and it comes back once scrolling stops. */
+:root.android body.glass .sidebar.lg-scrolling::before{
+  -webkit-backdrop-filter:blur(4px) saturate(190%) brightness(1.03);
+  backdrop-filter:blur(4px) saturate(190%) brightness(1.03);
+}
 :root.android body.glass.light .sidebar::before{
   background:
     linear-gradient(180deg,rgba(255,255,255,.45),rgba(255,255,255,.10) 50%,rgba(255,255,255,.18)),

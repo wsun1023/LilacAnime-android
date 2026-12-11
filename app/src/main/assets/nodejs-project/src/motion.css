@@ -12,6 +12,10 @@
 @keyframes motion-drop { from { opacity: 0; transform: translateY(-6px); } }
 @keyframes motion-pop { 0% { transform: scale(.6); } 70% { transform: scale(1.12); } 100% { transform: scale(1); } }
 
+/* Switching tabs: the view's fade-in (styles.css, 0.35s ease) on the same short ease-out as the rest, so a tab
+   answers at once. The player keeps its own opacity-only fade (ports.css), at this length too. */
+.view { animation-duration: var(--motion); animation-timing-function: var(--ease-out); }
+
 /* Detail dialog: fades and lifts in, and back out on close (display/overlay allow-discrete). */
 dialog {
   opacity: 0;
@@ -47,6 +51,10 @@ dialog[open]::backdrop { opacity: 1; }
 :is(.poster-rail, .poster-grid, .continue-rail, .history-list) > :nth-child(5) { animation-delay: 120ms; }
 :is(.poster-rail, .poster-grid, .continue-rail, .history-list) > :nth-child(6) { animation-delay: 150ms; }
 :is(.poster-rail, .poster-grid, .continue-rail, .history-list) > :nth-child(n+7) { animation-delay: 180ms; }
+/* Already shown once (settleShown and the animationend listener in app-helpers.js): no rising in again. */
+.anime-card.settled,
+.continue-card.settled,
+.history-card.settled { animation: none; }
 
 /* Hover / selection colour changes ease instead of snapping. */
 .nav, .nav i,
