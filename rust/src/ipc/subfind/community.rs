@@ -312,6 +312,34 @@ fn community_links(post: &Post, episode: f64, offsets: &[f64], allow_offset: boo
     Some((links, link_info, number, strict, bundle))
 }
 
+/// A post titled without Hangul ("LIAR GAME") whose files name the work in Korean ("라이어 게임 1-3 SubsPlease"): how
+/// well the name before a file's episodes matches the title asked, if well (0.8 or more), else 0.
+fn file_named_score(post: &Post, name: &str) -> f64 {
+    static WORK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(.*?\S)[\s\u{feff}]+(?:s\d|시즌|season|\d)").unwrap());
+    if post.title.chars().any(is_hangul) {
+        return 0.0;
+    }
+    let doc = Html::parse_fragment(&post.html);
+    let sel = Selector::parse("a[href]").unwrap();
+    let best = doc
+        .select(&sel)
+        .filter_map(|a| WORK.captures(js_trim(&a.text().collect::<String>())).map(|c| c[1].to_string()))
+        .map(|work| community_score(name, &community_title(&work)))
+        .fold(0.0f64, f64::max);
+    if best >= 0.8 { best } else { 0.0 }
+}
+
+/// The season of a post holding two, each named by its subtitle ("클레바테스 1기 -마수의 왕과 아기와 시체 용사- / 2기
+/// -마수의 왕과 거짓된 용사 전승-"), whose subtitle the title asked contains.
+fn season_by_subtitle(post_title: &str, asked: &str) -> Option<u32> {
+    static PART: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+)[\s\u{feff}]*기([^/]*)").unwrap());
+    let key = super::matching::title_key(asked);
+    PART.captures_iter(post_title).find_map(|c| {
+        let sub = super::matching::title_key(&c[2]);
+        (js_len(&sub) >= 4 && key.contains(sub.as_str())).then(|| c[1].parse().ok()).flatten()
+    })
+}
+
 fn rank_community_posts(posts: &[Post], title: &str, episode: f64, original_title: &str, offsets: &[f64], asked_season: Option<u32>) -> Vec<RankedMatch> {
     static SKIP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"작업[\s\u{feff}]*중|하차").unwrap());
     static STRIP_SEASON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[\s\u{feff}]*(?:\d+[\s\u{feff}]*기|season[\s\u{feff}]*\d+|시즌[\s\u{feff}]*\d+|\d+(?:st|nd|rd|th)[\s\u{feff}]*season)").unwrap());
@@ -327,10 +355,18 @@ fn rank_community_posts(posts: &[Post], title: &str, episode: f64, original_titl
             .filter_map(|post| {
                 let post_title = community_post_title(&post.title);
                 let post_title = if want_movie { community_title(&without_movie_mark(&post_title)) } else { post_title };
-                let score = community_score(name, &post_title);
+                let mut score = community_score(name, &post_title);
+                if score < 0.52 {
+                    score = file_named_score(post, name);
+                }
                 if score < 0.52 {
                     return None;
                 }
+                // Asked by a season's subtitle alone: the season the post's title gives that subtitle.
+                let (season, file_season) = match file_season.is_none().then(|| season_by_subtitle(&post.title, name)).flatten() {
+                    Some(own) => (own, Some(own)),
+                    None => (season, file_season),
+                };
                 // Asked for the first season, a post naming more of the work ("주술회전 사멸회유 전편") is a later part.
                 if season == 1 && super::matching::extends_title(name, &post_title) {
                     return None;
@@ -2295,6 +2331,67 @@ mod tests {
             .map(|f| format!(r#"<figure class="fileblock"><a href="https://blog.kakaocdn.net/dna/x/{}?credential=a&attach=1&knm=tfile.zip"><div class="filename"><span class="name">{f}</span></div><div class="size">0.10MB</div></a></figure>"#, enc(f)))
             .collect::<String>();
         Post { title: title.into(), url: "https://nezumi99.tistory.com/1".into(), html, page_title: String::new(), log_no: String::new() }
+    }
+
+    /// A Blogspot post the way ehtelerosa.blogspot.com writes them: one post per work ("작품 1기/2기"), each file a
+    /// Google Drive link named with its season, episodes and release ("작품 S2 1-2 SubsPlease").
+    fn blogspot_drive_post(title: &str, files: &[&str]) -> Post {
+        let html = files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| format!(r#"<p><a href="https://drive.google.com/file/d/1abc{i}xyz/view?usp=sharing">{f}</a></p>"#))
+            .collect::<String>();
+        Post { title: title.into(), url: format!("https://ehtelerosa.blogspot.com/{}.html", title.len()), html, page_title: String::new(), log_no: String::new() }
+    }
+
+    #[test]
+    fn blogspot_post_of_seasons_with_drive_files() {
+        let young_master = blogspot_drive_post("도망 잘 치는 도련님 1기/2기", &["도망 잘 치는 도련님 S2 02 SubsPlease", "도망 잘 치는 도련님 S2 1-2 SubsPlease", "도망 잘 치는 도련님 1-12 SubsPlease"]);
+        let posts = std::slice::from_ref(&young_master);
+        let first = |title: &str, ep: f64, season: Option<u32>| ranked(posts, title, ep, &[12.0], season).first().map(|m| m.1.clone());
+        // Its own file first, then the bundle that also has it.
+        assert_eq!(first("도망 잘 치는 도련님 2기", 2.0, Some(2)).as_deref(), Some("도망 잘 치는 도련님 S2 02 SubsPlease + 도망 잘 치는 도련님 S2 1-2 SubsPlease"));
+        assert_eq!(first("도망 잘 치는 도련님 2기", 1.0, Some(2)).as_deref(), Some("도망 잘 치는 도련님 S2 1-2 SubsPlease"));
+        assert_eq!(first("도망 잘 치는 도련님 2기", 3.0, Some(2)), None, "season 2 has two episodes so far");
+        assert_eq!(first("도망 잘 치는 도련님", 5.0, None).as_deref(), Some("도망 잘 치는 도련님 1-12 SubsPlease"));
+
+        // "시즌 2" is a season: season 1's tenth episode is not season 2's ninth file, nor the other way round.
+        let orchestra = blogspot_drive_post("푸른 오케스트라 1기/2기", &["푸른 오케스트라 시즌 2 09 Tsundere", "푸른 오케스트라 시즌 2 1-9 Tsundere", "푸른 오케스트라 1-24 Tsundere"]);
+        let posts = std::slice::from_ref(&orchestra);
+        assert_eq!(ranked(posts, "푸른 오케스트라 2기", 9.0, &[24.0], Some(2))[0].1, "푸른 오케스트라 시즌 2 09 Tsundere + 푸른 오케스트라 시즌 2 1-9 Tsundere");
+        assert_eq!(ranked(posts, "푸른 오케스트라", 10.0, &[], None)[0].1, "푸른 오케스트라 1-24 Tsundere");
+
+        // One episode then the release: that episode, not any.
+        let cat = blogspot_drive_post("검은 고양이와 마녀의 교실", &["검은 고양이와 마녀의 교실 04 SubsPlease", "검은 고양이와 마녀의 교실 1-3 SubsPlease"]);
+        assert_eq!(ranked(std::slice::from_ref(&cat), "검은 고양이와 마녀의 교실", 2.0, &[], None)[0].1, "검은 고양이와 마녀의 교실 1-3 SubsPlease");
+    }
+
+    #[test]
+    fn blogspot_post_named_in_english_or_by_season_subtitle() {
+        let liar = blogspot_drive_post("LIAR GAME", &["라이어 게임 2-3 SubsPlease", "라이어 게임 1-3 SubsPlease"]);
+        assert_eq!(ranked(&[liar], "라이어 게임", 2.0, &[], None).len(), 1);
+        let other = blogspot_drive_post("REVENGER", &["리벤저 1-12 SubsPlease"]);
+        assert!(ranked(&[other], "라이어 게임", 2.0, &[], None).is_empty());
+
+        let clevatess = blogspot_drive_post("클레바테스 1기 -마수의 왕과 아기와 시체 용사- / 2기 -마수의 왕과 거짓된 용사 전승-", &["클레바테스 S2 03-04 SubsPlease", "클레바테스 S2 1-4 SubsPlease", "클레바테스 1-12 SubsPlease"]);
+        let posts = std::slice::from_ref(&clevatess);
+        assert_eq!(ranked(posts, "클레바테스 -마수의 왕과 거짓된 용사 전승-", 3.0, &[12.0], None)[0].1, "클레바테스 S2 03-04 SubsPlease + 클레바테스 S2 1-4 SubsPlease");
+        assert_eq!(ranked(posts, "클레바테스 -마수의 왕과 아기와 시체 용사-", 5.0, &[], None)[0].1, "클레바테스 1-12 SubsPlease");
+    }
+
+    #[test]
+    fn link_names_with_season_and_release() {
+        use super::super::matching::{community_link_episodes, link_season};
+        for (label, episode, season) in [
+            ("도망 잘 치는 도련님 S2 02 SubsPlease", Some(2.0), Some(2)),
+            ("푸른 오케스트라 시즌 2 09 Tsundere", Some(9.0), Some(2)),
+            ("검은 고양이와 마녀의 교실 04 SubsPlease", Some(4.0), None),
+            ("자동판매기로 다시 태어난 나는 미궁을 방랑한다 3기 01 SubsPlease", Some(1.0), Some(3)),
+            ("요자쿠라 일가의 대작전 2기 05 ToonsHub(DSNP)", Some(5.0), Some(2)),
+        ] {
+            let e = community_link_episodes(label);
+            assert_eq!((e.list.first().copied(), link_season(label)), (episode, season), "{label}");
+        }
     }
 
     fn ranked(posts: &[Post], title: &str, episode: f64, offsets: &[f64], season: Option<u32>) -> Vec<(f64, String)> {

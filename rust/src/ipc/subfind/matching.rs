@@ -405,11 +405,16 @@ pub fn community_link_episodes(label: &str) -> Episodes {
     static SIZE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\d+(?:\.\d+)?[\s\u{feff}]*[KMG]B(?-u:\b)").unwrap());
     static EXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.(?:zip|7z|rar|ass|ssa|srt|vtt|smi)$").unwrap());
     static RANGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d{1,3})[\s\u{feff}]*[~∼〜～–—-][\s\u{feff}]*(\d{1,3})").unwrap());
+    // "S2", "시즌 2", "Season 2" before the episodes ("작품 S2 02 SubsPlease"): a season, read by link_season.
+    static SEASON_MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?-u:\b)s\d{1,2}(?-u:\b)|(?:시즌|season)[\s\u{feff}]*\d{1,2}").unwrap());
 
     let norm = nfkc(label);
     let step = SIZE.replace_all(&norm, " ");
     let trimmed = js_trim(&step);
     let text = EXT.replace(trimmed, "");
+    let text = SEASON_MARK.replace_all(&text, " ");
+    // One episode then the release ("작품 04 SubsPlease", "작품 2기 05 ToonsHub(DSNP)").
+    static EPISODE_THEN_RELEASE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|[\s\u{feff}])(\d{1,3}(?:\.\d)?)(?:v\d+)?[\s\u{feff}]+[A-Za-z][A-Za-z0-9().\-]*$").unwrap());
     let marked = community_episodes(&text);
     if marked.any() {
         return marked;
@@ -433,6 +438,9 @@ pub fn community_link_episodes(label: &str) -> Episodes {
         if a < b {
             return community_episodes(&format!("{}~{}화", crate::ipc::js_number_format(a), crate::ipc::js_number_format(b)));
         }
+    }
+    if let Some(c) = EPISODE_THEN_RELEASE.captures(js_trim(&text)) {
+        return community_episodes(&format!("{}화", &c[1]));
     }
     match community_file_episode(&text).episode {
         Some(ep) => community_episodes(&format!("{}화", crate::ipc::js_number_format(ep))),
@@ -469,7 +477,7 @@ fn declared_size(label: &str) -> f64 {
 }
 
 pub fn link_season(label: &str) -> Option<u32> {
-    static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(\d+)[\s\u{feff}]*기|(?:^|[^a-z0-9])s(\d{1,2})|season[\s\u{feff}]*(\d+)").unwrap());
+    static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(\d+)[\s\u{feff}]*기|(?:^|[^a-z0-9])s(\d{1,2})|(?:season|시즌)[\s\u{feff}]*(\d+)").unwrap());
     static DASH_NUM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\s\u{feff}]*[~∼〜～–—-][\s\u{feff}]*\d").unwrap());
     let norm = nfkc(label);
     for c in RE.captures_iter(&norm) {
