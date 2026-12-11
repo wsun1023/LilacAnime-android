@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// Saved and found subtitle sources whose file is Korean (a fansub, a machine translation, Linkkf's, the user's own).
-const KOREAN_SOURCES: [&str; 6] = ["kairan", "csora", "anissia", "gemini", "linkkf", "user"];
+const KOREAN_SOURCES: [&str; 8] = ["kairan", "csora", "anissia", "aniall", "blog", "gemini", "linkkf", "user"];
 
 /// The series folder (an HLS episode's folder is inside it).
 fn series_dir(file_path: &str) -> String {

@@ -92,6 +92,7 @@ function syncPlayerSettingsUI() {
   renderVideoServers();
   renderDiscoveredFonts();
   loadAnissiaMakers();
+  loadBlogSubtitles();
 }
 
 // Android "발견된 ASS 폰트": fonts shipped with the current Kairan/Csora/Anissia subtitle. The chosen one becomes the
@@ -153,6 +154,164 @@ async function selectAnissiaMaker(name) {
     renderAnissiaMakers();
   } catch { if (current()) $('#subtitleState').textContent = `${name}의 ${episode}화 자막을 찾지 못했습니다.`; }
 }
+
+// 내가 넣은 블로그 (rust/src/ipc/subfind/blogs.rs): Korean subtitle blogs Anissia does not list, searched for every work
+// after the built-in sources. Shown while 블로그 is the chosen source or the playing subtitle; pressing one lists this
+// episode's posts there, ✕ takes it off the list, and the form adds one and lists its posts at once.
+let blogSubtitleList = null;
+const blogChosen = () => openSheet() === 'blog';
+async function loadBlogSubtitles(force = false) {
+  if (!blogChosen()) { $('#blogSubtitles').classList.add('hidden'); return; }
+  if (force || !blogSubtitleList) blogSubtitleList = (await window.lilac.subtitleBlogs().catch(() => null))?.blogs || [];
+  renderBlogSubtitles();
+}
+function renderBlogSubtitles() {
+  renderSettingsBlogs();
+  $('#blogSubtitles').classList.toggle('hidden', !blogChosen());
+  if (!blogChosen() || !blogSubtitleList) return;
+  $('#blogSubtitleState').textContent = blogSubtitleList.length ? `${blogSubtitleList.length}개` : '';
+  renderBlogResults();
+  const current = currentSubtitle?.source === 'blog' ? currentSubtitle.label : '';
+  $('#blogSubtitleList').replaceChildren(...blogSubtitleList.map(blog => {
+    const item = document.createElement('span'); item.className = 'blog-item';
+    const pick = document.createElement('button'); pick.type = 'button'; pick.textContent = blog.name; pick.title = blog.url;
+    pick.classList.toggle('selected', current === communityLabel('blog', { maker: blog.name })); pick.onclick = () => searchBlogSubtitles(blog.url, blog.name, true);
+    const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'blog-remove'; remove.textContent = '✕';
+    remove.setAttribute('aria-label', `${blog.name} 블로그 지우기`); remove.onclick = () => removeSubtitleBlog(blog);
+    item.append(pick, remove);
+    return item;
+  }));
+}
+// 찾은 자막: the episode's posts on the saved blogs (or the one pressed), listed like Jimaku's files, best first; nothing
+// is downloaded until one is put on. The best is put on at once when asked (a blog pressed, one added, or no blog
+// subtitle saved for the episode); pressing another post switches to it.
+const blogEpisodeKey = () => `${$('#skipTitle').value.trim()}|${Number($('#skipEpisode').value) || 1}|`;
+async function searchBlogSubtitles(address = '', name = '', autoPick = true) {
+  const context = currentPlaybackContext, title = $('#skipTitle').value.trim(), episode = Number($('#skipEpisode').value) || 1;
+  const requestId = playbackRequestId, searchId = ++subtitleSearchId, key = blogEpisodeKey() + address;
+  const current = () => requestId === playbackRequestId && searchId === subtitleSearchId;
+  context.sheetSource = 'blog'; pressSubtitleSource('blog');
+  context.blogResults = { key, items: null, error: '' }; renderSubtitleSheet();
+  $('#subtitleState').textContent = name ? `${name}에서 ${episode}화 자막을 찾는 중...` : `넣어 둔 블로그에서 ${episode}화 자막을 찾는 중...`;
+  try {
+    const found = await window.lilac.searchSubtitleBlogs(title, episode, subtitleSearchAnime(), address ? { blog: address } : {});
+    if (!current()) return;
+    const items = found?.items || [];
+    context.blogResults = { key, items, error: '' }; renderBlogSubtitles();
+    $('#subtitleState').textContent = `블로그에서 ${episode}화 자막 ${items.length}개를 찾았어요.`;
+    if (autoPick && items.length) await pickBlogResult(items[0], searchId);
+  } catch (error) {
+    if (!current()) return;
+    context.blogResults = { key, items: [], error: ipcMessage(error) || `${episode}화 자막을 찾지 못했습니다.` };
+    renderBlogSubtitles(); $('#subtitleState').textContent = context.blogResults.error;
+  }
+}
+async function pickBlogResult(item, searchId = ++subtitleSearchId) {
+  const context = currentPlaybackContext, episode = Number($('#skipEpisode').value) || 1, requestId = playbackRequestId;
+  const current = () => requestId === playbackRequestId && searchId === subtitleSearchId;
+  $('#subtitleState').textContent = `${item.name} 자막을 받는 중...`;
+  try {
+    const result = item.result || await window.lilac.findSubtitle('blog', item.searchTitle, episode, subtitleSearchAnime(), { blog: item.blog, post: item.post });
+    if (!current()) return;
+    context.blogPost = item.post; currentSubtitlePath = result.path;
+    attachSubtitle(result.url, communityLabel('blog', result), { path: result.path, assUrl: result.assUrl, assPath: result.assPath, fonts: result.fonts, source: 'blog' });
+    renderBlogSubtitles();
+  } catch (error) { if (current()) $('#subtitleState').textContent = `${item.name}: ${ipcMessage(error) || '자막을 받지 못했습니다.'}`; }
+}
+function renderBlogResults() {
+  const context = currentPlaybackContext, results = context.blogResults?.key?.startsWith(blogEpisodeKey()) ? context.blogResults : null;
+  $('#blogResults').classList.toggle('hidden', !results);
+  if (!results) { $('#blogResultList').replaceChildren(); return; }
+  const items = results.items || [];
+  $('#blogResultState').textContent = results.error || (!results.items ? '찾는 중…' : `${items.length}개`);
+  const playing = currentSubtitle?.source === 'blog' ? context.blogPost : null;
+  $('#blogResultList').replaceChildren(...items.map(item => {
+    const button = document.createElement('button'), selected = !!playing && item.post === playing;
+    button.type = 'button'; button.className = `track-option${selected ? ' selected' : ''}`; button.setAttribute('aria-pressed', String(selected)); button.title = item.post;
+    const name = document.createElement('span'); name.textContent = item.title || item.post;
+    const note = document.createElement('small'); note.textContent = [item.name, item.bundle ? '여러 화 묶음' : '', item.result ? '그림 속 파일' : ''].filter(Boolean).join(' · ');
+    button.append(name, note); button.onclick = () => pickBlogResult(item);
+    return button;
+  }));
+}
+async function removeSubtitleBlog(blog) {
+  try { blogSubtitleList = (await window.lilac.removeSubtitleBlog(blog.url)).blogs || []; renderBlogSubtitles(); toast(`${blog.name} 블로그를 목록에서 지웠어요.`); }
+  catch (error) { toast(ipcMessage(error)); }
+}
+// 설정 > 자막 > 내가 넣은 블로그: the same list, added to, renamed, moved to another address and taken from without
+// searching anything. 수정 turns a row into its name and address, saved in its place.
+let editingBlogUrl = null;
+function blogEditRow(blog) {
+  const row = document.createElement('form'); row.className = 'blog-setting-row blog-setting-edit';
+  const field = (label, value, placeholder, url) => {
+    const input = document.createElement('input'); input.type = 'text'; input.value = value; input.placeholder = placeholder; input.setAttribute('aria-label', label);
+    input.autocomplete = 'off'; input.spellcheck = false; if (url) { input.inputMode = 'url'; input.autocapitalize = 'off'; }
+    return input;
+  };
+  const name = field('블로그 이름', blog.name, '블로그 이름'), address = field('블로그 주소', blog.url, '블로그 주소', true);
+  const fields = document.createElement('span'); fields.className = 'blog-setting-fields'; fields.append(name, address);
+  const save = document.createElement('button'); save.type = 'submit'; save.textContent = '저장';
+  const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = '취소';
+  cancel.onclick = () => { editingBlogUrl = null; renderSettingsBlogs(); };
+  row.onsubmit = async event => {
+    event.preventDefault(); save.disabled = true;
+    try {
+      const updated = await window.lilac.updateSubtitleBlog(blog.url, address.value.trim(), name.value.trim());
+      blogSubtitleList = updated.blogs || []; editingBlogUrl = null; renderBlogSubtitles();
+      $('#settingsBlogState').textContent = `${updated.blog.name} 블로그를 고쳤어요.`;
+    } catch (error) { $('#settingsBlogState').textContent = ipcMessage(error); save.disabled = false; }
+  };
+  row.onkeydown = event => { if (event.key === 'Escape') cancel.onclick(); };
+  const buttons = document.createElement('span'); buttons.className = 'blog-setting-buttons'; buttons.append(save, cancel);
+  row.append(fields, buttons);
+  return row;
+}
+function renderSettingsBlogs() {
+  const list = blogSubtitleList || [];
+  $('#settingsBlogCount').textContent = `${list.length}개`;
+  if (editingBlogUrl && !list.some(blog => blog.url === editingBlogUrl)) editingBlogUrl = null;
+  $('#settingsBlogList').replaceChildren(...list.map(blog => {
+    if (blog.url === editingBlogUrl) return blogEditRow(blog);
+    const row = document.createElement('div'); row.className = 'blog-setting-row';
+    const text = document.createElement('span'); text.className = 'blog-setting-name';
+    const name = document.createElement('b'); name.textContent = blog.name;
+    const url = document.createElement('small'); url.textContent = blog.url.replace(/^https?:\/\//, '').replace(/\/$/, '');
+    text.append(name, url);
+    const change = document.createElement('button'); change.type = 'button'; change.textContent = '수정';
+    change.setAttribute('aria-label', `${blog.name} 블로그 이름·주소 고치기`);
+    change.onclick = () => { editingBlogUrl = blog.url; renderSettingsBlogs(); $('#settingsBlogList .blog-setting-edit input')?.focus(); };
+    const drop = document.createElement('button'); drop.type = 'button'; drop.textContent = '지우기';
+    drop.setAttribute('aria-label', `${blog.name} 블로그 지우기`); drop.onclick = () => removeSubtitleBlog(blog);
+    const buttons = document.createElement('span'); buttons.className = 'blog-setting-buttons'; buttons.append(change, drop);
+    row.append(text, buttons);
+    return row;
+  }));
+}
+async function refreshSettingsBlogs() { blogSubtitleList = (await window.lilac.subtitleBlogs().catch(() => null))?.blogs || blogSubtitleList || []; renderBlogSubtitles(); }
+$('#settingsBlogForm').onsubmit = async event => {
+  event.preventDefault();
+  const input = $('#settingsBlogUrl'), nameInput = $('#settingsBlogName'), button = $('#settingsBlogForm button'), address = input.value.trim();
+  if (!address) { input.focus(); return; }
+  button.disabled = true;
+  try {
+    const added = await window.lilac.addSubtitleBlog(address, nameInput.value.trim());
+    blogSubtitleList = added.blogs || []; input.value = ''; nameInput.value = ''; renderBlogSubtitles();
+    $('#settingsBlogState').textContent = `${added.blog.name} 블로그를 넣었어요. 다음 자막 찾기부터 이 블로그도 찾아요.`;
+  } catch (error) { $('#settingsBlogState').textContent = ipcMessage(error); }
+  finally { button.disabled = false; }
+};
+$$('[data-settings-tab="subtitle"]').forEach(tab => tab.addEventListener('click', refreshSettingsBlogs));
+refreshSettingsBlogs();
+$('#blogSubtitleForm').onsubmit = async event => {
+  event.preventDefault();
+  const input = $('#blogSubtitleUrl'), address = input.value.trim();
+  if (!address) { input.focus(); return; }
+  try {
+    const added = await window.lilac.addSubtitleBlog(address);
+    blogSubtitleList = added.blogs || []; input.value = ''; renderBlogSubtitles();
+    searchBlogSubtitles(added.search, added.blog.name, true);
+  } catch (error) { toast(ipcMessage(error)); }
+};
 
 // Writes one subtitle setting and keeps the settings page controls in step.
 function setSubtitleSetting(key, value) {
@@ -244,7 +403,7 @@ function applyVttLayout() {
 async function selectSubtitleSource(source) {
   await switchSubtitleSource(source);
   const context = currentPlaybackContext;
-  if (context.pressedSource === source && context.pressedFor === currentSubtitle && !['jimaku', 'reanime', 'anissia'].includes(source)) { context.pressedSource = null; renderSubtitleSheet(); }
+  if (context.pressedSource === source && context.pressedFor === currentSubtitle && !['jimaku', 'reanime', 'anissia', 'blog'].includes(source)) { context.pressedSource = null; renderSubtitleSheet(); }
 }
 // Each chip press or Anissia maker pick starts a new search: a slower earlier search (Kairan, then Csora at once) must
 // not put its subtitle over the one asked for last.
@@ -269,7 +428,7 @@ async function switchSubtitleSource(source) {
     return;
   }
   // The list of a source with several to pick from opens under the chips.
-  currentPlaybackContext.sheetSource = ['reanime', 'anissia'].includes(source) ? source : null; pressSubtitleSource(source); renderSubtitleSheet();
+  currentPlaybackContext.sheetSource = ['reanime', 'anissia', 'blog'].includes(source) ? source : null; pressSubtitleSource(source); renderSubtitleSheet();
   if (KOREAN_SOURCES.includes(source)) preferAiSubtitle(false); // back to a Korean subtitle (see prefersAiSubtitle)
   localStorage.setItem('subtitleSource', source);
   if ($('#subtitleSource')) { $('#subtitleSource').value = settingsSubtitleSource(); syncSettingChoices(); }
@@ -287,6 +446,17 @@ async function switchSubtitleSource(source) {
     return;
   }
   const entry = saved.find(item => item.source === source);
+  // 블로그: every saved blog's posts for the episode, listed (the form is what to use while none is added). A blog
+  // subtitle saved for the episode goes on meanwhile and stays; else the best found does.
+  if (source === 'blog') {
+    if (entry) applySavedSubtitle(entry);
+    await loadBlogSubtitles();
+    if (!blogSubtitleList?.length) { $('#subtitleState').textContent = '자막을 올리는 블로그 주소를 넣어 주세요.'; $('#blogSubtitleUrl').focus(); return; }
+    const results = currentPlaybackContext.blogResults;
+    if (results?.key === blogEpisodeKey() && results.items?.length) { renderBlogSubtitles(); return; }
+    await searchBlogSubtitles('', '', !entry);
+    return;
+  }
   if (entry) { applySavedSubtitle(entry); return; }
   if (source === 'kairan' || source === 'csora' || source === 'anissia' || source === 'aniall') {
     const title = $('#skipTitle').value.trim(), episode = Number($('#skipEpisode').value) || 1, requestId = playbackRequestId, searchId = subtitleSearchId;

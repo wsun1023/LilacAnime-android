@@ -177,7 +177,7 @@ async fn prepare_episode(app: &Arc<App>, request: &Value, provider: &str, epoch:
     let korean_job = json!({ "anime": anime, "title": title, "episodeNumber": episode, "episode": if truthy(&item) { item.clone() } else { json!({}) }, "otherSiteTracks": other_sites });
     if let Ok(korean) = door(app, "subfind:download-subtitle", vec![korean_job, Value::Null]).await {
         let source = korean.get("source").and_then(Value::as_str).unwrap_or("");
-        if truthy(&korean) && (korean.get("korean").is_some_and(truthy) || ["kairan", "csora", "anissia", "user", "gemini", "linkkf"].contains(&source)) {
+        if truthy(&korean) && (korean.get("korean").is_some_and(truthy) || ["kairan", "csora", "anissia", "aniall", "blog", "user", "gemini", "linkkf"].contains(&source)) {
             return;
         }
     }

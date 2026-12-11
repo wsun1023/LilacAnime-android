@@ -142,6 +142,12 @@
     onDownloadsChanged: (callback) => addListener('downloads:changed', callback),
     findSubtitle: (source, title, episode, anime, options) => invoke('subtitle:find', source, title, episode, anime, options),
     anissiaMakers: (title, anime) => invoke('anissia:makers', title, anime),
+    // 내가 넣은 블로그 (rust/src/ipc/subfind/blogs.rs): blogs Anissia does not list, searched as the "blog" source.
+    subtitleBlogs: () => invoke('subtitle-blogs:list'),
+    addSubtitleBlog: (address, name) => invoke('subtitle-blogs:add', address, name || ''),
+    removeSubtitleBlog: url => invoke('subtitle-blogs:remove', url),
+    updateSubtitleBlog: (url, address, name) => invoke('subtitle-blogs:update', url, address || '', name || ''),
+    searchSubtitleBlogs: (title, episode, anime, options) => invoke('subtitle-blogs:search', title, episode, anime, options || {}),
     remoteSubtitle: (url, referer) => invoke('subtitle:remote', url, referer),
     savedSubtitles: (key) => invoke('subtitle-store:list', key),
     saveSubtitle: (key, entry) => invoke('subtitle-store:save', key, entry),

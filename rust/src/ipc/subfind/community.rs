@@ -24,8 +24,9 @@ use parking_lot::Mutex;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-const COMMUNITY_SOURCES: [&str; 4] = ["kairan", "csora", "anissia", "aniall"];
-const DOWNLOAD_KOREAN_SOURCES: [&str; 7] = ["kairan", "csora", "anissia", "aniall", "gemini", "linkkf", "user"];
+/// "blog": the blogs the user added (blogs.rs), last.
+const COMMUNITY_SOURCES: [&str; 5] = ["kairan", "csora", "anissia", "aniall", "blog"];
+const DOWNLOAD_KOREAN_SOURCES: [&str; 8] = ["kairan", "csora", "anissia", "aniall", "blog", "gemini", "linkkf", "user"];
 const ANIALL_ORIGIN: &str = "https://aniall.tistory.com";
 
 type SharedPosts = Shared<BoxFuture<'static, Result<Vec<Post>, String>>>;
@@ -76,7 +77,7 @@ fn drive_id(url: &str) -> Option<String> {
     FILE_D.captures(url).or_else(|| Q_ID.captures(url)).map(|c| c[1].to_string())
 }
 
-fn drive_folder_id(url: &str) -> Option<String> {
+pub(super) fn drive_folder_id(url: &str) -> Option<String> {
     static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"drive\.google\.com/(?:drive/(?:u/\d+/)?folders/|embeddedfolderview\?id=)([\w-]+)").unwrap());
     RE.captures(url).map(|c| c[1].to_string())
 }
@@ -1173,7 +1174,7 @@ async fn anissia_linked_post(app: &App, url: &str, subject: &str, origin: &str) 
     Some(Post { url: url.to_string(), title: full, page_title, html, log_no: String::new() })
 }
 
-fn naver_blog_ref(url: &str) -> Option<(String, String)> {
+pub(super) fn naver_blog_ref(url: &str) -> Option<(String, String)> {
     static HOST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:m\.)?blog\.naver\.com$").unwrap());
     let u = url::Url::parse(url).ok()?;
     if !HOST.is_match(u.host_str().unwrap_or("")) {
@@ -1310,13 +1311,212 @@ async fn find_community_subtitle(app: &Arc<App>, source: &str, title: &str, epis
     Err(last_error.unwrap_or_else(|| format!("{label} 자막 게시물을 찾지 못했습니다.")))
 }
 
-async fn find_anissia_subtitle(app: &Arc<App>, title: &str, episode: f64, original_title: &str, offsets: &[f64], maker: &str) -> Answer {
-    static OWN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:kairan03|csora556)\.blogspot\.com$").unwrap());
-    static LAST_DIGIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[가-힣][\s\u{feff}]+([2-9])$").unwrap());
+/// What a search of one blog found: the subtitle, or nothing (`closed`: the post the address names could not be
+/// opened, private or deleted).
+enum BlogFind {
+    Found(Value),
+    Missing { closed: bool },
+}
+
+/// A post of one blog that has the episode, best first: one to download, or a WinPNG subtitle already taken out of
+/// its picture.
+enum Candidate {
+    Match(Box<RankedMatch>),
+    Ready(Value),
+}
+
+#[derive(Default)]
+struct BlogScan {
+    candidates: Vec<Candidate>,
+    closed: bool,
+}
+
+/// The episode's subtitle on one blog: its best posts, downloaded in turn until one gives a file. `source` names the
+/// result and its folder.
+#[allow(clippy::too_many_arguments)]
+async fn find_in_blog(app: &Arc<App>, source: &str, website: &str, subject: &str, title: &str, episode: f64, original_title: &str, offsets: &[f64], asked_season: Option<u32>) -> BlogFind {
+    let scan = scan_blog(app, website, subject, title, episode, original_title, offsets, asked_season).await;
+    for candidate in scan.candidates {
+        match candidate {
+            Candidate::Ready(mut result) => {
+                result["source"] = json!(source);
+                return BlogFind::Found(result);
+            }
+            Candidate::Match(m) => {
+                if let Ok(result) = download_community_match(app, &m, source, subject, episode).await {
+                    return BlogFind::Found(result);
+                }
+            }
+        }
+    }
+    BlogFind::Missing { closed: scan.closed }
+}
+
+/// The episode's subtitle on one blog or post address (an Anissia maker's, or one the user added): Blogspot's whole post
+/// list, a Tistory or Naver blog searched by the work's name (and the name the blog gives it), a Google Drive folder, or
+/// a Tistory post whose file is hidden in a picture (WinPNG): the posts that have the episode, nothing downloaded yet
+/// (but a WinPNG file).
+#[allow(clippy::too_many_arguments)]
+async fn scan_blog(app: &Arc<App>, website: &str, subject: &str, title: &str, episode: f64, original_title: &str, offsets: &[f64], asked_season: Option<u32>) -> BlogScan {
     static PAREN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\([^)]*\)").unwrap());
     static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\u{feff}]+").unwrap());
     static BASE_TAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[\s\u{feff}]*(?:\d+[\s\u{feff}]*기|season[\s\u{feff}]*\d+|시즌[\s\u{feff}]*\d+)[\s\u{feff}]*$").unwrap());
     static NICK_EP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\s\u{feff}]*(\d{1,3})").unwrap());
+
+    let Ok(parsed_url) = url::Url::parse(website) else { return BlogScan::default() };
+    let origin = parsed_url.origin().ascii_serialization();
+    let host = parsed_url.host_str().unwrap_or("").to_ascii_lowercase();
+    let season = asked_season.unwrap_or(1);
+    let mut closed = false;
+    if drive_folder_id(website).is_some() {
+        let m = RankedMatch {
+            post: Post { title: subject.to_string(), url: website.to_string(), html: String::new(), page_title: String::new(), log_no: String::new() },
+            score: 1.0,
+            season,
+            file_season: asked_season,
+            links: vec![website.to_string()],
+            link_info: vec![PlannedLink { href: website.to_string(), label: String::new(), exact: false, tier: 0, font: false }],
+            episode,
+            strict: true,
+            bundle: true,
+        };
+        return BlogScan { candidates: vec![Candidate::Match(Box::new(m))], closed: false };
+    }
+    let naver = naver_blog_ref(website);
+    let mut linked = match &naver {
+        Some((blog_id, log_no)) if !log_no.is_empty() => match naver_post(app, blog_id, log_no).await {
+            Ok(mut p) => {
+                p.title = naver_linked_title(subject, &p.page_title);
+                Some(p)
+            }
+            Err(_) => {
+                closed = true;
+                None
+            }
+        },
+        Some(_) => None,
+        None => anissia_linked_post(app, website, subject, &origin).await,
+    };
+    let linked_title = community_post_title(linked.as_ref().map_or("", |p| p.page_title.as_str()));
+    let wrong_linked_season = community_season(&linked_title).is_some() && !community_seasons(&linked_title).contains(&season);
+    if wrong_linked_season {
+        linked = None;
+    }
+    let mut matches: Vec<RankedMatch> = Vec::new();
+    if host.ends_with(".blogspot.com") {
+        let Ok(mut posts) = community_posts(app, &origin, false).await else { return BlogScan { candidates: Vec::new(), closed } };
+        if let Some(l) = &linked {
+            posts.push(l.clone());
+        }
+        for name in [subject, title] {
+            if matches.is_empty() {
+                matches = rank_community_posts(&posts, name, episode, original_title, offsets, asked_season);
+            }
+        }
+        if matches.is_empty() {
+            if let Ok(mut refreshed) = community_posts(app, &origin, true).await {
+                if let Some(l) = &linked {
+                    refreshed.push(l.clone());
+                }
+                for name in [subject, title] {
+                    if matches.is_empty() {
+                        matches = rank_community_posts(&refreshed, name, episode, original_title, offsets, asked_season);
+                    }
+                }
+            }
+        }
+    } else if host.ends_with(".tistory.com") || naver.is_some() {
+        let nickname = anissia_nickname(linked.as_ref().map_or("", |p| p.page_title.as_str()), subject);
+        let mut nicknames = Vec::new();
+        if !nickname.is_empty() {
+            nicknames.push(nickname.clone());
+            let clean = js_trim(&SPACES.replace_all(&PAREN.replace_all(&nickname, " "), " ")).to_string();
+            if !clean.is_empty() && !nicknames.contains(&clean) {
+                nicknames.push(clean);
+            }
+        }
+        let raw_listed = match &naver {
+            Some((blog_id, _)) => naver_posts(app, blog_id, subject, &nicknames).await,
+            None => tistory_posts(app, &origin, subject, &nicknames).await,
+        };
+        let listed: Vec<Post> = raw_listed
+            .into_iter()
+            .map(|mut post| {
+                if !nickname.is_empty() && post.title.contains(&nickname) && community_score(&community_title(subject), &community_post_title(&post.title)) < 0.52 {
+                    if let Some(at) = post.title.find(&nickname) {
+                        let rest = &post.title[at + nickname.len()..];
+                        if let Some(c) = NICK_EP.captures(rest) {
+                            let end = c.get(0).unwrap().end();
+                            if !rest[end..].chars().next().is_some_and(|ch| ch.is_ascii_digit()) {
+                                if let Ok(n) = c[1].parse::<u32>() {
+                                    post.title = format!("{subject} {n}화");
+                                }
+                            }
+                        }
+                    }
+                }
+                post
+            })
+            .collect();
+        let base = |v: &str| BASE_TAIL.replace(&community_title(v), "").into_owned();
+        let (base_subj, base_title) = (base(subject), base(title));
+        let mut likely: Vec<Post> = listed
+            .into_iter()
+            .filter(|post| {
+                let pt = community_post_title(&post.title);
+                let post_season = community_season(&pt);
+                let eps = community_post_episodes(&post.title);
+                let numbered = (community_seasons(&pt).contains(&season) && eps.has(episode))
+                    || (season > 1 && post_season.is_none() && offsets.iter().any(|&off| eps.has(episode + off)));
+                numbered && community_score(&base_subj, &pt).max(community_score(&base_title, &pt)) >= 0.52
+            })
+            .take(4)
+            .collect();
+        let fetched_html = futures_util::future::join_all(likely.iter().map(|post| {
+            let (naver, origin, url, log_no) = (naver.clone(), origin.clone(), post.url.clone(), post.log_no.clone());
+            async move {
+                match naver {
+                    Some((blog_id, _)) => naver_post(app, &blog_id, &log_no).await.map(|p| p.html).unwrap_or_default(),
+                    None => provider_fetch(app, &url, false, Some(&format!("{origin}/"))).await.map(|v| js_text(&v)).unwrap_or_default(),
+                }
+            }
+        }))
+        .await;
+        for (post, html) in likely.iter_mut().zip(fetched_html) {
+            post.html = html;
+        }
+        let mut posts: Vec<Post> = likely.iter().filter(|p| !p.html.is_empty()).cloned().collect();
+        if let Some(l) = &linked {
+            if !likely.iter().any(|p| p.url == l.url) {
+                posts.push(l.clone());
+            }
+        }
+        for name in [subject, title] {
+            if matches.is_empty() {
+                matches = rank_community_posts(&posts, name, episode, original_title, offsets, asked_season);
+            }
+        }
+        if matches.is_empty() && host.ends_with(".tistory.com") {
+            let episode_urls: HashSet<String> = likely.iter().map(|p| p.url.clone()).collect();
+            let mut urls: Vec<String> = likely.iter().map(|p| p.url.clone()).collect();
+            if let Some(extra) = linked.as_ref().map(|p| p.url.clone()).or_else(|| (!wrong_linked_season).then(|| website.to_string())) {
+                if !urls.contains(&extra) {
+                    urls.push(extra);
+                }
+            }
+            for url in urls.into_iter().take(3) {
+                if let Some(result) = win_png_subtitle(app, &url, subject, episode, episode_urls.contains(&url)).await {
+                    return BlogScan { candidates: vec![Candidate::Ready(result)], closed };
+                }
+            }
+        }
+    }
+    BlogScan { candidates: matches.into_iter().take(5).map(|m| Candidate::Match(Box::new(m))).collect(), closed }
+}
+
+async fn find_anissia_subtitle(app: &Arc<App>, title: &str, episode: f64, original_title: &str, offsets: &[f64], maker: &str) -> Answer {
+    static OWN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:kairan03|csora556)\.blogspot\.com$").unwrap());
+    static LAST_DIGIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[가-힣][\s\u{feff}]+([2-9])$").unwrap());
 
     let Some((anime, all_captions)) = anissia_makers(app, title, original_title).await? else {
         return Err("Anissia에서 작품을 찾지 못했습니다.".into());
@@ -1330,181 +1530,142 @@ async fn find_anissia_subtitle(app: &Arc<App>, title: &str, episode: f64, origin
     let asked_season = search_season(title, original_title)
         .or_else(|| community_season(&subject))
         .or_else(|| LAST_DIGIT.captures(&subject).and_then(|c| c[1].parse().ok()));
-    let season = asked_season.unwrap_or(1);
 
     let mut closed_makers: Vec<String> = Vec::new();
     for caption in captions {
         let website = s(caption.get("website"));
         let Ok(parsed_url) = url::Url::parse(&website) else { continue };
-        let origin = parsed_url.origin().ascii_serialization();
-        let host = parsed_url.host_str().unwrap_or("").to_ascii_lowercase();
-        if OWN.is_match(&host) {
+        if OWN.is_match(&parsed_url.host_str().unwrap_or("").to_ascii_lowercase()) {
             continue;
         }
-        let maker_name = caption.get("name").cloned().unwrap_or(Value::Null);
-        let finish = |mut val: Value| {
-            if let Some(obj) = val.as_object_mut() {
-                obj.insert("maker".into(), maker_name.clone());
-                obj.insert("anissiaTitle".into(), json!(subject));
-            }
-            val
-        };
-        if drive_folder_id(&website).is_some() {
-            let m = RankedMatch {
-                post: Post { title: subject.clone(), url: website.clone(), html: String::new(), page_title: String::new(), log_no: String::new() },
-                score: 1.0,
-                season,
-                file_season: asked_season,
-                links: vec![website.clone()],
-                link_info: vec![PlannedLink { href: website, label: String::new(), exact: false, tier: 0, font: false }],
-                episode,
-                strict: true,
-                bundle: true,
-            };
-            if let Ok(result) = download_community_match(app, &m, "anissia", &subject, episode).await {
-                return Ok(finish(result));
-            }
-            continue;
-        }
-        let naver = naver_blog_ref(&website);
-        let mut linked = match &naver {
-            Some((blog_id, log_no)) if !log_no.is_empty() => match naver_post(app, blog_id, log_no).await {
-                Ok(mut p) => {
-                    p.title = naver_linked_title(&subject, &p.page_title);
-                    Some(p)
+        match find_in_blog(app, "anissia", &website, &subject, title, episode, original_title, offsets, asked_season).await {
+            BlogFind::Found(mut val) => {
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("maker".into(), caption.get("name").cloned().unwrap_or(Value::Null));
+                    obj.insert("anissiaTitle".into(), json!(subject));
                 }
-                Err(_) => {
-                    closed_makers.push(s(caption.get("name")));
-                    None
-                }
-            },
-            Some(_) => None,
-            None => anissia_linked_post(app, &website, &subject, &origin).await,
-        };
-        let linked_title = community_post_title(linked.as_ref().map_or("", |p| p.page_title.as_str()));
-        let wrong_linked_season = community_season(&linked_title).is_some() && !community_seasons(&linked_title).contains(&season);
-        if wrong_linked_season {
-            linked = None;
-        }
-        let mut matches: Vec<RankedMatch> = Vec::new();
-        if host.ends_with(".blogspot.com") {
-            let Ok(mut posts) = community_posts(app, &origin, false).await else { continue };
-            if let Some(l) = &linked {
-                posts.push(l.clone());
+                return Ok(val);
             }
-            for name in [&subject, title] {
-                if matches.is_empty() {
-                    matches = rank_community_posts(&posts, name, episode, original_title, offsets, asked_season);
-                }
-            }
-            if matches.is_empty() {
-                if let Ok(mut refreshed) = community_posts(app, &origin, true).await {
-                    if let Some(l) = &linked {
-                        refreshed.push(l.clone());
-                    }
-                    for name in [&subject, title] {
-                        if matches.is_empty() {
-                            matches = rank_community_posts(&refreshed, name, episode, original_title, offsets, asked_season);
-                        }
-                    }
-                }
-            }
-        } else if host.ends_with(".tistory.com") || naver.is_some() {
-            let nickname = anissia_nickname(linked.as_ref().map_or("", |p| p.page_title.as_str()), &subject);
-            let mut nicknames = Vec::new();
-            if !nickname.is_empty() {
-                nicknames.push(nickname.clone());
-                let clean = js_trim(&SPACES.replace_all(&PAREN.replace_all(&nickname, " "), " ")).to_string();
-                if !clean.is_empty() && !nicknames.contains(&clean) {
-                    nicknames.push(clean);
-                }
-            }
-            let raw_listed = match &naver {
-                Some((blog_id, _)) => naver_posts(app, blog_id, &subject, &nicknames).await,
-                None => tistory_posts(app, &origin, &subject, &nicknames).await,
-            };
-            let listed: Vec<Post> = raw_listed
-                .into_iter()
-                .map(|mut post| {
-                    if !nickname.is_empty() && post.title.contains(&nickname) && community_score(&community_title(&subject), &community_post_title(&post.title)) < 0.52 {
-                        if let Some(at) = post.title.find(&nickname) {
-                            let rest = &post.title[at + nickname.len()..];
-                            if let Some(c) = NICK_EP.captures(rest) {
-                                let end = c.get(0).unwrap().end();
-                                if !rest[end..].chars().next().is_some_and(|ch| ch.is_ascii_digit()) {
-                                    if let Ok(n) = c[1].parse::<u32>() {
-                                        post.title = format!("{subject} {n}화");
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    post
-                })
-                .collect();
-            let base = |v: &str| BASE_TAIL.replace(&community_title(v), "").into_owned();
-            let (base_subj, base_title) = (base(&subject), base(title));
-            let mut likely: Vec<Post> = listed
-                .into_iter()
-                .filter(|post| {
-                    let pt = community_post_title(&post.title);
-                    let post_season = community_season(&pt);
-                    let eps = community_post_episodes(&post.title);
-                    let numbered = (community_seasons(&pt).contains(&season) && eps.has(episode))
-                        || (season > 1 && post_season.is_none() && offsets.iter().any(|&off| eps.has(episode + off)));
-                    numbered && community_score(&base_subj, &pt).max(community_score(&base_title, &pt)) >= 0.52
-                })
-                .take(4)
-                .collect();
-            let fetched_html = futures_util::future::join_all(likely.iter().map(|post| {
-                let (naver, origin, url, log_no) = (naver.clone(), origin.clone(), post.url.clone(), post.log_no.clone());
-                async move {
-                    match naver {
-                        Some((blog_id, _)) => naver_post(app, &blog_id, &log_no).await.map(|p| p.html).unwrap_or_default(),
-                        None => provider_fetch(app, &url, false, Some(&format!("{origin}/"))).await.map(|v| js_text(&v)).unwrap_or_default(),
-                    }
-                }
-            }))
-            .await;
-            for (post, html) in likely.iter_mut().zip(fetched_html) {
-                post.html = html;
-            }
-            let mut posts: Vec<Post> = likely.iter().filter(|p| !p.html.is_empty()).cloned().collect();
-            if let Some(l) = &linked {
-                if !likely.iter().any(|p| p.url == l.url) {
-                    posts.push(l.clone());
-                }
-            }
-            for name in [&subject, title] {
-                if matches.is_empty() {
-                    matches = rank_community_posts(&posts, name, episode, original_title, offsets, asked_season);
-                }
-            }
-            if matches.is_empty() && host.ends_with(".tistory.com") {
-                let episode_urls: HashSet<String> = likely.iter().map(|p| p.url.clone()).collect();
-                let mut urls: Vec<String> = likely.iter().map(|p| p.url.clone()).collect();
-                if let Some(extra) = linked.as_ref().map(|p| p.url.clone()).or_else(|| (!wrong_linked_season).then(|| website.clone())) {
-                    if !urls.contains(&extra) {
-                        urls.push(extra);
-                    }
-                }
-                for url in urls.into_iter().take(3) {
-                    if let Some(result) = win_png_subtitle(app, &url, &subject, episode, episode_urls.contains(&url)).await {
-                        return Ok(finish(result));
-                    }
-                }
-            }
-        }
-        for m in matches.into_iter().take(5) {
-            if let Ok(result) = download_community_match(app, &m, "anissia", &subject, episode).await {
-                return Ok(finish(result));
-            }
+            BlogFind::Missing { closed: true } => closed_makers.push(s(caption.get("name"))),
+            BlogFind::Missing { closed: false } => {}
         }
     }
     if !closed_makers.is_empty() {
         return Err(format!("Anissia 자막을 찾지 못했습니다. 제작자 글을 열 수 없습니다(비공개·삭제): {}", closed_makers.join(", ")));
     }
     Err("Anissia 자막을 찾지 못했습니다.".into())
+}
+
+const NO_BLOGS: &str = "넣어 둔 블로그가 없습니다.";
+
+/// The episode's subtitle on the blogs the user added (or the one address asked for), searched as Anissia makers'
+/// blogs are, under the title asked (the caller tries each Korean title). Three blogs at a time, the first in the list
+/// that has it winning.
+#[allow(clippy::too_many_arguments)]
+async fn find_blog_subtitle(app: &Arc<App>, title: &str, episode: f64, original_title: &str, offsets: &[f64], asked: Option<&Value>, post: Option<&Value>) -> Answer {
+    let blogs = super::blogs::to_search(app, asked)?;
+    if blogs.is_empty() {
+        return Err(NO_BLOGS.into());
+    }
+    let asked_season = search_season(title, original_title);
+    // One post picked from the list (blog_subtitle_list): that one, its blog searched again to plan the download.
+    if let (Some(post), [blog]) = (post.and_then(Value::as_str).filter(|p| !p.is_empty()), blogs.as_slice()) {
+        let scan = scan_blog(app, &blog.url, title, title, episode, original_title, offsets, asked_season).await;
+        let picked = scan.candidates.into_iter().find_map(|c| match c {
+            Candidate::Match(m) if m.post.url == post => Some(m),
+            _ => None,
+        });
+        let Some(m) = picked else { return Err("고른 글에서 이 회차 자막을 다시 찾지 못했습니다.".into()) };
+        let mut val = download_community_match(app, &m, "blog", title, episode).await?;
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("maker".into(), json!(blog.name));
+            obj.insert("blog".into(), json!(blog.url));
+        }
+        return Ok(val);
+    }
+    let mut closed: Vec<String> = Vec::new();
+    for batch in blogs.chunks(3) {
+        let found = futures_util::future::join_all(
+            batch.iter().map(|blog| find_in_blog(app, "blog", &blog.url, title, title, episode, original_title, offsets, asked_season)),
+        )
+        .await;
+        for (blog, found) in batch.iter().zip(found) {
+            match found {
+                BlogFind::Found(mut val) => {
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("maker".into(), json!(blog.name));
+                        obj.insert("blog".into(), json!(blog.url));
+                    }
+                    return Ok(val);
+                }
+                BlogFind::Missing { closed: true } => closed.push(blog.name.clone()),
+                BlogFind::Missing { closed: false } => {}
+            }
+        }
+    }
+    if !closed.is_empty() {
+        return Err(format!("블로그 자막을 찾지 못했습니다. 글을 열 수 없습니다(비공개·삭제): {}", closed.join(", ")));
+    }
+    Err(if blogs.len() == 1 { "이 블로그에서 자막을 찾지 못했습니다." } else { "넣어 둔 블로그에서 자막을 찾지 못했습니다." }.into())
+}
+
+/// 블로그 목록 (subtitle-blogs:search): the posts with the episode on every saved blog (or the one asked for), like
+/// Jimaku's file list, under the first Korean title that finds any. Nothing is downloaded but WinPNG files (their
+/// result comes along, ready to play); a pick of the others goes through subtitle:find with { blog, post }.
+pub async fn blog_subtitle_list(app: &Arc<App>, title: &str, episode: f64, anime: &Map<String, Value>, options: &Map<String, Value>) -> Answer {
+    if !episode.is_finite() || episode <= 0.0 {
+        return Err("자막 회차가 올바르지 않습니다.".into());
+    }
+    let blogs = super::blogs::to_search(app, options.get("blog"))?;
+    if blogs.is_empty() {
+        return Err(NO_BLOGS.into());
+    }
+    let (titles, offsets) = search_titles(app, title, anime).await;
+    let original_title = s(anime.get("title"));
+    let mut closed: Vec<String> = Vec::new();
+    for name in unique_titles(&titles) {
+        let asked_season = search_season(&name, &original_title);
+        let mut items: Vec<Value> = Vec::new();
+        closed.clear();
+        for batch in blogs.chunks(3) {
+            let scans = futures_util::future::join_all(batch.iter().map(|blog| scan_blog(app, &blog.url, &name, &name, episode, &original_title, &offsets, asked_season))).await;
+            for (blog, scan) in batch.iter().zip(scans) {
+                if scan.closed {
+                    closed.push(blog.name.clone());
+                }
+                let mut seen: Vec<String> = Vec::new();
+                for candidate in scan.candidates.into_iter().take(3) {
+                    let mut item = match candidate {
+                        Candidate::Match(m) => {
+                            if seen.contains(&m.post.url) {
+                                continue;
+                            }
+                            seen.push(m.post.url.clone());
+                            let post_title = if drive_folder_id(&m.post.url).is_some() { "구글 드라이브 폴더".to_string() } else { community_post_title(&m.post.title) };
+                            json!({ "post": m.post.url, "title": post_title, "score": m.score, "bundle": m.bundle })
+                        }
+                        Candidate::Ready(mut result) => {
+                            result["source"] = json!("blog");
+                            result["maker"] = json!(blog.name);
+                            result["blog"] = json!(blog.url);
+                            json!({ "post": s(result.get("post")), "title": s(result.get("postTitle")), "result": result })
+                        }
+                    };
+                    item["blog"] = json!(blog.url);
+                    item["name"] = json!(blog.name);
+                    item["searchTitle"] = json!(name);
+                    items.push(item);
+                }
+            }
+        }
+        if !items.is_empty() {
+            return Ok(json!({ "items": items, "closed": closed }));
+        }
+    }
+    if !closed.is_empty() {
+        return Err(format!("블로그 자막을 찾지 못했습니다. 글을 열 수 없습니다(비공개·삭제): {}", closed.join(", ")));
+    }
+    Err(if blogs.len() == 1 { "이 블로그에서 자막을 찾지 못했습니다." } else { "넣어 둔 블로그에서 자막을 찾지 못했습니다." }.into())
 }
 
 // --- Aniall (aniall.tistory.com 자막자료실) -------------------------------------------------------------------------
@@ -1879,24 +2040,19 @@ async fn find_aniall_subtitle(app: &Arc<App>, title: &str, episode: f64, origina
     Err(last_error.unwrap_or_else(|| "Aniall 자막 게시물을 찾지 못했습니다.".into()))
 }
 
-async fn find_community_subtitle_by_titles(app: &Arc<App>, source: &str, titles: &[String], episode: f64, original_title: &str, offsets: &[f64], maker: &str) -> Answer {
+async fn find_community_subtitle_by_titles(app: &Arc<App>, source: &str, titles: &[String], episode: f64, original_title: &str, offsets: &[f64], options: &Map<String, Value>) -> Answer {
     if !COMMUNITY_SOURCES.contains(&source) {
         return Err("지원하지 않는 자막 소스입니다.".into());
     }
     if !episode.is_finite() || episode <= 0.0 {
         return Err("자막 회차가 올바르지 않습니다.".into());
     }
-    let mut uniq: Vec<String> = Vec::new();
-    for t in titles {
-        let trimmed = js_trim(t).to_string();
-        if !trimmed.is_empty() && !uniq.contains(&trimmed) {
-            uniq.push(trimmed);
-        }
-    }
     let mut last_error: Option<String> = None;
-    for title in uniq {
+    for title in unique_titles(titles) {
         let res = if source == "anissia" {
-            find_anissia_subtitle(app, &title, episode, original_title, offsets, maker).await
+            find_anissia_subtitle(app, &title, episode, original_title, offsets, &s(options.get("maker"))).await
+        } else if source == "blog" {
+            find_blog_subtitle(app, &title, episode, original_title, offsets, options.get("blog"), options.get("post")).await
         } else if source == "aniall" {
             find_aniall_subtitle(app, &title, episode, original_title, offsets).await
         } else {
@@ -1917,6 +2073,17 @@ async fn find_community_subtitle_by_titles(app: &Arc<App>, source: &str, titles:
 
 /// subtitle:find (findOnlineSubtitle): shares title + prequel-offset lookups across concurrent Kairan/Csora/Anissia calls for 60 s.
 pub async fn find_online_subtitle(app: &Arc<App>, source: &str, title: &str, episode: f64, anime: &Map<String, Value>, options: &Map<String, Value>) -> Answer {
+    // Nothing to search (no blog added): no title lookups either.
+    if source == "blog" && !options.get("blog").is_some_and(truthy) && super::blogs::list(app).is_empty() {
+        return Err(NO_BLOGS.into());
+    }
+    let (titles, offsets) = search_titles(app, title, anime).await;
+    find_community_subtitle_by_titles(app, source, &titles, episode, &s(anime.get("title")), &offsets, options).await
+}
+
+/// The Korean titles to search a work under, and the episode counts of its earlier seasons: one lookup a minute per
+/// title, shared by every source asking at once.
+async fn search_titles(app: &Arc<App>, title: &str, anime: &Map<String, Value>) -> (Vec<String>, Vec<f64>) {
     let provider = s(anime.get("provider"));
     let aid = s(anime.get("id"));
     let lookup_key = json!([title, provider, aid]).to_string();
@@ -1945,8 +2112,18 @@ pub async fn find_online_subtitle(app: &Arc<App>, source: &str, title: &str, epi
             fut
         }
     };
-    let (titles, offsets) = fut.await;
-    find_community_subtitle_by_titles(app, source, &titles, episode, &s(anime.get("title")), &offsets, &s(options.get("maker"))).await
+    fut.await
+}
+
+fn unique_titles(titles: &[String]) -> Vec<String> {
+    let mut uniq: Vec<String> = Vec::new();
+    for t in titles {
+        let trimmed = js_trim(t).to_string();
+        if !trimmed.is_empty() && !uniq.contains(&trimmed) {
+            uniq.push(trimmed);
+        }
+    }
+    uniq
 }
 
 // --- Download Korean subtitle lookup (findDownloadSubtitle) --------------------------------------------------------
@@ -1959,6 +2136,11 @@ fn community_subtitle_label(source: &str, result: &Value) -> String {
         }
         "kairan" => "Kairan 자막".into(),
         "aniall" => "Aniall 자막".into(),
+        // The name the blog was given alone ("서버01 자막").
+        "blog" => {
+            let maker = s(result.get("maker"));
+            format!("{} 자막", if maker.is_empty() { "블로그" } else { maker.as_str() })
+        }
         _ => "Csora 자막".into(),
     }
 }

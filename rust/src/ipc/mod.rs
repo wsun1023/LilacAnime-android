@@ -81,7 +81,8 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
             | "anissia:makers"
             | "subtitle:find"
             | "subfind:download-subtitle"
-    ) {
+    ) || channel.starts_with("subtitle-blogs:")
+    {
         return subfind::call(app, channel, args).await;
     }
     if channel.starts_with("subtitle-sync:") || channel == "subtitle:prepare-sync" {

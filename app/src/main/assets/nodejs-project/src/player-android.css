@@ -293,3 +293,13 @@ body.light .episode-sheet .episode-pick-progress { background: #0000001a; }
 .continue-episodes { position: absolute; right: 0; bottom: 0; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 1.5px solid var(--muted, #ffffff80); border-radius: 50%; background: transparent; color: var(--text, #fff); cursor: pointer; }
 .continue-episodes:hover, .continue-episodes:focus-visible { border-color: var(--text, #fff); background: #8882; }
 .continue-episodes svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+
+/* 내가 넣은 블로그: a blog's name and its ✕ as one chip, and the address form under them. */
+.blog-list .blog-item { display: inline-flex; }
+.blog-list .blog-item > button:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.blog-list .blog-item > .blog-remove { min-width: 30px; margin-left: 1px; padding: 0 9px; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.blog-add { display: flex; gap: 6px; margin-top: 10px; }
+.blog-add input { flex: 1; min-width: 0; min-height: 34px; padding: 0 10px; border: 1px solid #ffffff2e; border-radius: 8px; background: #00000040; color: #fff; font-size: 13px; }
+.blog-add button { min-height: 34px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--lilac, #c8a2c8); color: #1c1b1f; font-size: 12px; font-weight: 700; white-space: nowrap; }
+.blog-results { margin-top: 12px; }
+.blog-results .track-list { margin-top: 6px; }

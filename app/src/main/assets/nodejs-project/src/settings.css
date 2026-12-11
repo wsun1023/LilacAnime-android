@@ -58,3 +58,19 @@ body.light .status-badge.ready{color:#1f9e45}
 .gen-row.auto output{color:var(--muted)}
 .gen-row input[type=range]{width:100%;accent-color:var(--lilac)}
 .gen-advanced .prompt-field input{width:100%;box-sizing:border-box;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--panel2);color:var(--text);font:inherit;font-size:13px}
+/* 설정 > 자막 > 내가 넣은 블로그: one row per blog (name, address, 지우기) under the address form. */
+.blog-setting-list{display:grid;gap:6px;margin:8px 0 2px}
+.blog-setting-list:empty{display:none}
+.blog-setting-row{display:flex;align-items:center;gap:10px;padding:8px 8px 8px 12px;border:1px solid var(--line);border-radius:9px;background:var(--panel)}
+.blog-setting-name{display:flex;flex:1;flex-direction:column;min-width:0}
+.blog-setting-name b{font-size:13px}
+.blog-setting-name small{overflow:hidden;color:var(--muted);font-size:11px;text-overflow:ellipsis;white-space:nowrap}
+.blog-setting-row button{height:30px;padding:0 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);color:var(--text);cursor:pointer}
+.blog-setting-buttons{display:flex;flex:none;gap:6px}
+.blog-setting-fields{display:grid;flex:1;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:6px;min-width:0}
+.blog-setting-fields input{min-width:0;height:32px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font:inherit;font-size:13px}
+/* The name and address side by side (the address wider), the name on a line of its own on phones. !important and the
+   ids: the Android sheet (__lilac_android.css) sizes every .tmdb-row input with !important. */
+.android-settings .blog-setting-add #settingsBlogName{flex:1 1 0 !important}
+.android-settings .blog-setting-add #settingsBlogUrl{flex:2 1 0 !important}
+@media (max-width:560px){.blog-setting-add{flex-wrap:wrap !important}.android-settings .blog-setting-add #settingsBlogName{flex:1 1 100% !important}.blog-setting-edit{flex-wrap:wrap}.blog-setting-fields{flex-basis:100%;grid-template-columns:1fr}.blog-setting-edit .blog-setting-buttons{margin-left:auto}}

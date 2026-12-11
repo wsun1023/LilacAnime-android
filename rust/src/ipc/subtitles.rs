@@ -14,7 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const SOURCES: [&str; 11] = ["linkkf", "reanime", "kairan", "csora", "anissia", "jimaku", "user", "provider", "download", "gemini", "whisper"];
+const SOURCES: [&str; 13] = ["linkkf", "reanime", "kairan", "csora", "anissia", "aniall", "blog", "jimaku", "user", "provider", "download", "gemini", "whisper"];
 const MINUTE: f64 = 60.0 * 1000.0;
 
 type Data = Map<String, Value>;

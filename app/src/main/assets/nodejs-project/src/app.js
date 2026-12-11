@@ -673,7 +673,7 @@ function play(src,name='직접 재생',context={}) {
 // Subtitle currently applied. ASS subtitles render through libass (ass-renderer.js) while
 // "ASS 자막 효과" is on; the WebVTT copy is the simplified fallback, as on Android.
 let currentSubtitle=null,subtitleFontPromise=null;
-const SUBTITLE_SOURCE_LABELS={linkkf:'Linkkf',reanime:'Re:Anime',kairan:'Kairan',csora:'Csora',anissia:'Anissia',aniall:'Aniall',jimaku:'Jimaku',user:'사용자',provider:'제공',download:'다운로드',gemini:'AI 번역',whisper:'Whisper'};
+const SUBTITLE_SOURCE_LABELS={linkkf:'Linkkf',reanime:'Re:Anime',kairan:'Kairan',csora:'Csora',anissia:'Anissia',aniall:'Aniall',blog:'블로그',jimaku:'Jimaku',user:'사용자',provider:'제공',download:'다운로드',gemini:'AI 번역',whisper:'Whisper'};
 function assEffectsEnabled(){return localStorage.getItem('assEffects')!=='false'}
 // 기본 자막 폰트 (기본체 / 나눔고딕 / 명조체 or a font file) as {family, data}, shared by VTT and ASS.
 function subtitleFontData(){subtitleFontPromise ||= window.lilac.defaultSubtitleFont(localStorage.getItem('subtitleFont')||'기본체',localStorage.getItem('subtitleFontPath')||'').then(font=>font?.data?{family:font.family,data:new Uint8Array(font.data)}:null).catch(()=>null);return subtitleFontPromise}
@@ -715,7 +715,7 @@ function attachSubtitle(src,label='자막',options={}){
 // A series whose Korean subtitle (a fansub, the site's Korean track) the user set aside for a machine translation,
 // by pressing 번역 while it was there: its next episodes open with the machine translation. Picking a Korean subtitle
 // again (its source, a saved one, the Korean offer, a Korean track) ends it.
-const KOREAN_SOURCES=['kairan','csora','anissia','aniall','linkkf'];
+const KOREAN_SOURCES=['kairan','csora','anissia','aniall','blog','linkkf'];
 const seriesKey=()=>{const anime=currentPlaybackContext.anime;return anime?.id?`${anime.provider||''}:${anime.id}`:''};
 function aiSeries(){try{return JSON.parse(localStorage.getItem('aiSubtitleSeries')||'{}')||{}}catch{return {}}}
 const prefersAiSubtitle=()=>Boolean(seriesKey()&&aiSeries()[seriesKey()]);
@@ -742,7 +742,7 @@ function activeSubtitleSource(){const context=currentPlaybackContext;if(context.
   // AI 번역 pressed: lit while its translation runs, though the Japanese file it translates is on screen meanwhile.
   if(context.pressedSource==='ai'&&translatingNow())return 'ai';const source=currentSubtitle?.source||'';return source==='gemini'?'ai':source}
 function pressSubtitleSource(source){Object.assign(currentPlaybackContext,{pressedSource:source,pressedFor:currentSubtitle,manualSubtitle:true})}
-function openSheet(){const picked=currentPlaybackContext.sheetSource;return picked!==undefined?picked:['reanime','jimaku','anissia'].includes(currentSubtitle?.source)?currentSubtitle.source:null}
+function openSheet(){const picked=currentPlaybackContext.sheetSource;return picked!==undefined?picked:['reanime','jimaku','anissia','blog'].includes(currentSubtitle?.source)?currentSubtitle.source:null}
 function translatableSubtitle(){const source=currentSubtitle?.source;if(source==='jimaku')return currentPlaybackContext.jimakuSubtitle?'jimaku':null;if(source==='user')return currentSubtitle.korean?null:'user';if(source==='whisper')return 'whisper';if(source!=='reanime')return null;const track=(currentPlaybackContext.subtitleTracks||[]).find(item=>item.url===currentPlaybackContext.selectedSubtitleTrack);return track&&!isKoreanTrack(track)?'track':null}
 // A machine translation on screen whose source file is still there can be made again (다시 번역): the saved one is
 // passed over and the new one takes its place, by the API or the local AI.
@@ -754,7 +754,7 @@ function labelTranslateButtons(){
 function renderSubtitleSheet(){
   $$('#psSubtitleSources button').forEach(button=>button.classList.toggle('selected',button.dataset.source===activeSubtitleSource()));
   $('#subtitleTranslateRow').classList.toggle('hidden',!translatableSubtitle()&&!retranslatable()&&!['#translateNow','#translateNowLocal'].some(id=>$(id).dataset.run));labelTranslateButtons();
-  renderSubtitleTracks();renderJimaku();if(typeof renderAnissiaMakers==='function')renderAnissiaMakers();renderSyncButton();
+  renderSubtitleTracks();renderJimaku();if(typeof renderAnissiaMakers==='function')renderAnissiaMakers();if(typeof renderBlogSubtitles==='function')renderBlogSubtitles();renderSyncButton();
 }
 // Kairan → Csora → Anissia (the preferred one first), started while the stream is still being resolved so the
 // result is usually ready when playback starts. One search per title and episode. The three are asked at once and
@@ -762,7 +762,7 @@ function renderSubtitleSheet(){
 let onlineSubtitleSearch=null;
 function onlineSubtitleFor(title,episode,anime){
   const key=`${title}|${episode}`;if(onlineSubtitleSearch?.key===key)return onlineSubtitleSearch.promise;
-  const preferred=localStorage.getItem('subtitleSource')||'reanime',online=['kairan','csora','anissia','aniall'],sources=online.includes(preferred)?[preferred,...online.filter(x=>x!==preferred)]:online;
+  const preferred=localStorage.getItem('subtitleSource')||'reanime',online=['kairan','csora','anissia','aniall','blog'],sources=online.includes(preferred)?[preferred,...online.filter(x=>x!==preferred)]:online;
   const searches=sources.map(source=>window.lilac.findSubtitle(source,title,episode,anime).then(result=>({source,result}),()=>null));
   const promise=(async()=>{for(const search of searches){const found=await search;if(found)return found}return null})();
   onlineSubtitleSearch={key,promise};
@@ -924,7 +924,7 @@ async function ensureSubtitle(stream,title,episode,{skipSaved=false}={}){
   }
   // Same order as Android: the preferred source's saved file, the stream's own subtitle, any saved file, then online search.
   // Only a subtitle that is not Korean gets the online Korean offer; fansubs and the user's own files are final.
-  const offerAfter=(source,korean)=>{if(!korean&&!['kairan','csora','anissia','aniall','user','gemini'].includes(source))offerKoreanSubtitle(title,episode,requestId,currentSubtitle)};
+  const offerAfter=(source,korean)=>{if(!korean&&!['kairan','csora','anissia','aniall','blog','user','gemini'].includes(source))offerKoreanSubtitle(title,episode,requestId,currentSubtitle)};
   // Re:ANIME and Miruro: like Android only a Korean track is applied by itself; any other language is left for the user
   // to pick from the track list while the Korean search runs.
   const reanime=currentPlaybackContext.episode?.provider==='reanime',koreanUrl=url=>/(?:^|[^a-z])(?:kor|korean|ko)(?:[^a-z]|$)|한국/i.test(decodeURIComponent(String(url||'')));
@@ -1045,7 +1045,8 @@ async function autoTranslate(superseded,manual=false,provider=null){
   if(picked.source==='track')await translateSubtitleTrack(provider,manual);
   return true;
 }
-function communityLabel(source,result={}){return source==='anissia'?`Anissia${result.maker?` · ${result.maker}`:''} 자막`:`${SUBTITLE_SOURCE_LABELS[source]||'Csora'} 자막`}
+// A saved blog's subtitle goes by the name the blog was given alone ("서버01 자막").
+function communityLabel(source,result={}){return source==='blog'?`${result.maker||SUBTITLE_SOURCE_LABELS.blog} 자막`:source==='anissia'?`Anissia${result.maker?` · ${result.maker}`:''} 자막`:`${SUBTITLE_SOURCE_LABELS[source]||'Csora'} 자막`}
 function subtitleSearchAnime(){const anime=currentPlaybackContext.anime;return anime?{provider:anime.provider,id:anime.id,title:anime.title||anime.title_english||'',anilistId:anime.anilistId||null,malId:anime.malId||null}:null}
 function syncAssEffectsUI(){$('#assEffectsSheet').checked=assEffectsEnabled()}
 function syncSubtitleFontUI(){const choice=localStorage.getItem('subtitleFont')||'기본체',file=localStorage.getItem('subtitleFontPath')||'';$$('#fontChoices button').forEach(button=>button.classList.toggle('selected',!file&&button.dataset.value===choice));$('#subtitleFontFile').textContent=file?`사용자 폰트: ${file.split(/[\\/]/).pop()}`:'폰트 파일을 지정하면 선택한 폰트 대신 사용합니다.';$('#resetSubtitleFont').classList.toggle('hidden',!file)}

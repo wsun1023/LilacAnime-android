@@ -2,6 +2,7 @@
 //! provider:korean-site-tracks, jimaku:list/download, anissia:makers, subtitle:find), plus Korean title candidates,
 //! HTTP download buffer, and pure-Rust ZIP archive extraction.
 
+pub mod blogs;
 pub mod community;
 pub mod jimaku;
 pub mod matching;
@@ -126,6 +127,19 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
             let anime = arg(3).as_object().cloned().unwrap_or_default();
             let options = arg(4).as_object().cloned().unwrap_or_default();
             community::find_online_subtitle(app, &source, &title, episode, &anime, &options).await
+        }
+        "subtitle-blogs:list" => blogs::list_ipc(app),
+        "subtitle-blogs:add" => blogs::add(app, &js_string(args.first()), &if truthy(arg(1)) { js_string(args.get(1)) } else { String::new() }),
+        "subtitle-blogs:remove" => blogs::remove(app, &js_string(args.first())),
+        "subtitle-blogs:update" => {
+            let text = |i: usize| if truthy(arg(i)) { js_string(args.get(i)) } else { String::new() };
+            blogs::update(app, &text(0), &text(1), &text(2))
+        }
+        "subtitle-blogs:search" => {
+            let (title, episode) = (js_string(args.first()), js_number(args.get(1)));
+            let anime = arg(2).as_object().cloned().unwrap_or_default();
+            let options = arg(3).as_object().cloned().unwrap_or_default();
+            community::blog_subtitle_list(app, &title, episode, &anime, &options).await
         }
         // For Node's subtitle:prepare (keeps all subtitle caches single-owner in Rust).
         "subfind:download-subtitle" => {
