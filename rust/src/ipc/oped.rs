@@ -553,9 +553,7 @@ async fn extract_episode_fingerprint(app: &App, ep: &EpisodeCandidate) -> Option
             return None;
         }
         tokio::time::sleep(Duration::from_millis(350)).await;
-        let Some(state) = app.bridge.call("/media/fingerprint/status", json!({ "id": id })).await else {
-            return None;
-        };
+        let state = app.bridge.call("/media/fingerprint/status", json!({ "id": id })).await?;
         if state.get("done").is_some_and(truthy) {
             if state.get("error").is_some_and(truthy) {
                 log::warn!("[oped] fingerprint error job={}: {}", ep.job_id, js_string(state.get("error")));
@@ -570,7 +568,7 @@ async fn extract_episode_fingerprint(app: &App, ep: &EpisodeCandidate) -> Option
         return None;
     }
     let mut floats = Vec::with_capacity(bytes.len() / 4);
-    for chunk in bytes.chunks_exact(4) {
+    for chunk in bytes.as_chunks::<4>().0 {
         floats.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
     }
     Some(floats)
@@ -763,7 +761,7 @@ fn decode_fingerprint(encoded: &str) -> Option<Vec<f32>> {
         return None;
     }
     let mut out = Vec::with_capacity(raw.len() / 4);
-    for chunk in raw.chunks_exact(4) {
+    for chunk in raw.as_chunks::<4>().0 {
         out.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
     }
     Some(out)
@@ -854,13 +852,17 @@ fn ranges_overlap(a_start: f64, a_end: f64, b_start: f64, b_end: f64) -> bool {
 }
 
 /// Finds contiguous repeated audio regions between two complete episode fingerprints.
-/// Uses diagonal sliding-window summation over pre-normalized frames (mathematically equivalent to
-/// `LinkkfChapterService.findTopRepeatedRegions`, ~30x faster).
+/// Seeds (20 s of `a`, every 2 s) are matched against every frame offset of `b`: a song repeated 15 s later in the other
+/// episode is found as well as one 10 s later (a 2 s grid on both sides only saw shifts that were a multiple of 2 s).
+/// Along one shift a seed's score is a sliding window over chunks, each comparing one frame pair in `SAMPLE`; the
+/// region found is then grown and checked frame by frame.
 fn find_top_repeated_regions(a_norm: &[f32], b_norm: &[f32], max_results: usize) -> Vec<Match> {
     const SEED_BLOCK: usize = 200; // 20 s
     const EXT_BLOCK: usize = 50; // 5 s
-    const STEP: usize = 20; // 2 s
+    const STEP: usize = 20; // 2 s between seeds in a
+    const SAMPLE: usize = 10; // 1 s: one frame pair in SAMPLE is compared while seeding
     const CHUNKS: usize = SEED_BLOCK / STEP; // 10 chunks of 20 frames
+    const SAMPLES: usize = SEED_BLOCK / SAMPLE; // frame pairs in a seed's score
 
     let a_frames = frames_of(a_norm);
     let b_frames = frames_of(b_norm);
@@ -869,35 +871,33 @@ fn find_top_repeated_regions(a_norm: &[f32], b_norm: &[f32], max_results: usize)
     }
 
     let n_a = (a_frames - SEED_BLOCK) / STEP + 1;
-    let n_b = (b_frames - SEED_BLOCK) / STEP + 1;
+    let max_a_start = (n_a - 1) * STEP;
+    let max_b_start = b_frames - SEED_BLOCK;
     let mut best_bi_for_a = vec![usize::MAX; n_a];
     let mut best_score_for_a = vec![-1.0f64; n_a];
 
-    // Sweep diagonals d = idx_b - idx_a so each 200-frame seed score updates in O(STEP) instead of O(SEED_BLOCK).
-    let min_d = -(n_a as isize) + 1;
-    let max_d = n_b as isize - 1;
+    // Sweep every shift d = b_start - a_start (in frames) so each seed score updates by one chunk per seed.
     let mut ring = [0.0f64; CHUNKS];
-
-    for d in min_d..=max_d {
-        let start_ia = (-d).max(0) as usize;
-        let end_ia = (n_a as isize).min(n_b as isize - d) as usize;
+    for d in -(max_a_start as isize)..=(max_b_start as isize) {
+        // The seeds whose b start (ia * STEP + d) lies in 0..=max_b_start.
+        let start_ia = if d >= 0 { 0 } else { d.unsigned_abs().div_ceil(STEP) };
+        let end_ia = n_a.min((max_b_start as isize - d) as usize / STEP + 1);
         if start_ia >= end_ia {
             continue;
         }
+        let b_of = |a_frame: usize| (a_frame as isize + d) as usize;
         let mut window_sum = 0.0f64;
         // Prime first CHUNKS - 1 chunks before the first full window at start_ia.
         let base_a = start_ia * STEP;
-        let base_b = (start_ia as isize + d) as usize * STEP;
-        for c in 0..(CHUNKS - 1) {
-            let s = chunk_dot_sum(a_norm, base_a + c * STEP, b_norm, base_b + c * STEP, STEP);
-            ring[c] = s;
+        for (c, slot) in ring.iter_mut().enumerate().take(CHUNKS - 1) {
+            let s = chunk_sample_sum(a_norm, base_a + c * STEP, b_norm, b_of(base_a + c * STEP), STEP, SAMPLE);
+            *slot = s;
             window_sum += s;
         }
         let mut ring_pos = CHUNKS - 1;
         for ia in start_ia..end_ia {
             let chunk_a = ia * STEP + (CHUNKS - 1) * STEP;
-            let chunk_b = (ia as isize + d) as usize * STEP + (CHUNKS - 1) * STEP;
-            let added = chunk_dot_sum(a_norm, chunk_a, b_norm, chunk_b, STEP);
+            let added = chunk_sample_sum(a_norm, chunk_a, b_norm, b_of(chunk_a), STEP, SAMPLE);
             window_sum += added;
             if ia > start_ia {
                 window_sum -= ring[ring_pos];
@@ -905,10 +905,10 @@ fn find_top_repeated_regions(a_norm: &[f32], b_norm: &[f32], max_results: usize)
             ring[ring_pos] = added;
             ring_pos = (ring_pos + 1) % CHUNKS;
 
-            let score = window_sum / SEED_BLOCK as f64;
+            let score = window_sum / SAMPLES as f64;
             if score > best_score_for_a[ia] {
                 best_score_for_a[ia] = score;
-                best_bi_for_a[ia] = (ia as isize + d) as usize * STEP;
+                best_bi_for_a[ia] = b_of(ia * STEP);
             }
         }
     }
@@ -985,17 +985,24 @@ fn find_top_repeated_regions(a_norm: &[f32], b_norm: &[f32], max_results: usize)
     selected
 }
 
+/// Sum of the frame-pair cosines over `len` frames, one pair in `every`.
 #[inline]
-fn chunk_dot_sum(a_norm: &[f32], a_frame: usize, b_norm: &[f32], b_frame: usize, len: usize) -> f64 {
-    let mut sum = 0.0f64;
-    for f in 0..len {
-        sum += frame_dot(a_norm, a_frame + f, b_norm, b_frame + f) as f64;
+fn chunk_sample_sum(a_norm: &[f32], a_frame: usize, b_norm: &[f32], b_frame: usize, len: usize, every: usize) -> f64 {
+    (0..len).step_by(every).map(|f| frame_dot(a_norm, a_frame + f, b_norm, b_frame + f) as f64).sum()
+}
+
+/// Average cosine of `frames` template frames at `start` of the current episode, one frame in `every`.
+fn sampled_cosine_norm(current: &[f32], start: usize, template: &[f32], frames: usize, every: usize) -> f64 {
+    let count = frames.div_ceil(every);
+    if count == 0 {
+        return 0.0;
     }
-    sum
+    chunk_sample_sum(current, start, template, 0, frames, every) / count as f64
 }
 
 /// Searches the complete current-episode fingerprint for a stored audio template.
-/// Coarse scan at 1.0 s step followed by 0.1 s fine refinement around the peak, then 5 s block continuity check.
+/// Coarse scan of every start on sampled frames, then 0.1 s full-frame refinement around the peak, then a 5 s block
+/// continuity check.
 fn score_template_against_current(current_norm: &[f32], template_norm: &[f32], min_start_seconds: f64) -> Option<Match> {
     let current_frames = frames_of(current_norm);
     let template_frames = frames_of(template_norm);
@@ -1003,32 +1010,32 @@ fn score_template_against_current(current_norm: &[f32], template_norm: &[f32], m
         return None;
     }
 
-    let scan_step = 10usize; // 1.0 s coarse scan
+    let sample = 10usize; // coarse scan: one template frame in 10 (1.0 s apart)
     let min_start_frame = ((min_start_seconds / FINGERPRINT_FRAME_SECONDS).ceil().max(0.0) as usize).min(current_frames);
     let max_start = current_frames - template_frames;
     if min_start_frame > max_start {
         return None;
     }
 
+    // Coarse scan at every start frame (a 1 s grid of starts missed a template sitting half a second off it).
     let mut best_start = usize::MAX;
     let mut best_cosine = -1.0f64;
-    let mut i = min_start_frame;
-    while i <= max_start {
-        let c = sequence_cosine_norm(current_norm, i, template_norm, 0, template_frames);
+    for i in min_start_frame..=max_start {
+        let c = sampled_cosine_norm(current_norm, i, template_norm, template_frames, sample);
         if c > best_cosine {
             best_cosine = c;
             best_start = i;
         }
-        i += scan_step;
     }
 
     if best_start == usize::MAX || best_cosine < 0.60 {
         return None;
     }
 
-    // Fine refinement (±1 s at 0.1 s step) for crisp skip boundaries.
-    let refine_lo = best_start.saturating_sub(scan_step).max(min_start_frame);
-    let refine_hi = (best_start + scan_step).min(max_start);
+    // Fine refinement (±1 s at 0.1 s step) on every frame, for crisp skip boundaries: the sampled score is only a guide.
+    let refine_lo = best_start.saturating_sub(sample).max(min_start_frame);
+    let refine_hi = (best_start + sample).min(max_start);
+    best_cosine = -1.0;
     for pos in refine_lo..=refine_hi {
         let c = sequence_cosine_norm(current_norm, pos, template_norm, 0, template_frames);
         if c > best_cosine {
@@ -1304,11 +1311,10 @@ fn train_two_episodes(a: &(String, Vec<f32>, f64), b: &(String, Vec<f32>, f64)) 
             if best_op.as_ref().is_none_or(|(s, _)| m.score > *s) {
                 best_op = Some((m.score, template));
             }
-        } else if pos_a >= POSITION_FRONT_RATIO && pos_b >= POSITION_FRONT_RATIO {
-            if best_ed.as_ref().is_none_or(|(s, _)| m.score > *s) {
+        } else if pos_a >= POSITION_FRONT_RATIO && pos_b >= POSITION_FRONT_RATIO
+            && best_ed.as_ref().is_none_or(|(s, _)| m.score > *s) {
                 best_ed = Some((m.score, template));
             }
-        }
     }
     (best_op.map(|x| x.1), best_ed.map(|x| x.1))
 }
@@ -1494,5 +1500,24 @@ mod tests {
         assert_eq!(merged.extension().and_then(|e| e.to_str()), Some("mp4"));
         assert_eq!(std::fs::read(&merged).unwrap(), b"\x00\x00\x00\x08ftypAAAABBBB");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Timing on a real episode's length (24 min): `cargo test --release --lib oped_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn oped_timing_24_minutes() {
+        let op_song = synth_frames(900, 31);
+        let mut ep1 = synth_frames(14400, 41);
+        let mut ep2 = synth_frames(14400, 42);
+        overlay(&mut ep1, 63.0, &op_song, 51);
+        overlay(&mut ep2, 97.3, &op_song, 52);
+        let (a, b) = (normalize_frames(&ep1), normalize_frames(&ep2));
+        let started = std::time::Instant::now();
+        let found = find_top_repeated_regions(&a, &b, 12);
+        let repeated = started.elapsed();
+        let template = slice_fingerprint(&a, 63.0, 153.0);
+        let started = std::time::Instant::now();
+        let m = score_template_against_current(&b, &template, 0.0);
+        eprintln!("repeated regions {repeated:?} -> {found:?}; template scan {:?} -> {m:?}", started.elapsed());
     }
 }
