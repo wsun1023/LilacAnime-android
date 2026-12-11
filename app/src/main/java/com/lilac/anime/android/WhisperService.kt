@@ -32,6 +32,8 @@ class WhisperService {
     companion object {
         private const val TAG = "LilacWhisper"
         private const val RATE = 16000
+        /** A finished job nobody asked about for this long (Rust stopped asking) is dropped with its lines. */
+        private const val STALE_JOB_MS = 10 * 60 * 1000L
     }
 
     private class Job(val id: Int) {
@@ -40,7 +42,9 @@ class WhisperService {
         @Volatile var error: String? = null
         @Volatile var reached = -1.0
         @Volatile var status: String? = null
-        val lines = JSONArray()
+        @Volatile var finishedAt = 0L
+        /** Lines found since status() last took them; guarded by the job's own lock. */
+        var lines = JSONArray()
     }
 
     private val jobs = ConcurrentHashMap<Int, Job>()
@@ -68,6 +72,8 @@ class WhisperService {
         val devices = body.optJSONArray("devices")?.let { list -> (0 until list.length()).map { list.optString(it) }.filter { it.isNotEmpty() } }.orEmpty().ifEmpty { listOf("cpu") }
         val env = HashMap<String, String>()
         body.optJSONObject("env")?.let { obj -> obj.keys().forEach { k -> env[k] = obj.optString(k) } }
+        val now = System.currentTimeMillis()
+        jobs.values.removeIf { it.done && now - it.finishedAt > STALE_JOB_MS }
         val job = Job(ids.incrementAndGet())
         jobs[job.id] = job
         synchronized(this) { idle?.cancel(false); idle = null }
@@ -84,6 +90,7 @@ class WhisperService {
                 DebugLog.d(TAG) { "job ${job.id} done (error=${job.error}) device=$loadedDevice" }
                 // Still here: whatever was being tried did not stop the app.
                 saveAccel(null)
+                job.finishedAt = System.currentTimeMillis()
                 job.done = true
                 scheduleRelease()
             }
@@ -96,11 +103,9 @@ class WhisperService {
         val out = JSONObject().put("ok", true).put("done", job.done).put("reached", job.reached)
         job.status?.let { out.put("status", it) }
         loadedDevice?.let { out.put("device", it) }
-        synchronized(job.lines) {
-            val lines = JSONArray()
-            for (i in 0 until job.lines.length()) lines.put(job.lines.get(i))
-            while (job.lines.length() > 0) job.lines.remove(job.lines.length() - 1)
-            out.put("lines", lines)
+        synchronized(job) {
+            out.put("lines", job.lines)
+            job.lines = JSONArray()
         }
         if (job.done) {
             jobs.remove(job.id)
@@ -347,7 +352,7 @@ class WhisperService {
                         "piece at=${round2(base)} len=${round2(seconds)}s device=$loadedDevice took=${ms}ms speed=${round2(seconds * 1000 / ms.coerceAtLeast(1))}x threads=$threads rss=${rssMb()}MB lines=${segments.length()} " +
                             (0 until segments.length()).joinToString(" | ") { segments.getJSONArray(it).getString(2).trim() }
                     }
-                    synchronized(job.lines) {
+                    synchronized(job) {
                         for (i in 0 until segments.length()) {
                             val seg = segments.getJSONArray(i)
                             job.lines.put(JSONArray().put(round2(base + seg.getDouble(0))).put(round2(base + seg.getDouble(1))).put(seg.getString(2)))

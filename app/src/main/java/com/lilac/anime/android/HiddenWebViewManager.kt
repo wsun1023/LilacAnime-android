@@ -20,12 +20,8 @@ import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONObject
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class HiddenWebViewManager(
@@ -136,8 +132,11 @@ class HiddenWebViewManager(
         val origin: String
     )
 
-    /** An eval waiting for its result: [origin] is the frame's for a frame eval, null for the top frame's. */
-    private class PendingEval(val future: CompletableFuture<JSONObject>, val origin: String?)
+    /**
+     * An eval waiting for its result in hidden WebView [webViewId]: [origin] is the frame's for a frame eval, null for
+     * the top frame's.
+     */
+    private class PendingEval(val webViewId: Int, val future: CompletableFuture<JSONObject>, val origin: String?)
 
     private data class ManagedWebView(
         val id: Int,
@@ -146,7 +145,8 @@ class HiddenWebViewManager(
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val eventExecutor = Executors.newCachedThreadPool()
+    // Every subresource of a scraped page is an event: a few threads, not one per request (ad-heavy pages made hundreds).
+    private val eventExecutor = LocalHttp.boundedExecutor(4, "LilacWvEvent")
     private val webViews = ConcurrentHashMap<Int, ManagedWebView>()
     // Keyed by random call ids (EvalSecurity.newCallId): a frame cannot guess another frame's pending eval.
     private val pendingEvals = ConcurrentHashMap<String, PendingEval>()
@@ -173,22 +173,17 @@ class HiddenWebViewManager(
         if (port <= 0) return
         eventExecutor.execute {
             try {
-                val conn = (URL("http://127.0.0.1:$port/__lilac_wv_event").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 5000
-                    readTimeout = 5000
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                    setRequestProperty(LocalAuth.HEADER, LocalAuth.token)
-                }
-                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
-                    it.write(payload.toString())
-                }
-                conn.responseCode
-                conn.disconnect()
+                LocalHttp.postJson(port, "/__lilac_wv_event", payload.toString(), 5000)
             } catch (e: Exception) {
                 Log.w(TAG, "Event post failed: ${e.message}")
             }
+        }
+    }
+
+    /** Ends at once every eval still waiting on hidden WebView [id] (destroyed, or its renderer gone). */
+    private fun failPendingEvals(id: Int, reason: String) {
+        pendingEvals.entries.removeIf { (_, pending) ->
+            (pending.webViewId == id).also { if (it) pending.future.complete(JSONObject().put("error", reason)) }
         }
     }
 
@@ -238,6 +233,9 @@ class HiddenWebViewManager(
                         // Unhandled, a killed renderer takes the whole app process with it (see MainActivity).
                         override fun onRenderProcessGone(view: WebView?, detail: android.webkit.RenderProcessGoneDetail?): Boolean {
                             Log.w(TAG, "hidden #$id render process gone (crash: ${detail?.didCrash()})")
+                            // Out of the list too: an eval sent to a destroyed WebView would wait out its whole timeout.
+                            if (webViews[id]?.webView === view) webViews.remove(id)
+                            failPendingEvals(id, "WebView renderer gone")
                             view?.let {
                                 (it.parent as? ViewGroup)?.removeView(it)
                                 it.destroy()
@@ -455,7 +453,7 @@ class HiddenWebViewManager(
                 return JSONObject().put("error", "Frame $frameId not available")
             }
             // Only that frame's origin may answer (checked in the eval-result handler).
-            pendingEvals[callId] = PendingEval(future, frame.origin)
+            pendingEvals[callId] = PendingEval(id, future, frame.origin)
             val msg = JSONObject()
                 .put("type", "eval")
                 .put("callId", callId)
@@ -482,7 +480,7 @@ class HiddenWebViewManager(
         }
 
         // Top-frame eval via WebView.evaluateJavascript (bypasses page CSP)
-        pendingEvals[callId] = PendingEval(future, null)
+        pendingEvals[callId] = PendingEval(id, future, null)
         val quotedCode = JSONObject.quote(code)
         val quotedId = JSONObject.quote(callId)
         val wrapped = """
@@ -518,6 +516,7 @@ class HiddenWebViewManager(
         mainHandler.post {
             val managed = webViews.remove(id) ?: return@post
             DebugLog.d(TAG) { "hidden #$id destroyed" }
+            failPendingEvals(id, "WebView destroyed")
             managed.frames.clear()
             val wv = managed.webView
             try {

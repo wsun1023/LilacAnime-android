@@ -55,10 +55,13 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class MainActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "LilacMain"
+        private val DARK_BACKGROUND = Color.parseColor("#121212")
+        private val LIGHT_BACKGROUND = Color.parseColor("#F5F4F8")
     }
 
     private lateinit var rootLayout: FrameLayout
@@ -69,11 +72,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var hiddenWebViews: HiddenWebViewManager
     private lateinit var bridgeServer: NativeBridgeServer
     private lateinit var bridgeDelegate: NativeBridgeServer.Delegate
-    private val castManager by lazy { CastManager(this) { hiddenWebViews.appPort } }
+    private val castManagerLazy = lazy { CastManager(this) { hiddenWebViews.appPort } }
+    private val castManager by castManagerLazy
 
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
-    private var pendingPickerFuture: CompletableFuture<List<String>?>? = null
+    /** The file picker's answer, completed by its launcher (set on the bridge thread, taken on the main thread). */
+    private val pendingPickerFuture = AtomicReference<CompletableFuture<List<String>?>?>(null)
     private var lastBackPress = 0L
     private var askedNotificationPermission = false
     private var pendingOpenDownloads = false
@@ -85,8 +90,7 @@ class MainActivity : AppCompatActivity() {
     private val openFolderLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri: Uri? ->
-        val future = pendingPickerFuture
-        pendingPickerFuture = null
+        val future = pendingPickerFuture.getAndSet(null)
         val path = uri?.let { treePath(it) }
         if (uri != null && path == null) {
             Toast.makeText(this, "이 폴더는 쓸 수 없습니다. 휴대폰 저장공간이나 SD카드의 폴더를 골라 주세요.", Toast.LENGTH_LONG).show()
@@ -97,8 +101,7 @@ class MainActivity : AppCompatActivity() {
     private val openDocumentLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
-        val future = pendingPickerFuture
-        pendingPickerFuture = null
+        val future = pendingPickerFuture.getAndSet(null)
         if (uri == null) {
             future?.complete(null)
             return@registerForActivityResult
@@ -292,7 +295,7 @@ class MainActivity : AppCompatActivity() {
         splashView = FrameLayout(this).apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                if (themeBackground == Color.parseColor("#121212")) intArrayOf(Color.parseColor("#181520"), themeBackground)
+                if (themeBackground == DARK_BACKGROUND) intArrayOf(Color.parseColor("#181520"), themeBackground)
                 else intArrayOf(Color.WHITE, themeBackground)
             )
             layoutParams = FrameLayout.LayoutParams(
@@ -335,7 +338,7 @@ class MainActivity : AppCompatActivity() {
             // Only shown if startup fails with an error
             splashStatus = TextView(this@MainActivity).apply {
                 visibility = View.GONE
-                setTextColor(Color.parseColor(if (themeBackground == Color.parseColor("#121212")) "#D0CDD6" else "#4A4652"))
+                setTextColor(Color.parseColor(if (themeBackground == DARK_BACKGROUND) "#D0CDD6" else "#4A4652"))
                 textSize = 13f
                 gravity = Gravity.CENTER
                 layoutParams = FrameLayout.LayoutParams(
@@ -505,7 +508,7 @@ class MainActivity : AppCompatActivity() {
                 mainWebView.evaluateJavascript("window.__lilacAndroidBack ? window.__lilacAndroidBack() : false") { res ->
                     DebugLog.d(TAG) { "back: page handled=$res" }
                     if (res == "true") return@evaluateJavascript
-                    val now = System.currentTimeMillis()
+                    val now = SystemClock.elapsedRealtime()
                     if (now - lastBackPress < 2000) {
                         finish()
                     } else {
@@ -524,14 +527,15 @@ class MainActivity : AppCompatActivity() {
             return null
         }
         val future = CompletableFuture<List<String>?>()
-        pendingPickerFuture = future
+        // A picker asked for while another is open: the earlier ask ends (canceled) instead of waiting out its 5 minutes.
+        pendingPickerFuture.getAndSet(future)?.complete(null)
         runOnUiThread {
             try {
                 DebugLog.d(TAG) { "file picker open ($opts)" }
                 if (directory) openFolderLauncher.launch(null) else openDocumentLauncher.launch(arrayOf("*/*"))
             } catch (e: Exception) {
                 Log.w(TAG, "file picker failed to open", e)
-                pendingPickerFuture = null
+                pendingPickerFuture.compareAndSet(future, null)
                 future.complete(null)
             }
         }
@@ -539,7 +543,7 @@ class MainActivity : AppCompatActivity() {
             future.get(300, TimeUnit.SECONDS).also { DebugLog.d(TAG) { "file picker -> $it" } }
         } catch (e: Exception) {
             DebugLog.w(TAG, e) { "file picker gave nothing" }
-            pendingPickerFuture = null
+            pendingPickerFuture.compareAndSet(future, null)
             null
         }
     }
@@ -613,7 +617,7 @@ class MainActivity : AppCompatActivity() {
     private var createdAt = 0L
     private var isPlayerFullscreen = false
     /** The theme's background (applyTheme); in the player's fullscreen the window is black instead. */
-    private var themeBackground = Color.parseColor("#121212")
+    private var themeBackground = DARK_BACKGROUND
     private var isVideoKeepScreenOn = false
     @Volatile
     private var currentBrightnessOverride = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
@@ -689,7 +693,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyTheme(light: Boolean) {
         DebugLog.d(TAG) { "theme: ${if (light) "light" else "dark"}" }
-        val bg = if (light) Color.parseColor("#F5F4F8") else Color.parseColor("#121212")
+        val bg = if (light) LIGHT_BACKGROUND else DARK_BACKGROUND
         themeBackground = bg
         window.statusBarColor = bg
         window.navigationBarColor = bg
@@ -814,7 +818,8 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         DebugLog.d(TAG) { "onDestroy finishing=$isFinishing changingConfig=$isChangingConfigurations" }
         super.onDestroy()
-        castManager.release()
+        // Not created just to be released (it is lazy: made when the page first asks for Cast).
+        if (castManagerLazy.isInitialized()) castManager.release()
         if (isFinishing) {
             try { bridgeServer.localAiManager?.stop() } catch (_: Exception) {}
         }

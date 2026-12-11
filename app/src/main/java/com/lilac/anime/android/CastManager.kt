@@ -33,9 +33,6 @@ import com.google.android.gms.cast.framework.media.NotificationOptions
 import com.google.android.gms.cast.framework.media.RemoteMediaClient
 import com.google.android.gms.common.images.WebImage
 import org.json.JSONObject
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -74,6 +71,7 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
     private var pending: JSONObject? = null
     private var watched: RemoteMediaClient? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    @Volatile
     private var castHost: String? = null
     private var networkWatch: ConnectivityManager.NetworkCallback? = null
     private val events = Executors.newSingleThreadExecutor()
@@ -464,17 +462,7 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
         if (port <= 0 || events.isShutdown) return
         events.execute {
             try {
-                val conn = (URL("http://127.0.0.1:$port/__lilac_cast_event").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 3000
-                    readTimeout = 3000
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                    setRequestProperty(LocalAuth.HEADER, LocalAuth.token)
-                }
-                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
-                conn.responseCode
-                conn.disconnect()
+                LocalHttp.postJson(port, "/__lilac_cast_event", payload.toString(), 3000)
             } catch (e: Exception) {
                 Log.w(TAG, "event post failed: ${e.message}")
             }

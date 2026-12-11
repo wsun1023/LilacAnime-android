@@ -20,10 +20,18 @@ import java.util.UUID
 class LocalAiManager(private val appContext: Context) {
     companion object {
         private const val TAG = "LilacLocalAi"
+        private val MEDIATEK_SOC = Regex("""(?i)mt\d{4}.*""")
+        private val QUALCOMM_CODE = Regex("""(?i)\b((?:SM|QCS|SDM)\d{3,4})""")
+        private val EXYNOS_CODE = Regex("""(?i)(?:s5e|exynos|\be)(\d{4})""")
+        private val MEDIATEK_CODE = Regex("""(?i)\b(MT\d{4})""")
+        private val TENSOR_CODE = Regex("""(?i)\b(G\d)\b""")
+        // Google Tensor (Pixel): SOC_MANUFACTURER "Google", SOC_MODEL "Tensor G5"; the older ones by their codenames.
+        private val TENSOR_CODENAMES = mapOf("gs101" to "G1", "gs201" to "G2", "zuma" to "G3", "zumapro" to "G4", "laguna" to "G5")
     }
 
     private val lock = Any()
     private val workDir = File(appContext.cacheDir, "localai").apply { mkdirs() }
+    @Volatile
     private var currentRunId: String = ""
     private var currentLogFile: File? = null
     private var currentStatusFile: File? = null
@@ -63,12 +71,11 @@ class LocalAiManager(private val appContext: Context) {
                 it.contains("snapdragon", ignoreCase = true) ||
                 it.startsWith("SM", ignoreCase = true)
         }
-        // Google Tensor (Pixel): SOC_MANUFACTURER "Google", SOC_MODEL "Tensor G5"; the older ones by their codenames.
-        val tensorCodenames = mapOf("gs101" to "G1", "gs201" to "G2", "zuma" to "G3", "zumapro" to "G4", "laguna" to "G5")
+        val tensorCodenames = TENSOR_CODENAMES
         val isTensor = !isSnapdragon && (socManufacturer.equals("Google", ignoreCase = true) ||
             socTokens.any { it.contains("tensor", ignoreCase = true) || tensorCodenames.containsKey(it.lowercase()) })
         val isMediatek = !isSnapdragon && !isTensor && socTokens.any {
-            it.contains("mediatek", ignoreCase = true) || it.matches(Regex("""(?i)mt\d{4}.*"""))
+            it.contains("mediatek", ignoreCase = true) || it.matches(MEDIATEK_SOC)
         }
         val isExynos = !isSnapdragon && !hasHexagonLib && !isTensor && !isMediatek && socTokens.any {
             it.contains("exynos", ignoreCase = true) ||
@@ -91,16 +98,16 @@ class LocalAiManager(private val appContext: Context) {
         val exynosEnn = arm64 && isExynos && LlamaNative.hasExynosEnn()
         // Build.SOC_MODEL: "SM8750" on Snapdragon, "s5e9955" on Exynos (Build.HARDWARE / BOARD on older Android).
         val socCode = { pattern: Regex -> socTokens.firstNotNullOfOrNull { pattern.find(it)?.groupValues?.last()?.uppercase() } ?: "" }
-        val qualcommSoc = if (isSnapdragon || hasHexagonLib) socCode(Regex("""(?i)\b((?:SM|QCS|SDM)\d{3,4})""")) else ""
-        val exynosSoc = if (isExynos) socCode(Regex("""(?i)(?:s5e|exynos|\be)(\d{4})""")).let { if (it.isEmpty()) "" else "E$it" } else ""
+        val qualcommSoc = if (isSnapdragon || hasHexagonLib) socCode(QUALCOMM_CODE) else ""
+        val exynosSoc = if (isExynos) socCode(EXYNOS_CODE).let { if (it.isEmpty()) "" else "E$it" } else ""
         // MediaTek Dimensity (NeuroPilot) and Google Tensor (Edge TPU): LiteRT's dispatch in the APK, the NPU driver in
         // the phone's system (allowed by the <uses-native-library> the dispatch AARs declare).
-        val mediatekSoc = if (isMediatek) socCode(Regex("""(?i)\b(MT\d{4})""")) else ""
+        val mediatekSoc = if (isMediatek) socCode(MEDIATEK_CODE) else ""
         val mediatekDispatch = libDir.isNotEmpty() && File(libDir, "libLiteRtDispatch_MediaTek.so").exists()
         val mediatekNeuron = arm64 && isMediatek && LlamaNative.canLoadAny(
             "libneuronusdk_adapter.mtk.so", "libneuronusdk_adapter.9.mtk.so", "libneuron_adapter_mgvi.so")
         val tensorSoc = if (isTensor) {
-            socCode(Regex("""(?i)\b(G\d)\b""")).ifEmpty { socTokens.firstNotNullOfOrNull { tensorCodenames[it.lowercase()] } ?: "" }
+            socCode(TENSOR_CODE).ifEmpty { socTokens.firstNotNullOfOrNull { tensorCodenames[it.lowercase()] } ?: "" }
         } else ""
         val googleTensorDispatch = libDir.isNotEmpty() && File(libDir, "libLiteRtDispatch_GoogleTensor.so").exists()
         val googleTensorEdgeTpu = arm64 && isTensor && LlamaNative.canLoadAny("libedgetpu_litert.so")
