@@ -224,6 +224,14 @@ async fn fetch_blogger_posts(app: &App, blog: &str) -> Result<Vec<Post>, String>
 
 // --- Links & post ranking (communityLinks, rankCommunityPosts) -----------------------------------------------------
 
+/// "극장판", "劇場版", "The Movie": a movie's mark, which one side may carry and the other not.
+static MOVIE_MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)극장판|劇場版|(?-u:\b)(?:the[\s\u{feff}]+)?movie(?-u:\b)").unwrap());
+
+/// A title without its movie mark ("극장판 명탐정 코난: 척안의 잔상" → "명탐정 코난: 척안의 잔상").
+fn without_movie_mark(text: &str) -> String {
+    js_trim(&MOVIE_MARK.replace_all(text, " ")).to_string()
+}
+
 #[derive(Clone, Debug)]
 struct RankedMatch {
     post: Post,
@@ -306,17 +314,19 @@ fn community_links(post: &Post, episode: f64, offsets: &[f64], allow_offset: boo
 
 fn rank_community_posts(posts: &[Post], title: &str, episode: f64, original_title: &str, offsets: &[f64], asked_season: Option<u32>) -> Vec<RankedMatch> {
     static SKIP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"작업[\s\u{feff}]*중|하차").unwrap());
-    static MOVIE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)극장판|劇場版|(?-u:\b)(?:the[\s\u{feff}]+)?movie(?-u:\b)").unwrap());
     static STRIP_SEASON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[\s\u{feff}]*(?:\d+[\s\u{feff}]*기|season[\s\u{feff}]*\d+|시즌[\s\u{feff}]*\d+|\d+(?:st|nd|rd|th)[\s\u{feff}]*season)").unwrap());
 
     let file_season = asked_season.or_else(|| search_season(title, original_title));
     let season = file_season.unwrap_or(1);
-    let wanted = community_title(title);
+    // A movie asked for: its post may carry the mark or not ("명탐정 코난- 척안의 잔상 자막"), so neither side's counts.
+    let want_movie = MOVIE_MARK.is_match(title) || MOVIE_MARK.is_match(original_title);
+    let wanted = community_title(&if want_movie { without_movie_mark(title) } else { title.to_string() });
     let rank = |list: Vec<&Post>, name: &str, number: f64| -> Vec<RankedMatch> {
         let mut out: Vec<RankedMatch> = list
             .into_iter()
             .filter_map(|post| {
                 let post_title = community_post_title(&post.title);
+                let post_title = if want_movie { community_title(&without_movie_mark(&post_title)) } else { post_title };
                 let score = community_score(name, &post_title);
                 if score < 0.52 {
                     return None;
@@ -333,8 +343,7 @@ fn rank_community_posts(posts: &[Post], title: &str, episode: f64, original_titl
         out
     };
     // A movie's post is no TV episode's subtitle, unless a movie is what is asked for.
-    let want_movie = MOVIE.is_match(title) || MOVIE.is_match(original_title);
-    let usable: Vec<&Post> = posts.iter().filter(|p| !SKIP.is_match(&p.title) && (want_movie || !MOVIE.is_match(&p.title))).collect();
+    let usable: Vec<&Post> = posts.iter().filter(|p| !SKIP.is_match(&p.title) && (want_movie || !MOVIE_MARK.is_match(&p.title))).collect();
     let direct_in: Vec<&Post> = usable.iter().copied().filter(|p| community_seasons(&community_post_title(&p.title)).contains(&season)).collect();
     let direct = rank(direct_in, &wanted, episode);
     if !direct.is_empty() || season < 2 {
@@ -1043,7 +1052,6 @@ async fn tistory_posts(app: &App, origin: &str, subject: &str, extra_queries: &[
     static RSS_TITLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<title[^>]*>(?:<!\[CDATA\[([\s\S]*?)\]\]>|([\s\S]*?))</title>").unwrap());
     static SERIES_TAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[\s\u{feff}]*(?:\d+[\s\u{feff}]*기|season[\s\u{feff}]*\d+|시즌[\s\u{feff}]*\d+)[\s\u{feff}]*$").unwrap());
     static POST_HREF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:https?://[^/]+)?/(?:entry/([^/?#]+)|\d+)$").unwrap());
-    static CUT_EP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^.*?\d+[\s\u{feff}]*(?:화|회|편)(?:[\s\u{feff}]*\((?:끝|완|完)\)|[\s\u{feff}]*-끝-)?").unwrap());
     static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\u{feff}]+").unwrap());
 
     let mut posts: indexmap::IndexMap<String, Post> = indexmap::IndexMap::new();
@@ -1090,7 +1098,8 @@ async fn tistory_posts(app: &App, origin: &str, subject: &str, extra_queries: &[
     let wanted = [community_title(subject), community_title(&series)];
     let mut categories: HashMap<String, f64> = HashMap::new();
     let mut queries: Vec<String> = Vec::new();
-    for q in [subject.to_string(), series].into_iter().chain(extra_queries.iter().cloned()) {
+    let unmarked = without_movie_mark(subject);
+    for q in [subject.to_string(), series, unmarked].into_iter().chain(extra_queries.iter().cloned()) {
         if !q.is_empty() && !queries.contains(&q) {
             queries.push(q);
         }
@@ -1107,9 +1116,7 @@ async fn tistory_posts(app: &App, origin: &str, subject: &str, extra_queries: &[
                 if c.get(1).is_some_and(|m| m.as_str() == "post") {
                     continue;
                 }
-                let text = js_trim(&SPACES.replace_all(&a.text().collect::<String>(), " ")).to_string();
-                let cut = CUT_EP.find(&text).map(|m| m.as_str().to_string()).unwrap_or_else(|| text.chars().take(80).collect());
-                add(&mut posts, href, &cut);
+                add(&mut posts, href, &tistory_search_title(&a));
             }
         }
         for a in doc.select(&cat_sel) {
@@ -1145,6 +1152,19 @@ async fn tistory_posts(app: &App, origin: &str, subject: &str, extra_queries: &[
     posts.into_values().collect()
 }
 
+/// A Tistory search result's post title. Tistory marks the link with it (data-tiara-name); the link's text runs the
+/// summary on ("…2기 자막 1.수정 마음대로…"), whose numbers read as episodes, so it is cut after the episode, else at 80
+/// characters.
+fn tistory_search_title(a: &scraper::ElementRef) -> String {
+    static CUT_EP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^.*?\d+[\s\u{feff}]*(?:화|회|편)(?:[\s\u{feff}]*\((?:끝|완|完)\)|[\s\u{feff}]*-끝-)?").unwrap());
+    static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\u{feff}]+").unwrap());
+    if let Some(name) = ["data-tiara-name", "data-tiara-copy"].iter().find_map(|k| a.value().attr(k)).map(str::trim).filter(|t| !t.is_empty()) {
+        return js_trim(&SPACES.replace_all(name, " ")).to_string();
+    }
+    let text = js_trim(&SPACES.replace_all(&a.text().collect::<String>(), " ")).to_string();
+    CUT_EP.find(&text).map(|m| m.as_str().to_string()).unwrap_or_else(|| text.chars().take(80).collect())
+}
+
 fn anissia_nickname(page_title: &str, subject: &str) -> String {
     static HEAD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(.*?\S)[\s\u{feff}]*\d+[\s\u{feff}]*(?:화|회|편)").unwrap());
     static CLEAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+[\s\u{feff}]*(?:화|회|편)?|\((?:끝|완|完)\)|完|자막|-끝-").unwrap());
@@ -1154,8 +1174,14 @@ fn anissia_nickname(page_title: &str, subject: &str) -> String {
     if js_len(&name) >= 2 && community_score(&community_title(subject), &name) < 0.52 { name } else { String::new() }
 }
 
+/// A post page's title without the blog's name after it ("작품 3화 - 블로그", "작품 | 블로그", "작품 :: 블로그"). Only a separator with spaces
+/// on both sides goes: "명탐정 코난- 척안의 잔상 자막" and "작품: 부제" are the post's own title.
+fn linked_page_title(raw: &str) -> String {
+    static SUFFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\u{feff}]+(?:[-|:]|::)[\s\u{feff}]+[^-|:]*$").unwrap());
+    js_trim(&SUFFIX.replace(raw, "")).to_string()
+}
+
 async fn anissia_linked_post(app: &App, url: &str, subject: &str, origin: &str) -> Option<Post> {
-    static SUFFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\u{feff}]*[-|:][\s\u{feff}]*[^-|:]*$").unwrap());
     let html_v = provider_fetch(app, url, false, Some(&format!("{origin}/"))).await.ok()?;
     let html = js_text(&html_v);
     let doc = Html::parse_document(&html);
@@ -1169,7 +1195,7 @@ async fn anissia_linked_post(app: &App, url: &str, subject: &str, origin: &str) 
         .filter(|s| !s.is_empty())
         .or_else(|| doc.select(&title_sel).next().map(|t| t.text().collect::<String>()))
         .unwrap_or_default();
-    let page_title = js_trim(&SUFFIX.replace(&raw, "")).to_string();
+    let page_title = linked_page_title(&raw);
     let full = js_trim(&format!("{subject} {page_title}")).to_string();
     Some(Post { url: url.to_string(), title: full, page_title, html, log_no: String::new() })
 }
@@ -1263,7 +1289,8 @@ async fn naver_posts(app: &App, blog_id: &str, subject: &str, extra_queries: &[S
     }
     let series = js_trim(&SERIES_TAIL.replace(subject, "")).to_string();
     let mut queries: Vec<String> = Vec::new();
-    for q in [subject.to_string(), series].into_iter().chain(extra_queries.iter().cloned()) {
+    let unmarked = without_movie_mark(subject);
+    for q in [subject.to_string(), series, unmarked].into_iter().chain(extra_queries.iter().cloned()) {
         if !q.is_empty() && !queries.contains(&q) {
             queries.push(q);
         }
@@ -1309,6 +1336,32 @@ async fn find_community_subtitle(app: &Arc<App>, source: &str, title: &str, epis
         }
     }
     Err(last_error.unwrap_or_else(|| format!("{label} 자막 게시물을 찾지 못했습니다.")))
+}
+
+/// The listed posts of a Tistory or Naver blog worth opening for an episode, at most four: titled with the episode
+/// (or, in a later season numbered on from the last, with episode + an earlier season's count) first, then a series'
+/// one post titled without episodes ("뒤에 있는 카무이 씨 자막", "…2기 자막") whose links say which episodes it has.
+/// Each names the work (a movie with or without its mark).
+fn tistory_likely_posts(listed: Vec<Post>, subject: &str, title: &str, episode: f64, season: u32, offsets: &[f64]) -> Vec<Post> {
+    static BASE_TAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[\s\u{feff}]*(?:\d+[\s\u{feff}]*기|season[\s\u{feff}]*\d+|시즌[\s\u{feff}]*\d+)[\s\u{feff}]*$").unwrap());
+    let base = |v: &str| BASE_TAIL.replace(&community_title(&without_movie_mark(v)), "").into_owned();
+    let (base_subj, base_title) = (base(subject), base(title));
+    let mut numbered: Vec<Post> = Vec::new();
+    let mut series: Vec<Post> = Vec::new();
+    for post in listed {
+        let pt = community_post_title(&post.title);
+        if community_score(&base_subj, &base(&pt)).max(community_score(&base_title, &base(&pt))) < 0.52 {
+            continue;
+        }
+        let eps = community_post_episodes(&post.title);
+        let seasons = community_seasons(&pt);
+        if (seasons.contains(&season) && eps.has(episode)) || (season > 1 && community_season(&pt).is_none() && offsets.iter().any(|&off| eps.has(episode + off))) {
+            numbered.push(post);
+        } else if !eps.any() && seasons.contains(&season) {
+            series.push(post);
+        }
+    }
+    numbered.into_iter().chain(series).take(4).collect()
 }
 
 /// What a search of one blog found: the subtitle, or nothing (`closed`: the post the address names could not be
@@ -1360,7 +1413,6 @@ async fn find_in_blog(app: &Arc<App>, source: &str, website: &str, subject: &str
 async fn scan_blog(app: &Arc<App>, website: &str, subject: &str, title: &str, episode: f64, original_title: &str, offsets: &[f64], asked_season: Option<u32>) -> BlogScan {
     static PAREN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\([^)]*\)").unwrap());
     static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\u{feff}]+").unwrap());
-    static BASE_TAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[\s\u{feff}]*(?:\d+[\s\u{feff}]*기|season[\s\u{feff}]*\d+|시즌[\s\u{feff}]*\d+)[\s\u{feff}]*$").unwrap());
     static NICK_EP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\s\u{feff}]*(\d{1,3})").unwrap());
 
     let Ok(parsed_url) = url::Url::parse(website) else { return BlogScan::default() };
@@ -1458,20 +1510,7 @@ async fn scan_blog(app: &Arc<App>, website: &str, subject: &str, title: &str, ep
                 post
             })
             .collect();
-        let base = |v: &str| BASE_TAIL.replace(&community_title(v), "").into_owned();
-        let (base_subj, base_title) = (base(subject), base(title));
-        let mut likely: Vec<Post> = listed
-            .into_iter()
-            .filter(|post| {
-                let pt = community_post_title(&post.title);
-                let post_season = community_season(&pt);
-                let eps = community_post_episodes(&post.title);
-                let numbered = (community_seasons(&pt).contains(&season) && eps.has(episode))
-                    || (season > 1 && post_season.is_none() && offsets.iter().any(|&off| eps.has(episode + off)));
-                numbered && community_score(&base_subj, &pt).max(community_score(&base_title, &pt)) >= 0.52
-            })
-            .take(4)
-            .collect();
+        let mut likely = tistory_likely_posts(listed, subject, title, episode, season, offsets);
         let fetched_html = futures_util::future::join_all(likely.iter().map(|post| {
             let (naver, origin, url, log_no) = (naver.clone(), origin.clone(), post.url.clone(), post.log_no.clone());
             async move {
@@ -2247,6 +2286,85 @@ pub async fn find_download_subtitle(app: &Arc<App>, job: &Value, stream: Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Tistory post the way nezumi99.tistory.com writes them: one post for the whole series, titled without an
+    /// episode ("…2기 자막"), the files zipped by episode range ("여성향 모브2 3-12.Zip", size under the name).
+    fn tistory_series_post(title: &str, files: &[&str]) -> Post {
+        let html = files
+            .iter()
+            .map(|f| format!(r#"<figure class="fileblock"><a href="https://blog.kakaocdn.net/dna/x/{}?credential=a&attach=1&knm=tfile.zip"><div class="filename"><span class="name">{f}</span></div><div class="size">0.10MB</div></a></figure>"#, enc(f)))
+            .collect::<String>();
+        Post { title: title.into(), url: "https://nezumi99.tistory.com/1".into(), html, page_title: String::new(), log_no: String::new() }
+    }
+
+    fn ranked(posts: &[Post], title: &str, episode: f64, offsets: &[f64], season: Option<u32>) -> Vec<(f64, String)> {
+        rank_community_posts(posts, title, episode, "", offsets, season)
+            .into_iter()
+            .map(|m| (m.episode, m.link_info.iter().filter(|l| !l.font).map(|l| l.label.clone()).collect::<Vec<_>>().join(" + ")))
+            .collect()
+    }
+
+    #[test]
+    fn series_post_files_by_episode_range() {
+        let mob = tistory_series_post("여성향 게임 세계는 모브에게 가혹한 세계입니다 2기 자막", &["여성향 모브2 3-12.Zip", "여성향 모브2 1-2.zip"]);
+        let mob_title = "여성향 게임 세계는 모브에게 가혹한 세계입니다 2기";
+        assert_eq!(ranked(std::slice::from_ref(&mob), mob_title, 1.0, &[12.0], Some(2)), vec![(1.0, "여성향 모브2 1-2.zip0.10MB".to_string())]);
+        assert_eq!(ranked(std::slice::from_ref(&mob), mob_title, 7.0, &[12.0], Some(2)), vec![(7.0, "여성향 모브2 3-12.Zip0.10MB".to_string())]);
+        assert!(ranked(std::slice::from_ref(&mob), mob_title, 13.0, &[12.0], Some(2)).is_empty(), "no file has episode 13");
+        // Season 3 numbered on from season 2: episode 1 is the 25th.
+        let her = tistory_series_post("너를 너무너무너무너무 좋아하는100명의 그녀 3기 자막", &["100 그녀3 25-36.zip"]);
+        assert_eq!(ranked(&[her], "너를 너무너무너무너무 좋아하는 100명의 그녀 3기", 1.0, &[12.0, 24.0], Some(3))[0].0, 25.0);
+        let kamui = tistory_series_post("뒤에 있는 카무이 씨 자막", &["카무이씨 1-12.Zip"]);
+        assert_eq!(ranked(&[kamui], "뒤에 있는 카무이 씨", 4.0, &[], None)[0].0, 4.0);
+    }
+
+    #[test]
+    fn movie_post_with_or_without_its_mark() {
+        let conan = tistory_series_post("명탐정 코난- 척안의 잔상 자막", &["척안의 잔상.Zip"]);
+        for title in ["명탐정 코난: 척안의 잔상", "극장판 명탐정 코난: 척안의 잔상"] {
+            assert_eq!(ranked(std::slice::from_ref(&conan), title, 1.0, &[], None).len(), 1, "{title}");
+        }
+        let marked = tistory_series_post("극장판 명탐정 코난 척안의 잔상 자막", &["척안의 잔상.Zip"]);
+        assert_eq!(ranked(&[marked], "명탐정 코난: 척안의 잔상", 1.0, &[], None).len(), 0, "a movie's post is no TV episode's");
+    }
+
+    #[test]
+    fn tistory_opens_numbered_posts_then_the_series_post() {
+        let post = |title: &str, url: &str| Post { title: title.into(), url: url.into(), html: String::new(), page_title: String::new(), log_no: String::new() };
+        let listed = vec![
+            post("여성향 게임 세계는 모브에게 가혹한 세계입니다 2기 자막", "/117"),
+            post("여성향 게임 세계는 모브에게 가혹한 세계입니다 2기 5화", "/90"),
+            post("여성향 게임 세계는 모브에게 가혹한 세계입니다 자막", "/20"),
+            post("뒤에 있는 카무이 씨 자막", "/122"),
+        ];
+        let urls = |v: Vec<Post>| v.into_iter().map(|p| p.url).collect::<Vec<_>>();
+        let subj = "여성향 게임 세계는 모브에게 가혹한 세계입니다 2기";
+        // The 5th episode's own post first, then season 2's series post; season 1's post and another work's are not opened.
+        assert_eq!(urls(tistory_likely_posts(listed.clone(), subj, subj, 5.0, 2, &[12.0])), vec!["/90", "/117"]);
+        assert_eq!(urls(tistory_likely_posts(listed.clone(), subj, subj, 6.0, 2, &[12.0])), vec!["/117"]);
+        let movie = vec![post("명탐정 코난- 척안의 잔상 자막", "/38"), post("극장판 후토탐정: 가면라이더 스컬의 초상 자막", "/94")];
+        assert_eq!(urls(tistory_likely_posts(movie, "극장판 명탐정 코난: 척안의 잔상", "극장판 명탐정 코난: 척안의 잔상", 1.0, 1, &[])), vec!["/38"]);
+    }
+
+    #[test]
+    fn linked_post_title_keeps_its_own_dash() {
+        assert_eq!(linked_page_title("명탐정 코난- 척안의 잔상 자막"), "명탐정 코난- 척안의 잔상 자막");
+        assert_eq!(linked_page_title("Re:제로부터 시작하는 이세계 생활 3기 5화"), "Re:제로부터 시작하는 이세계 생활 3기 5화");
+        assert_eq!(linked_page_title("작품 3화 - 자막 블로그"), "작품 3화");
+        assert_eq!(linked_page_title("작품 3화 | 자막 블로그"), "작품 3화");
+        assert_eq!(linked_page_title("작품 3화 :: 자막 블로그"), "작품 3화");
+        assert_eq!(linked_page_title("작품 3화 : 자막 블로그"), "작품 3화");
+    }
+
+    #[test]
+    fn tistory_search_result_title_without_its_summary() {
+        let html = r#"<a href="/38" class="link-article" data-tiara-name="명탐정 코난- 척안의 잔상 자막"><strong class="title">명탐정 코난- 척안의 잔상 자막</strong><p class="summary">1.수정 마음대로 하셔도 됩니다2.수정하신분 본인 출처</p></a>
+            <a href="/5">작품 12화 자막 1.수정 마음대로 하셔도 됩니다</a>"#;
+        let doc = Html::parse_fragment(html);
+        let sel = Selector::parse("a").unwrap();
+        let titles: Vec<String> = doc.select(&sel).map(|a| tistory_search_title(&a)).collect();
+        assert_eq!(titles, vec!["명탐정 코난- 척안의 잔상 자막", "작품 12화"]);
+    }
 
     #[test]
     fn naver_linked_post_titled_as_the_work_is_ranked() {
