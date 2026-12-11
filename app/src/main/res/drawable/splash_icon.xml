@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The launch screen's logo. Android masks it to a circle two thirds the icon's size, which would cut the ends of
+     "LiLac" off the square launcher picture; inset 21% on each side, the whole of it fits inside that circle. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@mipmap/ic_launcher"
+    android:inset="21%" />

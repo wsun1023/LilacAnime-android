@@ -17,6 +17,8 @@ import android.provider.DocumentsContract
 import android.os.Build
 import android.os.SystemClock
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Log
@@ -46,6 +48,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -69,6 +72,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var mainWebView: WebView
     private lateinit var splashView: FrameLayout
     private lateinit var splashStatus: TextView
+    /** The system launch screen stays up while this is true: until the page has loaded, startup failed or 6 s passed. */
+    @Volatile private var holdLaunchScreen = true
     private lateinit var hiddenWebViews: HiddenWebViewManager
     private lateinit var bridgeServer: NativeBridgeServer
     private lateinit var bridgeDelegate: NativeBridgeServer.Delegate
@@ -119,7 +124,17 @@ class MainActivity : AppCompatActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
+        // One launch screen from the tap to the page: the system's (its colour is the page's background) stays up while
+        // the server starts and the page loads, then fades into the page. Before, the system's icon screen gave way to the
+        // logo overlay below, a second, different screen. The overlay is still there behind it, for a startup error's
+        // message and for a slow start (the launch screen gives way to it after 6 s).
+        val launchScreen = installSplashScreen()
+        launchScreen.setKeepOnScreenCondition { holdLaunchScreen }
+        launchScreen.setOnExitAnimationListener { screen ->
+            screen.view.animate().alpha(0f).setDuration(200L).withEndAction { screen.remove() }.start()
+        }
         super.onCreate(savedInstanceState)
+        Handler(Looper.getMainLooper()).postDelayed({ releaseLaunchScreen() }, 6000L)
 
         // Edge to edge on every version (Android 15 forces it anyway): the bars, the cutout and the keyboard are kept clear by
         // the root's padding (the insets listener below), so in fullscreen the video can reach the camera cutout's side too.
@@ -272,7 +287,12 @@ class MainActivity : AppCompatActivity() {
                     super.onPageFinished(view, url)
                     DebugLog.i("LilacWeb") { "page finished: $url (${SystemClock.elapsedRealtime() - createdAt} ms after onCreate)" }
                     if (url != null && url.startsWith("http://127.0.0.1:")) {
-                        if (splashView.visibility == View.VISIBLE) {
+                        if (holdLaunchScreen) {
+                            // The launch screen still covers it: the overlay goes at once, and the launch screen fades
+                            // straight into the page.
+                            splashView.visibility = View.GONE
+                            releaseLaunchScreen()
+                        } else if (splashView.visibility == View.VISIBLE) {
                             splashView.animate()
                                 .alpha(0f)
                                 .setDuration(220L)
@@ -417,6 +437,7 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     splashStatus.text = "오류: $err"
                     splashStatus.visibility = View.VISIBLE
+                    releaseLaunchScreen()
                 }
             }
 
@@ -487,6 +508,7 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread {
                         splashStatus.text = "시작 실패: 앱 서버를 열지 못했습니다."
                         splashStatus.visibility = View.VISIBLE
+                        releaseLaunchScreen()
                     }
                 }
             } catch (e: Exception) {
@@ -494,9 +516,15 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     splashStatus.text = "시작 실패: ${e.message}"
                     splashStatus.visibility = View.VISIBLE
+                    releaseLaunchScreen()
                 }
             }
         }, "LilacBootThread").start()
+    }
+
+    /** Lets the system launch screen go (it is checked every frame): into the page, or onto the overlay with its message. */
+    private fun releaseLaunchScreen() {
+        holdLaunchScreen = false
     }
 
     private fun setupBackHandler() {

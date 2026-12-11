@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The launch screen's colour: the page's own background (dark theme), so the screen fades into the page. -->
+    <color name="splash_background">#121212</color>
+</resources>
