@@ -87,6 +87,16 @@ body.glass .player-settings .episode-pick.current{
   box-shadow:inset 0 1px 0 rgba(255,255,255,.22),inset 0 0 0 1px rgba(255,255,255,.08);
 }
 :root.android body.glass .player-settings{border-radius:24px !important}
+/* Android는 재생 중인 영상을 웹 화면과 따로(아래에) 그릴 때가 있어, 그 위의 backdrop-filter는 영상이 아니라
+   검은 빈 곳을 흐린다. 그러면 가운데 버튼이 유리 위에 어두운 불투명 원이 겹친 것처럼 보인다.
+   작은 원 버튼은 흐림 없이 반투명 채움·광택·테두리만으로 유리를 그린다. */
+:root.android body.glass .player-center :is(.player-episode,.player-skip){
+  background-color:rgba(255,255,255,.14);
+  background-image:linear-gradient(180deg,rgba(255,255,255,.26),rgba(255,255,255,.03) 55%,rgba(255,255,255,.08));
+  box-shadow:0 6px 18px rgba(0,0,0,.22),inset 0 1px 0 rgba(255,255,255,.50),inset 0 0 0 1px rgba(255,255,255,.22);
+  -webkit-backdrop-filter:none;
+  backdrop-filter:none;
+}
 
 /* Library tabs: one glass track with a bead under the chosen tab. */
 body.glass .library-tabs{border-bottom:0}
