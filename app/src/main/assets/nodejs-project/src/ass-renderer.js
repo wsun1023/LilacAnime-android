@@ -11,6 +11,13 @@ let generation = 0;
 // outline and shadow times the setting. The file's own styles are kept to scale from, so changes never add up.
 let scale = 1, baseStyles = null;
 
+// The height libass draws at: the video's own (a 720p stream's subtitles at 720), never under 720 nor over 1080.
+// JASSUB's own choice is the screen's full height (1440~1600 px on QHD phones and tablets): every changed frame of an
+// animated sign, a karaoke line or a blurred border then cost up to four times the pixels, for text sharper than the
+// picture under it, and the phone ran hot.
+const MIN_RENDER_HEIGHT = 720, MAX_RENDER_HEIGHT = 1080;
+const renderHeightFor = video => Math.max(MIN_RENDER_HEIGHT, Math.min(MAX_RENDER_HEIGHT, video.videoHeight || MAX_RENDER_HEIGHT));
+
 async function release(active, url) {
   if (url) URL.revokeObjectURL(url);
   if (active) { try { await active.destroy(); } catch { /* already gone */ } }
@@ -57,7 +64,7 @@ async function aliasedContent(subUrl, aliases) {
 async function attach(video, { subUrl, fonts = [], fontAliases = {}, defaultFont = null, offsetMs = 0, visible = true, fontScale = 1 } = {}) {
   await destroy();
   const token = generation;
-  const options = { video, subUrl, fonts: [...fonts], queryFonts: 'local' };
+  const options = { video, subUrl, fonts: [...fonts], queryFonts: 'local', maxRenderHeight: renderHeightFor(video) };
   let url = null, family = '';
   if (defaultFont?.data && defaultFont.family) {
     url = URL.createObjectURL(new Blob([defaultFont.data], { type: 'font/ttf' }));
@@ -81,6 +88,9 @@ async function attach(video, { subUrl, fonts = [], fontAliases = {}, defaultFont
   created._getElementBoundingBox = (element, width, height) => element === video && video.style.objectFit === 'fill'
     ? { x: element.offsetLeft, y: element.offsetTop, width: element.clientWidth, height: element.clientHeight }
     : originalBounds(element, width, height);
+  // The cap follows the video: a new stream (another quality) can have another height.
+  const originalSize = created._computeRenderSize.bind(created);
+  created._computeRenderSize = (width, height) => { created.maxRenderHeight = renderHeightFor(video); return originalSize(width, height); };
   instance = created; fontUrl = url;
   try { await created.ready; if (token === generation) await created.resize(); } catch (error) { if (token === generation) { instance = null; fontUrl = null; } await release(created, url); throw error; }
   if (token !== generation) { await release(created, url); return false; }
