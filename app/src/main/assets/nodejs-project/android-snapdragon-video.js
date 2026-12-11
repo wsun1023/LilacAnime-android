@@ -33,6 +33,8 @@
   const SHARPNESS = { gsr: { sharpness: 2.0, threshold: 8 / 255 }, 'gsr-sharp': { sharpness: 2.6, threshold: 4 / 255 } };
   const upscaleMode = () => Object.hasOwn(UPSCALE, localStorage.getItem('playerSdUpscale')) ? localStorage.getItem('playerSdUpscale') : 'off';
   const interpOn = () => localStorage.getItem('playerSdInterp') === 'true';
+  const dedupPref = () => localStorage.getItem('playerSdDedup') === 'true';
+  const dedupOn = () => interpOn() && dedupPref();
   const enabled = () => localStorage.getItem('playerSnapdragon') === 'true';
   const mode = () => !enabled() ? 'off' : upscaleMode() !== 'off' ? upscaleMode() : interpOn() ? 'interp' : 'off';
   // Anime4K (src/anime4k.js) is kept off while this is on: its mode is put aside and given back when this is turned off.
@@ -44,8 +46,8 @@
 
   // --- Shaders -----------------------------------------------------------------------------------------------------
   const VS = `#version 300 es
-in vec2 p; out highp vec2 uv;
-void main() { uv = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }`;
+in vec2 p; uniform float flipY; out highp vec2 uv;
+void main() { vec2 q = p * 0.5 + 0.5; uv = vec2(q.x, flipY > 0.5 ? 1.0 - q.y : q.y); gl_Position = vec4(p, 0.0, 1.0); }`;
   // Copy (bilinear), for a picture not enlarged.
   const BLIT = `#version 300 es
 precision mediump float; uniform sampler2D src; in highp vec2 uv; out vec4 o;
@@ -56,8 +58,8 @@ void main() { o = vec4(texture(src, uv).rgb, 1.0); }`;
 precision mediump float; precision highp int;
 uniform highp vec4 ViewportInfo; uniform mediump sampler2D ps0; uniform float EdgeThreshold; uniform float EdgeSharpness;
 in highp vec2 uv; out vec4 o;
-float G(ivec2 c) { ivec2 s = textureSize(ps0, 0); return texelFetch(ps0, clamp(c, ivec2(0), s - 1), 0).g; }
-vec4 gather4(ivec2 b) { return vec4(G(b + ivec2(0, 1)), G(b + ivec2(1, 1)), G(b + ivec2(1, 0)), G(b)); }
+float G(ivec2 c, ivec2 maxC) { return texelFetch(ps0, clamp(c, ivec2(0), maxC), 0).g; }
+vec4 gather4(ivec2 b, ivec2 maxC) { return vec4(G(b + ivec2(0, 1), maxC), G(b + ivec2(1, 1), maxC), G(b + ivec2(1, 0), maxC), G(b, maxC)); }
 float fastLanczos2(float x) { float wA = x - 4.0; float wB = x * wA - wA; wA *= wA; return wB * wA; }
 vec2 weightY(float dx, float dy, float c, float stdv) {
   float x = ((dx * dx) + (dy * dy)) * 0.55 + clamp(abs(c) * stdv, 0.0, 1.0);
@@ -65,23 +67,24 @@ vec2 weightY(float dx, float dy, float c, float stdv) {
 }
 void main() {
   vec4 color; color.xyz = textureLod(ps0, uv, 0.0).xyz;
+  ivec2 maxC = ivec2(ViewportInfo.zw) - 1;
   highp vec2 imgCoord = uv * ViewportInfo.zw + vec2(-0.5, 0.5);
   highp vec2 imgCoordPixel = floor(imgCoord);
   ivec2 b = ivec2(imgCoordPixel) - 1;
   vec2 pl = imgCoord - imgCoordPixel;
-  vec4 left = gather4(b);
+  vec4 left = gather4(b, maxC);
   float edgeVote = abs(left.z - left.y) + abs(color.g - left.y) + abs(color.g - left.z);
   if (edgeVote > EdgeThreshold) {
-    vec4 right = gather4(b + ivec2(2, 0));
+    vec4 right = gather4(b + ivec2(2, 0), maxC);
     vec4 upDown;
-    upDown.xy = gather4(b + ivec2(1, -1)).wz;
-    upDown.zw = gather4(b + ivec2(1, 1)).yx;
+    upDown.xy = gather4(b + ivec2(1, -1), maxC).wz;
+    upDown.zw = gather4(b + ivec2(1, 1), maxC).yx;
     float mean = (left.y + left.z + right.x + right.w) * 0.25;
     left -= vec4(mean); right -= vec4(mean); upDown -= vec4(mean);
     color.w = color.g - mean;
     float sum = abs(left.x) + abs(left.y) + abs(left.z) + abs(left.w) + abs(right.x) + abs(right.y) + abs(right.z) + abs(right.w)
       + abs(upDown.x) + abs(upDown.y) + abs(upDown.z) + abs(upDown.w);
-    float stdv = 2.181818 / sum;
+    float stdv = 2.181818 / max(sum, 1e-4);
     vec2 aWY = weightY(pl.x, pl.y + 1.0, upDown.x, stdv);
     aWY += weightY(pl.x - 1.0, pl.y + 1.0, upDown.y, stdv);
     aWY += weightY(pl.x - 1.0, pl.y - 2.0, upDown.z, stdv);
@@ -105,151 +108,245 @@ void main() {
 }`;
   // Luma at a quarter of the size (a 4×4 box from four bilinear taps); from an RGB frame or from a luma level.
   const DOWN = `#version 300 es
-precision mediump float; uniform sampler2D src; uniform vec2 srcTexel; uniform bool rgb; out vec4 o;
-float L(vec2 at) { vec4 c = texture(src, at); return rgb ? dot(c.rgb, vec3(0.299, 0.587, 0.114)) : c.r; }
+precision mediump float; uniform sampler2D src; uniform highp vec2 srcTexel; uniform bool rgb; out vec4 o;
+float L(highp vec2 at) { vec4 c = texture(src, at); return rgb ? dot(c.rgb, vec3(0.299, 0.587, 0.114)) : c.r; }
 void main() {
-  vec2 center = gl_FragCoord.xy * 4.0 * srcTexel;
+  highp vec2 center = gl_FragCoord.xy * 4.0 * srcTexel;
   o = vec4(0.25 * (L(center + vec2(-1.0, -1.0) * srcTexel) + L(center + vec2(1.0, -1.0) * srcTexel)
     + L(center + vec2(-1.0, 1.0) * srcTexel) + L(center + vec2(1.0, 1.0) * srcTexel)), 0.0, 0.0, 1.0);
 }`;
   // Luma at half the size (a 2×2 box: one bilinear tap between four pixels). The pyramid: frame → 1/2 → 1/4 (this
   // again) → 1/16 (DOWN).
   const DOWN2 = `#version 300 es
-precision mediump float; uniform sampler2D src; uniform vec2 srcTexel; uniform bool rgb; out vec4 o;
+precision mediump float; uniform sampler2D src; uniform highp vec2 srcTexel; uniform bool rgb; out vec4 o;
 void main() { vec4 c = texture(src, gl_FragCoord.xy * 2.0 * srcTexel); o = vec4(rgb ? dot(c.rgb, vec3(0.299, 0.587, 0.114)) : c.r, 0.0, 0.0, 1.0); }`;
-  // Motion search. Offsets d are where the previous frame's content is: curr(p) ≈ prev(p + d). The match cost of a
-  // window is its mean absolute luma difference, plus a little per pixel of offset so flat areas stay still.
-  const SEARCH_COMMON = `#version 300 es
-precision highp float; precision highp int;
+  // 4×4 tile diff summary on 1/16 luma (prev keyframe vs incoming frame) to detect repeated anime frames (12fps/8fps).
+  // R = scaled tile mean diff (×4), G = scaled tile max diff (×2) so localized changes (mouths, blinks) are preserved.
+  const DIFF_REDUCE = `#version 300 es
+precision mediump float;
 uniform sampler2D prevL; uniform sampler2D currL; out vec4 o;
-float C(ivec2 c) { ivec2 s = textureSize(currL, 0); return texelFetch(currL, clamp(c, ivec2(0), s - 1), 0).r; }
-float P(ivec2 c) { ivec2 s = textureSize(prevL, 0); return texelFetch(prevL, clamp(c, ivec2(0), s - 1), 0).r; }`;
-  // At 1/16 scale (one cell per 16×16 pixels): every offset within ±4 cells (±64 pixels), and ±1 around this cell's
-  // vector from the frame before (a pan keeps going, however fast). 3×3 window.
+void main() {
+  highp vec2 tile = floor(gl_FragCoord.xy) * 0.25;
+  float sum = 0.0, mx = 0.0;
+  for (int y = 0; y < 6; y++) for (int x = 0; x < 6; x++) {
+    highp vec2 uv = tile + (vec2(float(x), float(y)) + 0.5) * (0.25 / 6.0);
+    float d = abs(texture(currL, uv).r - texture(prevL, uv).r);
+    sum += d; mx = max(mx, d);
+  }
+  o = vec4(clamp(sum * (4.0 / 36.0), 0.0, 1.0), clamp(mx * 2.0, 0.0, 1.0), 0.0, 1.0);
+}`;
+  // Motion search (FP16 ALU on Adreno, hardware CLAMP_TO_EDGE via texture(), cached curr patch, static-block early exit).
+  // Offsets d are where the previous frame's content is: curr(p) ≈ prev(p + d).
+  const SEARCH_COMMON = `#version 300 es
+precision mediump float; precision highp int;
+uniform sampler2D prevL; uniform sampler2D currL; uniform highp vec2 invSize; out vec4 o;`;
+  // At 1/16 scale (one cell per 16×16 pixels): 2-step hierarchical search (stride 2 over ±4, then ±1 around best) plus
+  // the temporal vector. Static cells exit immediately after testing (0, 0).
   const SEARCH_COARSE = `${SEARCH_COMMON}
-uniform sampler2D temporal; uniform bool useTemporal;
-float cost(ivec2 p, ivec2 d) {
-  float s = 0.0;
-  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) s += abs(C(p + ivec2(x, y)) - P(p + d + ivec2(x, y)));
-  return s / 9.0 + 0.0015 * float(abs(d.x) + abs(d.y));
+uniform sampler2D temporal; uniform ivec2 tempMax; uniform bool useTemporal;
+float sad(highp vec2 p0, vec2 d, float c[9]) {
+  float s = 0.0; int k = 0;
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+    s += abs(c[k++] - texture(prevL, p0 + (d + vec2(float(x), float(y))) * invSize).r);
+  }
+  return s * (1.0 / 9.0);
 }
+float cost(highp vec2 p0, vec2 d, float c[9]) { return sad(p0, d, c) + 0.0015 * (abs(d.x) + abs(d.y)); }
 void main() {
-  ivec2 p = ivec2(gl_FragCoord.xy); ivec2 bv = ivec2(0); float best = cost(p, bv);
-  for (int dy = -4; dy <= 4; dy++) for (int dx = -4; dx <= 4; dx++) { ivec2 d = ivec2(dx, dy); float s = cost(p, d); if (s < best) { best = s; bv = d; } }
+  highp vec2 p0 = gl_FragCoord.xy * invSize;
+  float c[9]; int k = 0;
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) c[k++] = texture(currL, p0 + vec2(float(x), float(y)) * invSize).r;
+  float s0 = sad(p0, vec2(0.0), c);
+  if (s0 < 0.006) { o = vec4(0.0, 0.0, s0, 1.0); return; }
+  vec2 bv = vec2(0.0); float best = s0;
+  for (int dy = -4; dy <= 4; dy += 2) for (int dx = -4; dx <= 4; dx += 2) {
+    if (dx == 0 && dy == 0) continue;
+    vec2 d = vec2(float(dx), float(dy)); float s = cost(p0, d, c);
+    if (s < best) { best = s; bv = d; }
+  }
   if (useTemporal) {
-    ivec2 ts = textureSize(temporal, 0);
-    ivec2 c = ivec2(round(texelFetch(temporal, clamp(p * 2, ivec2(0), ts - 1), 0).xy / 16.0));
-    for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) { ivec2 d = c + ivec2(dx, dy); float s = cost(p, d); if (s < best) { best = s; bv = d; } }
+    vec2 tv = floor(texelFetch(temporal, clamp(ivec2(gl_FragCoord.xy) * 2, ivec2(0), tempMax), 0).xy * (1.0 / 16.0) + 0.5);
+    if (abs(tv.x) + abs(tv.y) > 0.5) { float s = cost(p0, tv, c); if (s < best) { best = s; bv = tv; } }
   }
-  o = vec4(vec2(bv), best, 1.0);
+  vec2 center = bv;
+  for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+    if (dx == 0 && dy == 0) continue;
+    vec2 d = center + vec2(float(dx), float(dy)); float s = cost(p0, d, c);
+    if (s < best) { best = s; bv = d; }
+  }
+  o = vec4(bv, best, 1.0);
 }`;
-  // Per 8×8 block (2×2 at 1/4 scale, matched over a 6×6 window around it): the best of the coarse vectors of its
-  // cell and the four around it, its own vector from the frame before and none; then the 8 around it 2 steps away and
-  // 1 step away (a coarse vector may be 8 pixels off, a step here is 4). Out: the offset in full-size pixels, its cost.
+  // Per 8×8 block (2×2 at 1/4 scale, matched over an 8-tap checkerboard in its 4×4 neighbourhood): static blocks exit
+  // early, deduplicated coarse/temporal candidates, then ±2 cross and ±1 8-neighbour refinement.
   const SEARCH_FINE = `${SEARCH_COMMON}
-uniform sampler2D coarse; uniform sampler2D temporal; uniform bool useTemporal;
-float diff(ivec2 q, ivec2 d) {
+uniform sampler2D coarse; uniform ivec2 coarseMax; uniform sampler2D temporal; uniform ivec2 tempMax; uniform bool useTemporal;
+const vec2 OFF8[8] = vec2[8](
+  vec2(0.0, 0.0), vec2(2.0, 0.0), vec2(1.0, 1.0), vec2(3.0, 1.0),
+  vec2(0.0, 2.0), vec2(2.0, 2.0), vec2(1.0, 3.0), vec2(3.0, 3.0)
+);
+float diff(highp vec2 q0, vec2 d, float c[8]) {
   float s = 0.0;
-  for (int y = 0; y < 6; y++) for (int x = 0; x < 6; x++) s += abs(C(q + ivec2(x, y)) - P(q + d + ivec2(x, y)));
-  return s / 36.0;
+  for (int i = 0; i < 8; i++) s += abs(c[i] - texture(prevL, q0 + (d + OFF8[i]) * invSize).r);
+  return s * 0.125;
 }
-float cost(ivec2 q, ivec2 d) { return diff(q, d) + 0.001 * float(abs(d.x) + abs(d.y)); }
-ivec2 V(ivec2 c) { ivec2 s = textureSize(coarse, 0); return ivec2(texelFetch(coarse, clamp(c, ivec2(0), s - 1), 0).xy) * 4; }
+vec2 V(ivec2 c) { return texelFetch(coarse, clamp(c, ivec2(0), coarseMax), 0).xy * 4.0; }
 void main() {
-  ivec2 b = ivec2(gl_FragCoord.xy), q = b * 2 - 2, cell = b / 2;
-  ivec2 cand[6];
-  cand[0] = V(cell); cand[1] = V(cell + ivec2(1, 0)); cand[2] = V(cell - ivec2(1, 0)); cand[3] = V(cell + ivec2(0, 1)); cand[4] = V(cell - ivec2(0, 1));
-  ivec2 ts = textureSize(temporal, 0);
-  cand[5] = useTemporal ? ivec2(round(texelFetch(temporal, clamp(b, ivec2(0), ts - 1), 0).xy / 4.0)) : ivec2(0);
-  ivec2 bv = ivec2(0); float best = cost(q, bv);
-  for (int i = 0; i < 6; i++) { float s = cost(q, cand[i]); if (s < best) { best = s; bv = cand[i]; } }
-  // Refined from the best candidate and, apart, from this cell's coarse vector: a coarse vector a few pixels off
-  // the motion may cost more than none at all, and only its own neighbourhood finds the motion.
-  ivec2 alt = cand[0]; float altBest = cost(q, alt);
-  for (int step = 2; step >= 1; step--) {
-    ivec2 center = bv, altCenter = alt;
-    for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
-      if (dx == 0 && dy == 0) continue;
-      ivec2 d = center + ivec2(dx, dy) * step; float s = cost(q, d); if (s < best) { best = s; bv = d; }
-      if (altCenter != center) { d = altCenter + ivec2(dx, dy) * step; s = cost(q, d); if (s < altBest) { altBest = s; alt = d; } }
-    }
+  ivec2 b = ivec2(gl_FragCoord.xy), cell = b / 2;
+  highp vec2 q0 = (vec2(b) * 2.0 - 0.5) * invSize;
+  float c[8];
+  for (int i = 0; i < 8; i++) c[i] = texture(currL, q0 + OFF8[i] * invSize).r;
+  float d0 = diff(q0, vec2(0.0), c);
+  if (d0 < 0.005) { o = vec4(0.0, 0.0, d0, 1.0); return; }
+  vec2 cand[6];
+  cand[0] = V(cell); cand[1] = V(cell + ivec2(1, 0)); cand[2] = V(cell - ivec2(1, 0));
+  cand[3] = V(cell + ivec2(0, 1)); cand[4] = V(cell - ivec2(0, 1));
+  cand[5] = useTemporal ? floor(texelFetch(temporal, clamp(b, ivec2(0), tempMax), 0).xy * 0.25 + 0.5) : vec2(0.0);
+  vec2 bv = vec2(0.0), prevC = vec2(0.0); float bestDiff = d0, best = d0;
+  for (int i = 0; i < 6; i++) {
+    vec2 d = cand[i];
+    if (abs(d.x) + abs(d.y) < 0.5) continue;
+    if (i > 0 && (abs(d.x - cand[0].x) + abs(d.y - cand[0].y) < 0.5 || abs(d.x - prevC.x) + abs(d.y - prevC.y) < 0.5)) continue;
+    prevC = d;
+    float df = diff(q0, d, c), s = df + 0.001 * (abs(d.x) + abs(d.y));
+    if (s < best) { best = s; bestDiff = df; bv = d; }
   }
-  if (altBest < best) bv = alt;
-  o = vec4(vec2(bv) * 4.0, diff(q, bv), 1.0);
+  vec2 c2 = bv;
+  for (int i = 0; i < 4; i++) {
+    vec2 d = c2 + (i == 0 ? vec2(-2.0, 0.0) : i == 1 ? vec2(2.0, 0.0) : i == 2 ? vec2(0.0, -2.0) : vec2(0.0, 2.0));
+    float df = diff(q0, d, c), s = df + 0.001 * (abs(d.x) + abs(d.y));
+    if (s < best) { best = s; bestDiff = df; bv = d; }
+  }
+  vec2 c1 = bv;
+  for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+    if (dx == 0 && dy == 0) continue;
+    vec2 d = c1 + vec2(float(dx), float(dy));
+    float df = diff(q0, d, c), s = df + 0.001 * (abs(d.x) + abs(d.y));
+    if (s < best) { best = s; bestDiff = df; bv = d; }
+  }
+  o = vec4(bv * 4.0, bestDiff, 1.0);
 }`;
-  // At 1/2 scale, where the picture's detail is still there (at 1/4 a fine pattern matches in the wrong place): each
-  // block's vector (after the median) ±1 there, matched over a 6×6 window, then the fraction of a step by the
-  // equiangular line fit (the cost is an absolute difference, V-shaped), none where the match is already exact (a
-  // still picture). Out: the offset in full-size pixels and its cost.
+  // At 1/2 scale (4×4 block, 8-tap checkerboard): static/exact blocks exit early; otherwise 4-way cross search whose
+  // costs feed the equiangular sub-pixel fit directly (zero redundant fetches when center wins, 3 extra if shifted).
   const SEARCH_REFINE = `${SEARCH_COMMON}
 uniform sampler2D field;
-float diff(ivec2 h, ivec2 d) {
+const vec2 OFF8[8] = vec2[8](
+  vec2(0.0, 0.0), vec2(2.0, 0.0), vec2(1.0, 1.0), vec2(3.0, 1.0),
+  vec2(0.0, 2.0), vec2(2.0, 2.0), vec2(1.0, 3.0), vec2(3.0, 3.0)
+);
+float diff(highp vec2 h0, vec2 d, float c[8]) {
   float s = 0.0;
-  for (int y = 0; y < 6; y++) for (int x = 0; x < 6; x++) s += abs(C(h + ivec2(x, y)) - P(h + d + ivec2(x, y)));
-  return s / 36.0;
+  for (int i = 0; i < 8; i++) s += abs(c[i] - texture(prevL, h0 + (d + OFF8[i]) * invSize).r);
+  return s * 0.125;
 }
-float vertex(float a, float b, float c) { float m = max(a, c) - b; return m > 1e-5 ? clamp(0.5 * (a - c) / m, -0.5, 0.5) : 0.0; }
+float vertex(float a, float b, float c) { float m = max(a, c) - b; return m > 0.0005 ? clamp(0.5 * (a - c) / m, -0.5, 0.5) : 0.0; }
 void main() {
-  ivec2 b = ivec2(gl_FragCoord.xy), h = b * 4 - 1;
-  ivec2 center = ivec2(round(texelFetch(field, b, 0).xy / 2.0)), bv = center;
-  float best = diff(h, bv);
-  for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) { if (dx == 0 && dy == 0) continue; ivec2 d = center + ivec2(dx, dy); float s = diff(h, d) + 0.0005; if (s < best) { best = s; bv = d; } }
-  float here = diff(h, bv);
-  vec2 sub = here < 0.003 ? vec2(0.0) : vec2(vertex(diff(h, bv - ivec2(1, 0)), here, diff(h, bv + ivec2(1, 0))), vertex(diff(h, bv - ivec2(0, 1)), here, diff(h, bv + ivec2(0, 1))));
-  o = vec4((vec2(bv) + sub) * 2.0, here, 1.0);
+  ivec2 b = ivec2(gl_FragCoord.xy);
+  highp vec2 h0 = (vec2(b) * 4.0 + 0.5) * invSize;
+  vec2 center = floor(texelFetch(field, b, 0).xy * 0.5 + 0.5);
+  float c[8];
+  for (int i = 0; i < 8; i++) c[i] = texture(currL, h0 + OFF8[i] * invSize).r;
+  float d0 = diff(h0, center, c);
+  if (d0 < 0.004) { o = vec4(center * 2.0, d0, 1.0); return; }
+  float dL = diff(h0, center + vec2(-1.0, 0.0), c);
+  float dR = diff(h0, center + vec2(1.0, 0.0), c);
+  float dU = diff(h0, center + vec2(0.0, -1.0), c);
+  float dD = diff(h0, center + vec2(0.0, 1.0), c);
+  int win = 0; float best = d0;
+  if (dL + 0.0005 < best) { best = dL + 0.0005; win = 1; }
+  if (dR + 0.0005 < best) { best = dR + 0.0005; win = 2; }
+  if (dU + 0.0005 < best) { best = dU + 0.0005; win = 3; }
+  if (dD + 0.0005 < best) { best = dD + 0.0005; win = 4; }
+  vec2 bv = center; float here = d0, cL = dL, cR = dR, cU = dU, cD = dD;
+  if (win == 1) {
+    bv = center + vec2(-1.0, 0.0); here = dL; cR = d0;
+    cL = diff(h0, bv + vec2(-1.0, 0.0), c); cU = diff(h0, bv + vec2(0.0, -1.0), c); cD = diff(h0, bv + vec2(0.0, 1.0), c);
+  } else if (win == 2) {
+    bv = center + vec2(1.0, 0.0); here = dR; cL = d0;
+    cR = diff(h0, bv + vec2(1.0, 0.0), c); cU = diff(h0, bv + vec2(0.0, -1.0), c); cD = diff(h0, bv + vec2(0.0, 1.0), c);
+  } else if (win == 3) {
+    bv = center + vec2(0.0, -1.0); here = dU; cD = d0;
+    cU = diff(h0, bv + vec2(0.0, -1.0), c); cL = diff(h0, bv + vec2(-1.0, 0.0), c); cR = diff(h0, bv + vec2(1.0, 0.0), c);
+  } else if (win == 4) {
+    bv = center + vec2(0.0, 1.0); here = dD; cU = d0;
+    cD = diff(h0, bv + vec2(0.0, 1.0), c); cL = diff(h0, bv + vec2(-1.0, 0.0), c); cR = diff(h0, bv + vec2(1.0, 0.0), c);
+  }
+  vec2 sub = here < 0.004 ? vec2(0.0) : vec2(vertex(cL, here, cR), vertex(cU, here, cD));
+  o = vec4((bv + sub) * 2.0, here, 1.0);
 }`;
   // The 3×3 median of the block vectors (each component): a stray block among its neighbours takes theirs.
   const MEDIAN = `#version 300 es
-precision highp float; precision highp int;
-uniform sampler2D raw; out vec4 o;
+precision mediump float; precision highp int;
+uniform sampler2D raw; uniform ivec2 rawMax; out vec4 o;
 float median9(float v[9]) {
   for (int i = 0; i < 5; i++) { int m = i; for (int j = i + 1; j < 9; j++) if (v[j] < v[m]) m = j; float t = v[i]; v[i] = v[m]; v[m] = t; }
   return v[4];
 }
 void main() {
-  ivec2 p = ivec2(gl_FragCoord.xy), s = textureSize(raw, 0); float xs[9]; float ys[9]; int k = 0;
-  for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) { vec4 f = texelFetch(raw, clamp(p + ivec2(dx, dy), ivec2(0), s - 1), 0); xs[k] = f.x; ys[k] = f.y; k++; }
+  ivec2 p = ivec2(gl_FragCoord.xy); float xs[9]; float ys[9]; int k = 0;
+  for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) { vec4 f = texelFetch(raw, clamp(p + ivec2(dx, dy), ivec2(0), rawMax), 0); xs[k] = f.x; ys[k] = f.y; k++; }
   o = vec4(median9(xs), median9(ys), texelFetch(raw, p, 0).z, 1.0);
 }`;
-  // The frame at phase t between prev (0) and curr (1). Each pixel tries the vectors of the four blocks nearest it (not
-  // one vector blended from them, which smears the edge of a moving thing over its background): with each, both frames
-  // are warped to where things are at t, and the results are averaged, weighted by nearness and by how well the two
-  // warped frames agree. Where none agrees (something uncovered or covered) the best one's frames fade from prev to curr
-  // around the middle of the interval; where the blocks found no match (a cut, a flash) the real frames themselves do.
-  // Fades rather than switches at t = 0.5: a switch pops, at 60 Hz, between the 24 Hz frames.
+  // The frame at phase t between prev (0) and curr (1). Static and coherent-motion regions take a 2-tap fast path;
+  // motion boundaries evaluate all four nearest blocks with rational agreement weighting (no exp/sqrt) to prevent halos.
   const INTERP = `#version 300 es
-precision highp float;
-uniform sampler2D prevF; uniform sampler2D currF; uniform sampler2D field; uniform float t; uniform vec2 texel;
+precision mediump float; precision highp int;
+uniform sampler2D prevF; uniform sampler2D currF; uniform sampler2D field;
+uniform float t; uniform highp vec2 texel; uniform highp vec2 videoDiv8; uniform ivec2 fieldMax;
 in highp vec2 uv; out vec4 o;
 void main() {
-  ivec2 size = textureSize(field, 0);
-  vec2 p = uv / texel / 8.0 - 0.5, base = floor(p), w = p - base;
-  vec3 sum = vec3(0.0), bestA = vec3(0.0), bestB = vec3(0.0); float total = 0.0, best = 1e9, err = 0.0;
-  for (int i = 0; i < 4; i++) {
-    ivec2 corner = ivec2(i & 1, i >> 1);
-    vec4 f = texelFetch(field, clamp(ivec2(base) + corner, ivec2(0), size - 1), 0);
-    float near = (corner.x == 1 ? w.x : 1.0 - w.x) * (corner.y == 1 ? w.y : 1.0 - w.y);
-    vec2 motion = -f.xy * texel; // prev → curr
+  highp vec2 p = uv * videoDiv8 - 0.5, base = floor(p);
+  vec2 w = vec2(p - base);
+  ivec2 bi = ivec2(base);
+  vec4 f0 = texelFetch(field, clamp(bi, ivec2(0), fieldMax), 0);
+  vec4 f1 = texelFetch(field, clamp(bi + ivec2(1, 0), ivec2(0), fieldMax), 0);
+  vec4 f2 = texelFetch(field, clamp(bi + ivec2(0, 1), ivec2(0), fieldMax), 0);
+  vec4 f3 = texelFetch(field, clamp(bi + ivec2(1, 1), ivec2(0), fieldMax), 0);
+  float w0 = (1.0 - w.x) * (1.0 - w.y), w1 = w.x * (1.0 - w.y), w2 = (1.0 - w.x) * w.y, w3 = w.x * w.y;
+  float err = w0 * f0.z + w1 * f1.z + w2 * f2.z + w3 * f3.z;
+  float side = smoothstep(0.3, 0.7, t), cut = smoothstep(0.06, 0.14, err);
+  float mSum = abs(f0.x) + abs(f0.y) + abs(f1.x) + abs(f1.y) + abs(f2.x) + abs(f2.y) + abs(f3.x) + abs(f3.y);
+  if (mSum < 0.1) {
+    vec3 a = texture(prevF, uv).rgb, b = texture(currF, uv).rgb;
+    float d = dot(abs(a - b), vec3(0.35, 0.5, 0.15));
+    o = vec4(mix(a, b, mix(t, side, max(smoothstep(0.08, 0.22, d), cut))), 1.0);
+    return;
+  }
+  vec2 vMin = min(min(f0.xy, f1.xy), min(f2.xy, f3.xy));
+  vec2 vMax = max(max(f0.xy, f1.xy), max(f2.xy, f3.xy));
+  if ((vMax.x - vMin.x) + (vMax.y - vMin.y) < 1.0) {
+    highp vec2 motion = -(f0.xy * w0 + f1.xy * w1 + f2.xy * w2 + f3.xy * w3) * texel;
     vec3 a = texture(prevF, uv - t * motion).rgb, b = texture(currF, uv + (1.0 - t) * motion).rgb;
-    float d = length(a - b), weight = (near + 0.001) * exp(-d * 16.0);
-    sum += weight * mix(a, b, t); total += weight; err += near * f.z;
+    float d = dot(abs(a - b), vec3(0.35, 0.5, 0.15));
+    vec3 warped = mix(a, b, mix(t, side, smoothstep(0.08, 0.22, d)));
+    if (cut > 0.001) warped = mix(warped, mix(texture(prevF, uv).rgb, texture(currF, uv).rgb, side), cut);
+    o = vec4(warped, 1.0);
+    return;
+  }
+  vec4 fs[4] = vec4[4](f0, f1, f2, f3);
+  float ns[4] = float[4](w0, w1, w2, w3);
+  vec3 sum = vec3(0.0), bestA = vec3(0.0), bestB = vec3(0.0); float total = 0.0, best = 100.0;
+  for (int i = 0; i < 4; i++) {
+    highp vec2 motion = -fs[i].xy * texel;
+    vec3 a = texture(prevF, uv - t * motion).rgb, b = texture(currF, uv + (1.0 - t) * motion).rgb;
+    float d = dot(abs(a - b), vec3(0.35, 0.5, 0.15));
+    float weight = (ns[i] + 0.001) / (1.0 + d * d * 400.0);
+    sum += weight * mix(a, b, t); total += weight;
     if (d < best) { best = d; bestA = a; bestB = b; }
   }
-  float side = smoothstep(0.3, 0.7, t);
   vec3 warped = mix(sum / total, mix(bestA, bestB, side), smoothstep(0.08, 0.22, best));
-  vec3 nearest = mix(texture(prevF, uv).rgb, texture(currF, uv).rgb, side);
-  o = vec4(mix(warped, nearest, smoothstep(0.06, 0.14, err)), 1.0);
+  if (cut > 0.001) warped = mix(warped, mix(texture(prevF, uv).rgb, texture(currF, uv).rgb, side), cut);
+  o = vec4(warped, 1.0);
 }`;
 
   // --- State -------------------------------------------------------------------------------------------------------
   let video, stage, getAspect, notify, canvas = null, gl = null, programs = null, quad = null;
   let blocked = false, message = '', revision = 0, sourceKind = 'video', dimensions = null, floatTargets = false;
-  // frames: { older, prev, curr and their media times, count, luma: {h, q, s: [prev, curr]}, coarse, raw, smooth,
-  // field: [prev→curr, older→prev] (the block vectors; the older one is also a candidate for the next search), mid }
+  // frames: ring of N keyframes (slots[0] oldest .. slots[N-1] newest; N=4 with dedup, 3 without), optional staging &
+  // 4×4 diff buffer for duplicate-frame detection, luma pyramid [0]=last keyframe / [1]=incoming, motion targets, mid.
   let frames = null;
   let videoCallback = null, animation = null, lastPhase = -1;
-  // Phase: where the picture shown is, from older (0) through prev (1) to curr (2, the newest frame itself).
-  const NEWEST = 2;
+  const MAX_DUP = 2; // skip at most 2 repeated frames (handles 12fps on-2s and 8fps on-3s without stalling long stills)
+  const newestPhase = () => (frames ? frames.slots.length - 1 : 2);
   // The video's clock, as the screen sees it: each frame's media time against when it is shown, the error averaged
   // out (at 60 Hz a 24 fps video's frames are shown for 50 and 33 ms in turn, not 41.7). The picture follows it one
   // frame and LAG behind, so the frame it needs has always come, also when one is shown a little late.
@@ -279,6 +376,8 @@ void main() {
       button.classList.toggle('selected', selected); button.setAttribute('aria-pressed', String(selected));
     });
     const box = document.querySelector('#psSdInterp'); if (box) box.checked = interpOn();
+    const dedup = document.querySelector('#psSdDedup'); if (dedup) dedup.checked = dedupPref();
+    document.querySelector('#psSdDedupRow')?.classList.toggle('hidden', !interpOn());
     const on = enabled(), toggle = document.querySelector('#psSdEnable'); if (toggle) toggle.checked = on;
     document.querySelector('#psSdModes')?.closest('.ps-section')?.classList.toggle('hidden', !on);
     document.querySelector('#psAnime4kModes')?.closest('.ps-section')?.classList.toggle('hidden', on);
@@ -300,12 +399,12 @@ void main() {
     for (let i = 0, n = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS); i < n; i++) { const name = gl.getActiveUniform(program, i).name; uniforms[name] = gl.getUniformLocation(program, name); }
     return { program, uniforms };
   }
-  function texture(width, height, internal, format, type, filter) {
+  function texture(width, height, internal, format, type, filter, withFbo = true) {
     const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     if (width) gl.texImage2D(gl.TEXTURE_2D, 0, internal, width, height, 0, format, type, null);
-    const fbo = width ? gl.createFramebuffer() : null;
+    const fbo = width && withFbo ? gl.createFramebuffer() : null;
     if (fbo) { gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0); gl.bindFramebuffer(gl.FRAMEBUFFER, null); }
     return { tex, fbo, width, height };
   }
@@ -313,11 +412,13 @@ void main() {
   function pass(name, inputs, values, target) {
     const { program, uniforms } = programs[name];
     gl.useProgram(program);
+    if (uniforms.flipY != null) gl.uniform1f(uniforms.flipY, target ? 0 : 1);
     Object.entries(inputs).forEach(([uniform, tex], unit) => { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, tex); gl.uniform1i(uniforms[uniform], unit); });
     for (const [uniform, value] of Object.entries(values)) {
       const at = uniforms[uniform]; if (!at) continue;
       if (typeof value === 'boolean') gl.uniform1i(at, value ? 1 : 0);
       else if (typeof value === 'number') gl.uniform1f(at, value);
+      else if (value instanceof Int32Array) gl.uniform2iv(at, value);
       else if (value.length === 2) gl.uniform2fv(at, value); else gl.uniform4fv(at, value);
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, target ? target.fbo : null);
@@ -358,18 +459,18 @@ void main() {
     const w = original ? video.videoWidth * scale : width, h = original ? video.videoHeight * scale : height;
     Object.assign(canvas.style, { width: `${w}px`, height: `${h}px`, left: `${(width - w) / 2}px`, top: `${(height - h) / 2}px` });
     const [bw, bh] = backing();
-    if (canvas.width !== bw || canvas.height !== bh) { canvas.width = bw; canvas.height = bh; lastPhase = -1; if (video.paused) present(NEWEST); }
+    if (canvas.width !== bw || canvas.height !== bh) { canvas.width = bw; canvas.height = bh; lastPhase = -1; if (video.paused) present(newestPhase()); }
   }
 
   function create() {
     canvas = document.createElement('canvas'); canvas.className = 'anime4k-canvas snapdragon-canvas'; canvas.setAttribute('aria-hidden', 'true');
     stage.append(canvas);
     canvas.addEventListener('webglcontextlost', event => { event.preventDefault(); if (event.target === canvas) fail(new Error('WebGL context lost')); });
-    gl = canvas.getContext('webgl2', { premultipliedAlpha: false, alpha: false, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
+    gl = canvas.getContext('webgl2', { premultipliedAlpha: false, alpha: false, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: false, powerPreference: 'high-performance' });
     if (!gl) throw new Error('WebGL2 unsupported');
     floatTargets = Boolean(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
     programs = { blit: compile(BLIT), gsr: compile(GSR) };
-    if (floatTargets) Object.assign(programs, { down: compile(DOWN), down2: compile(DOWN2), coarse: compile(SEARCH_COARSE), fine: compile(SEARCH_FINE), median: compile(MEDIAN), refine: compile(SEARCH_REFINE), interp: compile(INTERP) });
+    if (floatTargets) Object.assign(programs, { down: compile(DOWN), down2: compile(DOWN2), diff: compile(DIFF_REDUCE), coarse: compile(SEARCH_COARSE), fine: compile(SEARCH_FINE), median: compile(MEDIAN), refine: compile(SEARCH_REFINE), interp: compile(INTERP) });
     quad = gl.createVertexArray(); gl.bindVertexArray(quad);
     const buffer = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
@@ -379,12 +480,24 @@ void main() {
     const hw = Math.max(1, Math.ceil(width / 2)), hh = Math.max(1, Math.ceil(height / 2)), bw = Math.max(1, Math.ceil(width / 8)), bh = Math.max(1, Math.ceil(height / 8));
     const r8 = (w, h) => texture(w, h, gl.R8, gl.RED, gl.UNSIGNED_BYTE, gl.LINEAR);
     const half = (w, h, filter) => texture(w, h, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, filter);
+    const useDedup = dedupOn() && floatTargets;
+    const slotCount = useDedup ? 4 : 3;
+    const slots = Array.from({ length: slotCount }, () => ({
+      tex: texture(width, height, ...rgba, false),
+      field: floatTargets ? half(bw, bh, gl.NEAREST) : null,
+      time: null, matched: false,
+    }));
     frames = {
-      older: texture(0, 0, ...rgba), prev: texture(0, 0, ...rgba), curr: texture(0, 0, ...rgba), olderTime: null, prevTime: null, currTime: null, count: 0,
+      slots, staging: useDedup ? texture(width, height, ...rgba, false) : null,
+      diff: useDedup ? texture(4, 4, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.NEAREST) : null,
+      diffBuf: useDedup ? new Uint8Array(64) : null,
+      count: 0, dupCount: 0, lastRawTime: null, hasField: false,
       luma: floatTargets ? { h: [r8(hw, hh), r8(hw, hh)], q: [r8(qw, qh), r8(qw, qh)], s: [r8(sw, sh), r8(sw, sh)] } : null,
       coarse: floatTargets ? half(sw, sh, gl.NEAREST) : null, raw: floatTargets ? half(bw, bh, gl.NEAREST) : null, smooth: floatTargets ? half(bw, bh, gl.NEAREST) : null,
-      field: floatTargets ? [half(bw, bh, gl.LINEAR), half(bw, bh, gl.LINEAR)] : null,
-      mid: texture(width, height, ...rgba), matched: false, matchedOld: false, hasField: false,
+      mid: upscaleMode() !== 'off' ? texture(width, height, ...rgba) : null,
+      coarseMax: new Int32Array([sw - 1, sh - 1]), fieldMax: new Int32Array([bw - 1, bh - 1]),
+      invS: [1 / sw, 1 / sh], invQ: [1 / qw, 1 / qh], invH: [1 / hw, 1 / hh],
+      texel: [1 / width, 1 / height], videoDiv8: [width / 8, height / 8],
     };
     const cleaned = wantedSource() === 'cleanup' ? window.LilacCleanup.source() : null;
     sourceKind = cleaned ? 'cleanup' : 'video';
@@ -392,56 +505,100 @@ void main() {
     layout();
   }
 
-  // A new video frame: it becomes curr (curr becomes prev, prev older), its luma pyramid is made and the motion from
-  // prev searched. The vectors from older to prev stay (field[1]) for the picture a little behind.
-  function take(mediaTime) {
-    const source = sourceKind === 'cleanup' ? (window.LilacCleanup.render(), window.LilacCleanup.source()) : video;
-    [frames.older, frames.prev, frames.curr] = [frames.prev, frames.curr, frames.older];
-    gl.bindTexture(gl.TEXTURE_2D, frames.curr.tex);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    frames.olderTime = frames.prevTime; frames.prevTime = frames.currTime; frames.currTime = mediaTime; frames.count++;
-    frames.matchedOld = frames.matched; frames.matched = false;
-    if (!interpOn() || !floatTargets) return;
-    const { h, q, s } = frames.luma;
-    h.reverse(); q.reverse(); s.reverse(); // [0] prev, [1] curr
-    pass('down2', { src: frames.curr.tex }, { srcTexel: [1 / video.videoWidth, 1 / video.videoHeight], rgb: true }, h[1]);
-    pass('down2', { src: h[1].tex }, { srcTexel: [1 / h[1].width, 1 / h[1].height], rgb: false }, q[1]);
-    pass('down', { src: q[1].tex }, { srcTexel: [1 / q[1].width, 1 / q[1].height], rgb: false }, s[1]);
-    const gap = frames.prevTime == null ? Infinity : frames.currTime - frames.prevTime;
-    if (frames.count >= 2 && gap > 0 && gap < 0.25) {
-      clock.gaps.push(gap); if (clock.gaps.length > 9) clock.gaps.shift();
-      clock.frame = [...clock.gaps].sort((x, y) => x - y)[clock.gaps.length >> 1];
-      const last = frames.field[0], useTemporal = frames.hasField;
-      pass('coarse', { prevL: s[0].tex, currL: s[1].tex, temporal: last.tex }, { useTemporal }, frames.coarse);
-      pass('fine', { prevL: q[0].tex, currL: q[1].tex, coarse: frames.coarse.tex, temporal: last.tex }, { useTemporal }, frames.raw);
-      pass('median', { raw: frames.raw.tex }, {}, frames.smooth);
-      pass('refine', { prevL: h[0].tex, currL: h[1].tex, field: frames.smooth.tex }, {}, frames.field[1]);
-      frames.field.reverse(); // [0]: this frame's vectors
-      frames.matched = true; frames.hasField = true;
-    } else frames.hasField = false;
+  function upload(targetTex, source, sw, sh) {
+    gl.bindTexture(gl.TEXTURE_2D, targetTex.tex);
+    if (sw === targetTex.width && sh === targetTex.height) {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    } else {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
+      targetTex.width = sw; targetTex.height = sh;
+    }
+  }
+  function isDuplicate(prevS, currS) {
+    pass('diff', { prevL: prevS.tex, currL: currS.tex }, {}, frames.diff);
+    gl.readPixels(0, 0, 4, 4, gl.RGBA, gl.UNSIGNED_BYTE, frames.diffBuf);
+    let sumR = 0, maxG = 0;
+    for (let i = 0; i < 64; i += 4) { sumR += frames.diffBuf[i]; if (frames.diffBuf[i + 1] > maxG) maxG = frames.diffBuf[i + 1]; }
+    // R is mean*4 (uint8 1 ≈ 0.00098), G is max*2 (uint8 1 ≈ 0.00196): skips 2-comma repeats while keeping small lip/eye motion.
+    return (sumR / 16) < 4.1 && maxG < 15.3;
   }
 
-  // Draws the picture at phase s (NEWEST: the newest frame itself; 1 + t: t of the way from prev to curr; t: from
-  // older to prev).
+  // A new video frame: builds its luma pyramid; with anime dedup on, skips repeated frames (12fps/8fps) without running
+  // motion search; otherwise commits it into the keyframe ring and computes motion from the previous keyframe.
+  function take(mediaTime, force = false) {
+    if (!force && frames.lastRawTime != null && mediaTime === frames.lastRawTime) return;
+    const source = sourceKind === 'cleanup' ? (window.LilacCleanup.render(), window.LilacCleanup.source()) : video;
+    const sw = source.videoWidth || source.width, sh = source.videoHeight || source.height;
+    if (!sw || !sh) return;
+    const rawGap = frames.lastRawTime == null ? Infinity : mediaTime - frames.lastRawTime;
+    frames.lastRawTime = mediaTime;
+    if (rawGap > 0 && rawGap < 0.25) {
+      clock.gaps.push(rawGap); if (clock.gaps.length > 9) clock.gaps.shift();
+      clock.frame = [...clock.gaps].sort((x, y) => x - y)[clock.gaps.length >> 1];
+    }
+    const { slots } = frames;
+    const useDedup = Boolean(frames.staging);
+    const dest = useDedup ? frames.staging : slots[0].tex;
+    upload(dest, source, sw, sh);
+    if (!interpOn() || !floatTargets) {
+      const oldest = slots.shift();
+      if (useDedup) { frames.staging = oldest.tex; oldest.tex = dest; }
+      oldest.time = mediaTime; oldest.matched = false;
+      slots.push(oldest);
+      frames.count = Math.min(frames.count + 1, slots.length);
+      frames.hasField = false;
+      return;
+    }
+    const { h, q, s } = frames.luma;
+    // [0] holds the latest committed keyframe's luma; [1] receives the incoming frame's luma.
+    pass('down2', { src: dest.tex }, { srcTexel: frames.texel, rgb: true }, h[1]);
+    pass('down2', { src: h[1].tex }, { srcTexel: frames.invH, rgb: false }, q[1]);
+    pass('down', { src: q[1].tex }, { srcTexel: frames.invQ, rgb: false }, s[1]);
+    if (useDedup && !force && frames.count >= 1 && frames.dupCount < MAX_DUP && rawGap > 0 && rawGap < 0.12 && isDuplicate(s[0], s[1])) {
+      frames.dupCount++;
+      return;
+    }
+    frames.dupCount = 0;
+    const prevSlot = slots[slots.length - 1];
+    const currSlot = slots.shift();
+    if (useDedup) { frames.staging = currSlot.tex; currSlot.tex = dest; }
+    currSlot.time = mediaTime; currSlot.matched = false;
+    slots.push(currSlot);
+    frames.count = Math.min(frames.count + 1, slots.length);
+    const gap = prevSlot.time == null ? Infinity : currSlot.time - prevSlot.time;
+    const maxGap = useDedup ? 0.30 : 0.25;
+    if (frames.count >= 2 && gap > 0 && gap < maxGap) {
+      const useTemporal = frames.hasField;
+      pass('coarse', { prevL: s[0].tex, currL: s[1].tex, temporal: prevSlot.field.tex }, { invSize: frames.invS, tempMax: frames.fieldMax, useTemporal }, frames.coarse);
+      pass('fine', { prevL: q[0].tex, currL: q[1].tex, coarse: frames.coarse.tex, temporal: prevSlot.field.tex }, { invSize: frames.invQ, coarseMax: frames.coarseMax, tempMax: frames.fieldMax, useTemporal }, frames.raw);
+      pass('median', { raw: frames.raw.tex }, { rawMax: frames.fieldMax }, frames.smooth);
+      pass('refine', { prevL: h[0].tex, currL: h[1].tex, field: frames.smooth.tex }, { invSize: frames.invH }, currSlot.field);
+      currSlot.matched = true; frames.hasField = true;
+    } else frames.hasField = false;
+    h.reverse(); q.reverse(); s.reverse(); // [0] is now this committed keyframe
+  }
+
+  // Draws the picture at phase s (0..N-1 across frames.slots; newestPhase() is the newest keyframe itself).
   function present(s) {
     if (!frames || frames.count === 0) return false;
-    const behind = s < 1, t = behind ? s : s - 1;
-    const a = behind ? frames.older : frames.prev, b = behind ? frames.prev : frames.curr;
-    const matched = behind ? frames.matchedOld : frames.matched, field = frames.field?.[behind ? 1 : 0];
-    let source = frames.curr;
+    const { slots } = frames, last = slots.length - 1;
+    let source = slots[last].tex;
     const up = upscaleMode(), enlarge = up !== 'off' && canvas.width > video.videoWidth;
-    if (s < NEWEST && t > 0 && matched) {
-      // Not enlarged: the in-between frame goes straight to the screen (the canvas is the video's size).
-      const inputs = { prevF: a.tex, currF: b.tex, field: field.tex }, values = { t, texel: [1 / video.videoWidth, 1 / video.videoHeight] };
-      if (!enlarge) { pass('interp', inputs, values, null); return shown(up); }
-      pass('interp', inputs, values, frames.mid);
-      source = frames.mid;
-    } else if (s < NEWEST && frames.count >= 2 && interpOn()) source = t < 0.5 ? a : b;
+    if (s < last && frames.count >= 2) {
+      const idx = Math.max(slots.length - frames.count, Math.min(last - 1, Math.floor(s)));
+      const t = Math.max(0, Math.min(1, s - idx));
+      const a = slots[idx], b = slots[idx + 1];
+      if (t > 0.01 && t < 0.99 && b.matched) {
+        const inputs = { prevF: a.tex.tex, currF: b.tex.tex, field: b.field.tex };
+        const values = { t, texel: frames.texel, videoDiv8: frames.videoDiv8, fieldMax: frames.fieldMax };
+        if (!enlarge) { pass('interp', inputs, values, null); return shown(up); }
+        pass('interp', inputs, values, frames.mid);
+        source = frames.mid;
+      } else if (interpOn()) source = t < 0.5 ? a.tex : b.tex;
+    }
     if (enlarge) {
       const { sharpness, threshold } = SHARPNESS[up];
-      pass('gsr', { ps0: source.tex }, { ViewportInfo: [1 / video.videoWidth, 1 / video.videoHeight, video.videoWidth, video.videoHeight], EdgeSharpness: sharpness, EdgeThreshold: threshold }, null);
+      pass('gsr', { ps0: source.tex }, { ViewportInfo: [frames.texel[0], frames.texel[1], video.videoWidth, video.videoHeight], EdgeSharpness: sharpness, EdgeThreshold: threshold }, null);
     } else pass('blit', { src: source.tex }, {}, null);
     return shown(up);
   }
@@ -449,29 +606,38 @@ void main() {
     if (gl.isContextLost()) throw new Error('Unable to render frame');
     stage.classList.add('anime4k-active');
     const parts = [up !== 'off' ? (canvas.width > video.videoWidth ? `${UPSCALE[up]} ${canvas.width} × ${canvas.height}` : '업스케일 (화면이 영상보다 작아 원본 크기)') : null,
-      interpOn() ? (floatTargets ? '프레임 보간 켜짐 (최대 60fps)' : '프레임 보간은 이 GPU에서 쓸 수 없음') : null].filter(Boolean);
+      interpOn() ? (floatTargets ? (dedupOn() ? '프레임 보간 켜짐 (애니 끊김 보정 · 최대 60fps)' : '프레임 보간 켜짐 (최대 60fps)') : '프레임 보간은 이 GPU에서 쓸 수 없음') : null].filter(Boolean);
     const status = `Snapdragon${chip ? ` (${chip})` : ''} · ${parts.join(' · ')}`;
     if (message !== status) { message = status; syncUI(); }
     return true;
   }
 
-  // The phase now: the media time one frame and LAG behind the clock, placed among the three frames.
+  // The phase now: the media time behind the clock (1 frame + LAG normally; 2 frames + LAG with anime dedup so 12fps
+  // intervals always have their next keyframe ready), placed among the committed keyframes.
   function phase(now) {
-    if (!interpOn() || video.paused || clock.offset == null || !(frames?.count >= 2)) return NEWEST;
-    const target = now / 1000 * clock.rate + clock.offset - clock.frame - LAG, { olderTime, prevTime, currTime } = frames;
-    if (target >= currTime) return NEWEST;
-    if (target >= prevTime) return 1 + (target - prevTime) / (currTime - prevTime);
-    if (olderTime == null) return 1;
-    return target >= olderTime ? (target - olderTime) / (prevTime - olderTime) : 0;
+    const last = newestPhase();
+    if (!interpOn() || video.paused || clock.offset == null || !(frames?.count >= 2)) return last;
+    const { slots } = frames, first = slots.length - frames.count;
+    const delay = (frames.staging ? 2 : 1) * clock.frame + LAG;
+    const target = now / 1000 * clock.rate + clock.offset - delay;
+    if (target >= slots[last].time) return last;
+    for (let i = last - 1; i >= first; i--) {
+      if (target >= slots[i].time) {
+        const span = slots[i + 1].time - slots[i].time;
+        return span > 0 ? i + (target - slots[i].time) / span : i + 1;
+      }
+    }
+    return first;
   }
   function onFrame(now, metadata) {
     videoCallback = null;
     try {
       if (!canvas) return;
+      if (dimensions !== `${video.videoWidth}:${video.videoHeight}`) { release(); refresh(); return; }
       const mediaTime = metadata?.mediaTime ?? video.currentTime;
       tune(mediaTime, metadata?.expectedDisplayTime ?? now); take(mediaTime);
       // With 보간 the display loop (tick) shows it when the clock comes to it.
-      if (!interpOn()) present(NEWEST);
+      if (!interpOn()) present(newestPhase());
       else { lastPhase = -1; animation ??= requestAnimationFrame(tick); }
       schedule();
     } catch (error) { fail(error); }
@@ -480,8 +646,8 @@ void main() {
     animation = null;
     if (!canvas || blocked) return;
     try {
-      const due = accrue(now), t = phase(now);
-      if (Math.abs(t - lastPhase) > 0.004 && (due || t >= NEWEST)) { present(t); lastPhase = t; spend(now); }
+      const due = accrue(now), t = phase(now), last = newestPhase();
+      if (Math.abs(t - lastPhase) > 0.004 && (due || t >= last)) { present(t); lastPhase = t; spend(now); }
       if (interpOn() && !video.paused && !video.ended) animation = requestAnimationFrame(tick);
     } catch (error) { fail(error); }
   }
@@ -494,7 +660,7 @@ void main() {
     if (mode() === 'off' || blocked || !visible() || video.readyState < 2 || !video.videoWidth) return;
     try {
       if (canvas && (dimensions !== `${video.videoWidth}:${video.videoHeight}` || sourceKind !== wantedSource())) release();
-      if (!canvas) { create(); take(video.currentTime); present(NEWEST); }
+      if (!canvas) { create(); take(video.currentTime, true); present(newestPhase()); }
       schedule();
       if (interpOn() && !video.paused) animation ??= requestAnimationFrame(tick);
     } catch (error) { fail(error); }
@@ -503,8 +669,11 @@ void main() {
   function still() {
     if (!canvas || blocked) return;
     try {
-      if (frames) Object.assign(frames, { count: 0, matched: false, matchedOld: false, hasField: false, olderTime: null, prevTime: null, currTime: null });
-      resetClock(); take(video.currentTime); present(NEWEST); lastPhase = NEWEST;
+      if (frames) {
+        frames.count = 0; frames.dupCount = 0; frames.lastRawTime = null; frames.hasField = false;
+        for (const slot of frames.slots) { slot.time = null; slot.matched = false; }
+      }
+      resetClock(); take(video.currentTime, true); present(newestPhase()); lastPhase = newestPhase();
     } catch (error) { fail(error); }
   }
 
@@ -518,9 +687,9 @@ void main() {
       const current = anime4k?.mode?.() || 'off';
       if (current !== 'off') { localStorage.setItem(ASIDE_KEY, current); anime4k.select('off'); }
       localStorage.setItem('playerSnapdragon', 'true');
-      // Turned on for the first time: GSR and frame interpolation, as before this was a choice.
+      // Turned on for the first time: GSR upscale on, frame interpolation off by default.
       if (localStorage.getItem('playerSdUpscale') == null) localStorage.setItem('playerSdUpscale', 'gsr');
-      if (localStorage.getItem('playerSdInterp') == null) localStorage.setItem('playerSdInterp', 'true');
+      if (localStorage.getItem('playerSdInterp') == null) localStorage.setItem('playerSdInterp', 'false');
       changed();
     } else {
       localStorage.setItem('playerSnapdragon', 'false'); changed();
@@ -529,6 +698,7 @@ void main() {
     }
   }
   function setInterp(on) { localStorage.setItem('playerSdInterp', String(Boolean(on))); changed(); }
+  function setDedup(on) { localStorage.setItem('playerSdDedup', String(Boolean(on))); changed(); }
   function changed() { release(); blocked = false; message = ''; syncUI(); refresh(); window.LilacCleanup?.syncUI?.(); }
   function frame() {
     if (!canvas || blocked || mode() === 'off' || !frames?.count) return null;
@@ -552,10 +722,12 @@ void main() {
     section.innerHTML = `<p class="ps-group">Snapdragon GSR</p>
       <div id="psSdModes" class="ps-chips">${Object.entries(UPSCALE).map(([key, label]) => `<button type="button" data-sd-upscale="${key}">${label}</button>`).join('')}</div>
       <label class="ps-switch"><span><b>프레임 보간</b><small>24fps 애니 사이에 중간 프레임을 만들어 60fps로 부드럽게 보여줍니다</small></span><input id="psSdInterp" type="checkbox"></label>
+      <label id="psSdDedupRow" class="ps-switch hidden"><span><b>애니 끊김 보정</b><small>같은 그림이 반복되는 장면(12fps 작화)도 뚝뚝 끊기지 않게 부드럽게 이어줍니다. 화면이 약 0.1초 늦게 나올 수 있어요.</small></span><input id="psSdDedup" type="checkbox"></label>
       <small class="ps-note">이 기기는 Snapdragon${chip ? ` (${chip})` : ''}이라 Anime4K 대신 Adreno GPU에 맞춘 Qualcomm Snapdragon GSR로 확대하고, GPU 움직임 추정으로 프레임을 보간합니다. 보간된 화면은 한 프레임(약 0.04초) 늦게 나옵니다. 끊기거나 발열이 심하면 끄세요.</small>
       <small id="psSdStatus" class="ps-note" role="status" aria-live="polite"></small>`;
     section.querySelectorAll('[data-sd-upscale]').forEach(button => button.addEventListener('click', () => select(button.dataset.sdUpscale)));
     section.querySelector('#psSdInterp').addEventListener('change', event => setInterp(event.target.checked));
+    section.querySelector('#psSdDedup').addEventListener('change', event => setDedup(event.target.checked));
   }
 
   function init(options) {
