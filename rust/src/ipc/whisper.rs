@@ -184,8 +184,7 @@ fn save_setting(app: &App, key: &str, value: &str) -> Result<(), String> {
     let file = root(app).join("settings.json");
     let mut settings = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<Map<String, Value>>(&t).ok()).unwrap_or_default();
     settings.insert(key.into(), json!(value));
-    let _ = std::fs::create_dir_all(root(app));
-    std::fs::write(&file, Value::Object(settings).to_string()).map_err(|e| e.to_string())
+    crate::files::write_atomic(&file, Value::Object(settings).to_string()).map_err(|e| e.to_string())
 }
 
 fn select(app: &App, id: &str) -> Answer {

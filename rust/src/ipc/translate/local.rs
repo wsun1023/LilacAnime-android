@@ -208,7 +208,7 @@ fn added(app: &App) -> Vec<Map<String, Value>> {
 }
 
 fn write_added(app: &App, list: &[Map<String, Value>]) -> Result<(), String> {
-    std::fs::write(root(app).join("added.json"), Value::Array(list.iter().cloned().map(Value::Object).collect()).to_string()).map_err(|e| e.to_string())
+    crate::files::write_atomic(&root(app).join("added.json"), Value::Array(list.iter().cloned().map(Value::Object).collect()).to_string()).map_err(|e| e.to_string())
 }
 
 /// os.totalmem() in GB, rounded.
@@ -694,7 +694,7 @@ pub async fn set_accel(app: &App, id: &str) -> Answer {
         _ => Map::new(),
     };
     saved.insert(accel_key(&engine).into(), json!(id));
-    std::fs::write(accel_file(app), Value::Object(saved).to_string()).map_err(|e| e.to_string())?;
+    crate::files::write_atomic(&accel_file(app), Value::Object(saved).to_string()).map_err(|e| e.to_string())?;
     // A new choice tries LiteRT-LM's NPU/GPU again where they failed or crashed before.
     let _ = std::fs::remove_file(root(app).join("litert-accel.json"));
     Ok(runtime_status(app).await)

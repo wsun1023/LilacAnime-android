@@ -81,9 +81,8 @@ fn read(app: &App) -> Vec<Blog> {
 
 fn write(app: &App, blogs: &[Blog]) -> Result<(), String> {
     let target = file(app);
-    let tmp = target.with_extension("json.tmp");
     let text = serde_json::to_vec_pretty(blogs).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &target)).map_err(|e| format!("블로그 목록을 저장하지 못했어요: {e}"))
+    crate::files::write_atomic(&target, text).map_err(|e| format!("블로그 목록을 저장하지 못했어요: {e}"))
 }
 
 fn answer(blogs: &[Blog]) -> Answer {

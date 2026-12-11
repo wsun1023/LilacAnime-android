@@ -246,10 +246,7 @@ pub(crate) fn write_cache(app: &App, name: &str, data: &Map<String, Value>) {
         if written.get(&file).is_some_and(|&n| n > number) {
             return;
         }
-        let temp = PathBuf::from(format!("{}.{}.tmp", file.display(), std::process::id()));
-        if std::fs::write(&temp, text).and_then(|_| std::fs::rename(&temp, &file)).is_err() {
-            let _ = std::fs::remove_file(&temp);
-        }
+        let _ = crate::files::write_atomic(&file, text);
         written.insert(file, number);
     });
 }

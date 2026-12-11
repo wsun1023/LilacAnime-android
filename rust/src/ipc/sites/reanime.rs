@@ -431,27 +431,44 @@ fn or_number(first: Option<&Value>, second: Option<&Value>) -> Value {
 
 /// reanimeMediaFromHtml: the series page's SSR payload (a JS object literal).
 fn from_html(html: &str, original: &Map<String, Value>) -> Map<String, Value> {
+    static START_DATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"start_date:\{day:([0-9]+),month:([0-9]+),year:([0-9]+)").unwrap());
+    static END_DATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"end_date:\{day:([0-9]+),month:([0-9]+),year:([0-9]+)").unwrap());
+    static DESC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"description:"((?:\\.|[^"])*)""#).unwrap());
+    static GENRES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"genres:\[([^\]]*)\]").unwrap());
+    static GENRE_ITEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""((?:\\.|[^"])*)""#).unwrap());
+    static STUDIOS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"studios:\[([^\]]*)\]").unwrap());
+    static STUDIO_ITEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"name:"((?:\\.|[^"])*)""#).unwrap());
+    static TITLE_NATIVE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"title:\{[^}]*native:"((?:\\.|[^"])*)""#).unwrap());
+    static TITLE_ROMAJI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"title:\{[^}]*romaji:"((?:\\.|[^"])*)""#).unwrap());
+    static TITLE_ENGLISH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"title:\{[^}]*english:"((?:\\.|[^"])*)""#).unwrap());
+    static FORMAT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"format:"([^"]+)""#).unwrap());
+    static STATUS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"status:"([^"]+)""#).unwrap());
+    static SOURCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"source:"([A-Z_]+)""#).unwrap());
+    static SEASON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"season:"([^"]+)""#).unwrap());
+    static SEASON_YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"season_year:([0-9]+)").unwrap());
+    static ANILIST_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"anilist_id:([0-9]+)").unwrap());
+    static MAL_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"mal_id:([0-9]+)").unwrap());
     let anime_start = html.find("anime:{");
     let episodes_start = anime_start.and_then(|a| html[a..].find("},episodes:{").map(|b| a + b));
     let media = match (anime_start, episodes_start) {
         (Some(a), Some(b)) if b > a => &html[a..b],
         _ => html,
     };
-    let str_of = |pattern: &str| Regex::new(pattern).unwrap().captures(media).map(|c| decode_js(&c[1])).unwrap_or_default();
-    let list = |pattern: &str, item: &str| -> Vec<String> {
-        match Regex::new(pattern).unwrap().captures(media) {
-            Some(block) => Regex::new(item).unwrap().captures_iter(&block[1]).map(|m| decode_js(&m[1])).filter(|s| !s.is_empty()).collect(),
+    let str_of = |re: &Regex| re.captures(media).map(|c| decode_js(&c[1])).unwrap_or_default();
+    let list = |re: &Regex, item: &Regex| -> Vec<String> {
+        match re.captures(media) {
+            Some(block) => item.captures_iter(&block[1]).map(|m| decode_js(&m[1])).filter(|s| !s.is_empty()).collect(),
             None => vec![],
         }
     };
-    let date = |key: &str| {
-        Regex::new(&format!(r"{key}:\{{day:([0-9]+),month:([0-9]+),year:([0-9]+)")).unwrap().captures(media).map(|m| date_of(js_number(Some(&json!(&m[3]))), js_number(Some(&json!(&m[2]))), js_number(Some(&json!(&m[1]))))).unwrap_or_default()
+    let date = |re: &Regex| {
+        re.captures(media).map(|m| date_of(js_number(Some(&json!(&m[3]))), js_number(Some(&json!(&m[2]))), js_number(Some(&json!(&m[1]))))).unwrap_or_default()
     };
     let doc = dom::load(html);
-    let (start, end) = (date("start_date"), date("end_date"));
-    let desc = description(&str_of(r#"description:"((?:\\.|[^"])*)""#));
-    let genres = list(r"genres:\[([^\]]*)\]", r#""((?:\\.|[^"])*)""#);
-    let studios = list(r"studios:\[([^\]]*)\]", r#"name:"((?:\\.|[^"])*)""#);
+    let (start, end) = (date(&START_DATE), date(&END_DATE));
+    let desc = description(&str_of(&DESC));
+    let genres = list(&GENRES, &GENRE_ITEM);
+    let studios = list(&STUDIOS, &STUDIO_ITEM);
     let mut relations = Vec::new();
     if let Some(rel_start) = html.find("relations:[") {
         if let Some(rel_end) = html[rel_start..].find("],requested:").map(|e| rel_start + e).filter(|e| *e > rel_start) {
@@ -469,10 +486,10 @@ fn from_html(html: &str, original: &Map<String, Value>) -> Map<String, Value> {
     let mut out = original.clone();
     let h1 = super::super::meta::titles::js_trim(&dom::text_of(dom::first(&doc, "h1"))).to_string();
     set(&mut out, "title", if h1.is_empty() { original.get("title").cloned() } else { Some(json!(h1)) });
-    let native = str_of(r#"title:\{[^}]*native:"((?:\\.|[^"])*)""#);
+    let native = str_of(&TITLE_NATIVE);
     out.insert("title_japanese".into(), if native.is_empty() { or(&[original.get("title_japanese")]).cloned().unwrap_or(json!("")) } else { json!(native) });
-    out.insert("romaji".into(), json!(str_of(r#"title:\{[^}]*romaji:"((?:\\.|[^"])*)""#)));
-    out.insert("english".into(), json!(str_of(r#"title:\{[^}]*english:"((?:\\.|[^"])*)""#)));
+    out.insert("romaji".into(), json!(str_of(&TITLE_ROMAJI)));
+    out.insert("english".into(), json!(str_of(&TITLE_ENGLISH)));
     let meta = dom::attr_of(dom::first(&doc, "meta[name=description]"), "content").filter(|s| !s.is_empty()).map(|s| json!(s));
     set(&mut out, "synopsis", if !desc.is_empty() { Some(json!(desc)) } else { meta.or_else(|| original.get("synopsis").cloned()) });
     let og = dom::attr_of(dom::first(&doc, r#"meta[property="og:image"]"#), "content").filter(|s| !s.is_empty()).map(|s| json!(s));
@@ -480,17 +497,17 @@ fn from_html(html: &str, original: &Map<String, Value>) -> Map<String, Value> {
     set(&mut out, "genres", if genres.is_empty() { original.get("genres").cloned() } else { Some(json!(genres.iter().map(|n| json!({ "name": n })).collect::<Vec<_>>())) });
     out.insert("studios".into(), json!(studios.iter().map(|n| json!({ "name": n })).collect::<Vec<_>>()));
     let or_str = |s: String, key: &str| if s.is_empty() { original.get(key).cloned() } else { Some(json!(s)) };
-    set(&mut out, "type", or_str(str_of(r#"format:"([^"]+)""#), "type"));
-    set(&mut out, "status", or_str(str_of(r#"status:"([^"]+)""#), "status"));
-    out.insert("source".into(), json!(str_of(r#"source:"([A-Z_]+)""#)));
-    out.insert("season".into(), json!(str_of(r#"season:"([^"]+)""#)));
-    let season_year = Regex::new(r"season_year:([0-9]+)").unwrap().captures(media).map(|c| c[1].to_string()).unwrap_or_default();
+    set(&mut out, "type", or_str(str_of(&FORMAT), "type"));
+    set(&mut out, "status", or_str(str_of(&STATUS), "status"));
+    out.insert("source".into(), json!(str_of(&SOURCE)));
+    out.insert("season".into(), json!(str_of(&SEASON)));
+    let season_year = SEASON_YEAR.captures(media).map(|c| c[1].to_string()).unwrap_or_default();
     let start_year: String = start.chars().take(4).collect();
     set(&mut out, "year", if !season_year.is_empty() { Some(json!(season_year)) } else if !start_year.is_empty() { Some(json!(start_year)) } else { original.get("year").cloned() });
     out.insert("aired".into(), json!(if !start.is_empty() && !end.is_empty() { format!("{start} ~ {end}") } else { start.clone() }));
-    let id_of = |pattern: &str| Regex::new(pattern).unwrap().captures(media).map(|c| json!(c[1].to_string()));
-    out.insert("anilistId".into(), or_number(id_of(r"anilist_id:([0-9]+)").as_ref(), original.get("anilistId")));
-    out.insert("malId".into(), or_number(id_of(r"mal_id:([0-9]+)").as_ref(), original.get("malId")));
+    let id_of = |re: &Regex| re.captures(media).map(|c| json!(c[1].to_string()));
+    out.insert("anilistId".into(), or_number(id_of(&ANILIST_ID).as_ref(), original.get("anilistId")));
+    out.insert("malId".into(), or_number(id_of(&MAL_ID).as_ref(), original.get("malId")));
     out.insert("related".into(), related(Some(&Value::Array(relations)), original.get("id")));
     out
 }
@@ -516,9 +533,23 @@ fn episode(raw: &Value, anime: &Map<String, Value>) -> Option<Map<String, Value>
     .cloned()
 }
 
+fn ssr_field_re(key: &str) -> Regex {
+    Regex::new(&format!(r#"[{{,]{key}:("(?:\\.|[^"])*"|true|false|[0-9]+)"#)).unwrap()
+}
+
 /// reanimeSsrEpisodes: the series page's first episode page.
 fn ssr_episodes(html: &str, anime: &Map<String, Value>) -> Vec<Map<String, Value>> {
     static ITEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\{aired:"((?:\\.|[^"])*)",[^{}]*?\}"#).unwrap());
+    static EPISODE_NUMBER: LazyLock<Regex> = LazyLock::new(|| ssr_field_re("episode_number"));
+    static TITLE: LazyLock<Regex> = LazyLock::new(|| ssr_field_re("title"));
+    static TITLE_JAPANESE: LazyLock<Regex> = LazyLock::new(|| ssr_field_re("title_japanese"));
+    static AIRED: LazyLock<Regex> = LazyLock::new(|| ssr_field_re("aired"));
+    static IS_FILLER: LazyLock<Regex> = LazyLock::new(|| ssr_field_re("is_filler"));
+    static IS_RECAP: LazyLock<Regex> = LazyLock::new(|| ssr_field_re("is_recap"));
+    static PLAYABLE: LazyLock<Regex> = LazyLock::new(|| ssr_field_re("playable"));
+    static SUBBED: LazyLock<Regex> = LazyLock::new(|| ssr_field_re("subbed"));
+    static DUBBED: LazyLock<Regex> = LazyLock::new(|| ssr_field_re("dubbed"));
+    static THUMBNAIL: LazyLock<Regex> = LazyLock::new(|| ssr_field_re("thumbnail"));
     let Some(start) = html.find("episodes:{data:[").or_else(|| html.find("episodes: {data:[")) else { return vec![] };
     let Some(data_start) = html[start..].find('[').map(|i| start + i) else { return vec![] };
     let Some(data_end) = html[data_start..].find("],limit:").map(|i| data_start + i).filter(|e| *e > data_start) else { return vec![] };
@@ -526,13 +557,13 @@ fn ssr_episodes(html: &str, anime: &Map<String, Value>) -> Vec<Map<String, Value
     ITEM.find_iter(payload)
         .filter_map(|m| {
             let body = m.as_str();
-            let field = |key: &str| Regex::new(&format!(r#"[{{,]{key}:("(?:\\.|[^"])*"|true|false|[0-9]+)"#)).unwrap().captures(body).map(|c| c[1].to_string());
-            let text_of = |key: &str| field(key).filter(|v| v.starts_with('"')).map(|v| decode_js(&v[1..v.len() - 1])).unwrap_or_default();
-            let flag = |key: &str| field(key).as_deref() == Some("true");
+            let field = |re: &Regex| re.captures(body).map(|c| c[1].to_string());
+            let text_of = |re: &Regex| field(re).filter(|v| v.starts_with('"')).map(|v| decode_js(&v[1..v.len() - 1])).unwrap_or_default();
+            let flag = |re: &Regex| field(re).as_deref() == Some("true");
             let raw = json!({
-                "episode_number": json_number(js_number(field("episode_number").map(Value::String).as_ref())), "title": text_of("title"), "title_japanese": text_of("title_japanese"),
-                "aired": text_of("aired"), "is_filler": flag("is_filler"), "is_recap": flag("is_recap"), "playable": field("playable").as_deref() != Some("false"),
-                "subbed": flag("subbed"), "dubbed": flag("dubbed"), "thumbnail": text_of("thumbnail"),
+                "episode_number": json_number(js_number(field(&EPISODE_NUMBER).map(Value::String).as_ref())), "title": text_of(&TITLE), "title_japanese": text_of(&TITLE_JAPANESE),
+                "aired": text_of(&AIRED), "is_filler": flag(&IS_FILLER), "is_recap": flag(&IS_RECAP), "playable": field(&PLAYABLE).as_deref() != Some("false"),
+                "subbed": flag(&SUBBED), "dubbed": flag(&DUBBED), "thumbnail": text_of(&THUMBNAIL),
             });
             episode(&raw, anime)
         })
@@ -637,5 +668,114 @@ mod tests {
         let values = json!([{ "latestAired": 1 }, [2], { "title": 3, "when": 4 }, "T", ["Date", "2026-01-01"]]);
         assert_eq!(decode(values.as_array().unwrap(), &json!(0), 0), Some(json!({ "latestAired": [{ "title": "T", "when": "2026-01-01" }] })));
         assert_eq!(decode_js(r#"a\"bA"#), "a\"bA");
+    }
+
+    #[test]
+    fn ssr_episodes_reads_fields() {
+        let html = concat!(
+            r#"<html><script>episodes:{data:["#,
+            r#"{aired:"2024-04-05",dubbed:false,episode_number:1,is_filler:false,is_recap:false,playable:true,subbed:true,thumbnail:"https://img/1.jpg",title:"Pilot \"One\"",title_japanese:"第1話"},"#,
+            r#"{aired:"2024-04-12",dubbed:true,episode_number:2,is_filler:true,is_recap:true,playable:false,subbed:false,thumbnail:"https://img/2.jpg",title:"",title_japanese:"第2話 \"特別\""}"#,
+            r#"],limit:100}</script></html>"#
+        );
+        let anime = json!({ "id": "test-show", "anilistId": 154587, "malId": 52991 }).as_object().unwrap().clone();
+        let eps = ssr_episodes(html, &anime);
+        assert_eq!(eps.len(), 2);
+        assert_eq!(
+            Value::Object(eps[0].clone()),
+            json!({
+                "name": "1",
+                "number": 1,
+                "url": "https://reanime.to/watch/test-show?ep=1",
+                "dub": false,
+                "provider": "reanime",
+                "anilistId": 154587,
+                "malId": 52991,
+                "title": "Pilot \"One\"",
+                "nativeTitle": "第1話",
+                "airedDate": "2024-04-05",
+                "isFiller": false,
+                "isRecap": false,
+                "playable": true,
+                "subbed": true,
+                "dubbed": false,
+                "thumbnail": "https://img/1.jpg"
+            })
+        );
+        assert_eq!(
+            Value::Object(eps[1].clone()),
+            json!({
+                "name": "2",
+                "number": 2,
+                "url": "https://reanime.to/watch/test-show?ep=2",
+                "dub": false,
+                "provider": "reanime",
+                "anilistId": 154587,
+                "malId": 52991,
+                "title": "Episode 2",
+                "nativeTitle": "第2話 \"特別\"",
+                "airedDate": "2024-04-12",
+                "isFiller": true,
+                "isRecap": true,
+                "playable": false,
+                "subbed": false,
+                "dubbed": true,
+                "thumbnail": "https://img/2.jpg"
+            })
+        );
+    }
+
+    #[test]
+    fn from_html_reads_media() {
+        let html = concat!(
+            r#"<html><head><meta name="description" content="Meta desc"><meta property="og:image" content="https://img/og.webp"></head>"#,
+            r#"<body><h1>  Frieren  </h1><script>anime:{"#,
+            r#"anilist_id:154587,mal_id:52991,"#,
+            r#"description:"Journey \"begins\"<br>with friends","#,
+            r#"start_date:{day:29,month:9,year:2023},end_date:{day:22,month:3,year:2024},"#,
+            r#"format:"TV",status:"FINISHED",source:"MANGA",season:"FALL",season_year:2023,"#,
+            r#"genres:["Adventure","Drama \"Epic\""],"#,
+            r#"studios:[{id:1,name:"Madhouse"},{id:2,name:"Studio \"B\""}],"#,
+            r#"title:{english:"Frieren \"EN\"",native:"葬送のフリーレン",romaji:"Sousou no Frieren"}"#,
+            r#"},episodes:{data:[]},relations:["#,
+            r#"{anime_id:"frieren-ova",cover_image:{extra_large:"https://img/rel.jpg"},format:"OVA",relation_type:"SIDE_STORY",season:"SPRING",season_year:2024,title:{english:"Frieren OVA",native:"特別編",romaji:"Sousou OVA"}}"#,
+            r#"],requested:true</script></body></html>"#
+        );
+        let original = json!({ "id": "frieren", "title": "Orig" }).as_object().unwrap().clone();
+        let out = from_html(html, &original);
+        assert_eq!(out["title"], json!("Frieren"));
+        assert_eq!(out["title_japanese"], json!("葬送のフリーレン"));
+        assert_eq!(out["romaji"], json!("Sousou no Frieren"));
+        assert_eq!(out["english"], json!("Frieren \"EN\""));
+        assert_eq!(out["synopsis"], json!("Journey \"begins\"\nwith friends"));
+        assert_eq!(out["images"], json!({ "webp": { "large_image_url": "https://img/og.webp" } }));
+        assert_eq!(out["genres"], json!([{ "name": "Adventure" }, { "name": "Drama \"Epic\"" }]));
+        assert_eq!(out["studios"], json!([{ "name": "Madhouse" }, { "name": "Studio \"B\"" }]));
+        assert_eq!(out["type"], json!("TV"));
+        assert_eq!(out["status"], json!("FINISHED"));
+        assert_eq!(out["source"], json!("MANGA"));
+        assert_eq!(out["season"], json!("FALL"));
+        assert_eq!(out["year"], json!("2023"));
+        assert_eq!(out["aired"], json!("2023-09-29 ~ 2024-03-22"));
+        assert_eq!(out["anilistId"], json!(154587));
+        assert_eq!(out["malId"], json!(52991));
+        assert_eq!(
+            out["related"],
+            json!([{
+                "provider": "reanime",
+                "id": "frieren-ova",
+                "mal_id": "reanime:frieren-ova",
+                "title": "Frieren OVA",
+                "title_english": "",
+                "title_japanese": "特別編",
+                "romaji": "Sousou OVA",
+                "images": { "webp": { "large_image_url": "https://img/rel.jpg" } },
+                "type": "OVA",
+                "relationType": "SIDE_STORY",
+                "season": "SPRING",
+                "year": 2024,
+                "url": "https://reanime.to/anime/frieren-ova"
+            }])
+        );
     }
 }

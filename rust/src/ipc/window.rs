@@ -77,14 +77,6 @@ pub fn desktop_tray(app: &App, enabled: bool) -> Answer {
     let mut state = read_desktop(app);
     state.insert("trayEnabled".into(), Value::Bool(enabled));
     let file = desktop_file(app);
-    let tmp = file.with_extension("json.tmp");
-    let save = || -> std::io::Result<()> {
-        if let Some(dir) = file.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(&tmp, Value::Object(state.clone()).to_string())?;
-        std::fs::rename(&tmp, &file)
-    };
-    save().map_err(|e| e.to_string())?;
+    crate::files::write_atomic(&file, Value::Object(state).to_string()).map_err(|e| e.to_string())?;
     Ok(json!({ "trayEnabled": enabled }))
 }

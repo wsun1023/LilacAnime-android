@@ -300,6 +300,25 @@ fn detect_episode(name: &str) -> Option<f64> {
         .or_else(|| bare_numbers(&clean).last().copied())
 }
 
+fn cached_regex_is_match(pat: String, text: &str) -> bool {
+    thread_local! {
+        static CACHE: std::cell::RefCell<HashMap<String, Regex>> = std::cell::RefCell::new(HashMap::new());
+    }
+    let re = CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if let Some(re) = map.get(&pat) {
+            return Some(re.clone());
+        }
+        let compiled = Regex::new(&pat).ok()?;
+        if map.len() >= 64 {
+            map.clear();
+        }
+        map.insert(pat, compiled.clone());
+        Some(compiled)
+    });
+    re.is_some_and(|r| r.is_match(text))
+}
+
 pub fn jimaku_episode_score(name: &str, episode: f64) -> i64 {
     if let Some((a, b)) = episode_range(name) {
         return if episode >= a && episode <= b { 45 } else { 0 };
@@ -307,14 +326,13 @@ pub fn jimaku_episode_score(name: &str, episode: f64) -> i64 {
     let lower = norm(name);
     let clean = episode_text(name);
     let n = regex::escape(&js_number_format(episode));
-    let matches = |pat: String, text: &str| Regex::new(&pat).is_ok_and(|re| re.is_match(text));
-    if matches(format!(r"(?:^|[^a-z0-9])s\d{{1,2}}e0*{n}(?:[^0-9]|$)"), &lower) {
+    if cached_regex_is_match(format!(r"(?:^|[^a-z0-9])s\d{{1,2}}e0*{n}(?:[^0-9]|$)"), &lower) {
         return 65;
     }
-    if matches(format!(r"(?:^|[^a-z0-9])(?:ep|episode|e)0*{n}(?:[^0-9]|$)"), &clean) {
+    if cached_regex_is_match(format!(r"(?:^|[^a-z0-9])(?:ep|episode|e)0*{n}(?:[^0-9]|$)"), &clean) {
         return 58;
     }
-    if matches(format!(r"(?:^|[^a-z0-9])0*{n}[\s\u{{feff}}]*(?:화|회|편|話)"), &clean) {
+    if cached_regex_is_match(format!(r"(?:^|[^a-z0-9])0*{n}[\s\u{{feff}}]*(?:화|회|편|話)"), &clean) {
         return 55;
     }
     let nums = bare_numbers(&clean);
@@ -322,7 +340,7 @@ pub fn jimaku_episode_score(name: &str, episode: f64) -> i64 {
         50
     } else if nums.contains(&episode) {
         30
-    } else if episode.fract() != 0.0 && matches(format!(r"(?:^|[^a-z0-9])0*{n}(?:[^a-z0-9]|$)"), &clean) {
+    } else if episode.fract() != 0.0 && cached_regex_is_match(format!(r"(?:^|[^a-z0-9])0*{n}(?:[^a-z0-9]|$)"), &clean) {
         50
     } else {
         0

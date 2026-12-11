@@ -276,7 +276,7 @@ impl Library {
     fn save(&self) {
         if self.changed {
             let index = json!({ "files": self.files, "labels": self.labels, "sources": self.sources });
-            let _ = std::fs::write(self.dir.join("index.json"), serde_json::to_vec(&index).unwrap_or_default());
+            let _ = crate::files::write_atomic(&self.dir.join("index.json"), serde_json::to_vec(&index).unwrap_or_default());
         }
     }
 

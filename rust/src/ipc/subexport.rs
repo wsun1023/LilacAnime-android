@@ -480,7 +480,7 @@ fn with_works<T>(app: &App, f: impl FnOnce(&mut Value) -> (T, bool)) -> T {
     let mut index: Value = std::fs::read(&file).ok().and_then(|raw| serde_json::from_slice(&raw).ok()).unwrap_or_else(|| json!({}));
     let (out, changed) = f(&mut index);
     if changed {
-        if let Err(error) = std::fs::write(&file, serde_json::to_vec(&index).unwrap_or_default()) {
+        if let Err(error) = crate::files::write_atomic(&file, serde_json::to_vec(&index).unwrap_or_default()) {
             log::warn!("subtitle works: {error}");
         }
     }

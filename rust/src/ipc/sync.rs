@@ -94,13 +94,10 @@ fn load(app: &App) -> Map<String, Value> {
 /// Saved as device-sync.cjs did (JSON indented by one space).
 fn save(app: &App, config: &Map<String, Value>) -> Result<(), String> {
     let path = file(app);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
     let mut out = Vec::new();
     let mut serializer = serde_json::Serializer::with_formatter(&mut out, serde_json::ser::PrettyFormatter::with_indent(b" "));
     serde::Serialize::serialize(&Value::Object(config.clone()), &mut serializer).map_err(|e| e.to_string())?;
-    std::fs::write(path, out).map_err(|e| e.to_string())
+    crate::files::write_atomic(&path, out).map_err(|e| e.to_string())
 }
 
 fn status_of(config: &Map<String, Value>) -> Value {

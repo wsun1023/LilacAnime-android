@@ -30,6 +30,7 @@ type Queued = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 
 const MAX_CONCURRENT_DOWNLOADS: usize = 2;
 const ACTIVE: [&str; 3] = ["queued", "resolving", "downloading"];
+const PROGRESS_DISK_INTERVAL: Duration = Duration::from_secs(2);
 /// Node's fetch, when its request is stopped.
 pub const ABORTED: &str = "This operation was aborted";
 
@@ -62,6 +63,7 @@ struct Inner {
     retry: HashMap<String, tokio::task::AbortHandle>,
     backfilling: bool,
     notify: NotifyState,
+    last_saved: Option<std::time::Instant>,
 }
 
 struct Active {
@@ -339,7 +341,7 @@ pub fn start(app: &Arc<App>) {
         .build()
         .expect("http client");
     let created = Manager {
-        inner: Mutex::new(Inner { jobs, root, active: HashMap::new(), retry: HashMap::new(), backfilling: false, notify: NotifyState::default() }),
+        inner: Mutex::new(Inner { jobs, root, active: HashMap::new(), retry: HashMap::new(), backfilling: false, notify: NotifyState::default(), last_saved: None }),
         resolving: tokio::sync::Mutex::new(()),
         tracks,
         client,
@@ -412,6 +414,19 @@ impl Manager {
         save(app, &mut self.inner.lock());
     }
 
+    /// Updates a job's progress: UI and Android notifications go out immediately, disk flush is throttled to 2 s.
+    pub fn set_progress(&self, app: &App, id: &str, value: Value) {
+        let mut inner = self.inner.lock();
+        let Some(job) = inner.jobs.iter_mut().find(|job| job_id(job) == id) else {
+            return;
+        };
+        if job.get("progress") == Some(&value) {
+            return;
+        }
+        job.insert("progress".into(), value);
+        save_throttled(app, &mut inner);
+    }
+
     pub fn queue_track_work(&self, work: Queued) {
         let _ = self.tracks.send(work);
     }
@@ -421,20 +436,35 @@ fn job_id(job: &Job) -> &str {
     job.get("id").and_then(Value::as_str).unwrap_or("")
 }
 
-/// Written to downloads.json and sent to the page (downloads:changed), as save() did.
-fn save(app: &App, inner: &mut Inner) {
+fn write_state(app: &App, inner: &mut Inner) {
     let file = &manager(app).state_file;
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
     let all: Vec<Value> = inner.jobs.iter().map(|job| Value::Object(job.clone())).collect();
-    if let Ok(text) = serde_json::to_string_pretty(&all) {
-        if let Err(error) = std::fs::write(file, text) {
+    if let Ok(text) = serde_json::to_string(&all) {
+        if let Err(error) = crate::files::write_atomic(file, text) {
             log::warn!("downloads: {error}");
+        } else {
+            inner.last_saved = Some(std::time::Instant::now());
         }
     }
+}
+
+fn notify(app: &App, inner: &mut Inner) {
     app.send("downloads:changed", &list_of(inner));
     sync_notification(app, inner);
+}
+
+/// Written to downloads.json and sent to the page (downloads:changed), as save() did.
+fn save(app: &App, inner: &mut Inner) {
+    write_state(app, inner);
+    notify(app, inner);
+}
+
+/// Sends UI/notification updates immediately and writes downloads.json only if at least 2 s passed since the last write.
+fn save_throttled(app: &App, inner: &mut Inner) {
+    if inner.last_saved.is_none_or(|last| last.elapsed() >= PROGRESS_DISK_INTERVAL) {
+        write_state(app, inner);
+    }
+    notify(app, inner);
 }
 
 fn job_display_label(job: &Job) -> String {
@@ -828,35 +858,17 @@ async fn transfer_episode(app: &Arc<App>, id: &str, cancel: &Cancel) -> Result<(
     let lower = url.to_ascii_lowercase();
     let m3u8 = lower.match_indices(".m3u8").any(|(i, _)| lower[i + 5..].is_empty() || lower[i + 5..].starts_with('?'));
     let is_hls = ftruthy(&stream, "mirror") || ftruthy(&stream, "hls") || m3u8 || parsed.path().starts_with("/__flix/");
-    let progress = |value: u64| {
-        manager.update(app, id, false, |job| {
-            if job.get("progress") != Some(&json!(value)) {
-                job.insert("progress".into(), json!(value));
-            }
-        });
-    };
-    let report = |value: u64| {
-        let changed = manager.job(id).is_some_and(|job| field(&job, "progress") != Some(&json!(value)));
-        if changed {
-            progress(value);
-            manager.save(app);
-        }
-    };
+    let report = |value: u64| manager.set_progress(app, id, json!(value));
     let local = app.local_token();
     let first = if is_hls {
         hls::mirror(manager.client(), &local, &stream, &partial_path, &file_path, cancel, &report).await?
     } else {
         transfer::mirror_file(manager.client(), &local, &stream, &partial_path, cancel, &|received, total| {
-            let current = manager.job(id).and_then(|job| field(&job, "progress").cloned());
-            let value = if total > 0 {
-                Value::from(((received as f64 / total as f64) * 95.0).floor().min(95.0) as u64)
-            } else {
-                current.clone().filter(truthy).unwrap_or(json!(0))
-            };
-            if current.as_ref() != Some(&value) {
-                manager.update(app, id, true, |job| {
-                    job.insert("progress".into(), value);
-                });
+            if total > 0 {
+                let value = Value::from(((received as f64 / total as f64) * 95.0).floor().min(95.0) as u64);
+                manager.set_progress(app, id, value);
+            } else if manager.job(id).and_then(|job| field(&job, "progress").cloned()).filter(truthy).is_none() {
+                manager.set_progress(app, id, json!(0));
             }
         })
         .await?
@@ -1235,7 +1247,9 @@ pub fn set_root(app: &Arc<App>, dir: &str) -> Answer {
         let mut inner = manager.inner.lock();
         inner.root = Some(dir.to_string());
         let saved = if dir == manager.default_root { "" } else { dir };
-        let _ = std::fs::write(&manager.settings_file, json!({ "root": saved }).to_string());
+        if let Err(error) = crate::files::write_atomic(&manager.settings_file, json!({ "root": saved }).to_string()) {
+            log::warn!("downloads settings: {error}");
+        }
         let found = relink(&mut inner);
         save(app, &mut inner);
         let missing = list_of(&inner).as_array().map(|jobs| jobs.iter().filter(|job| ftruthy(job, "missing")).count()).unwrap_or(0);
@@ -1362,6 +1376,7 @@ mod tests {
             retry: HashMap::new(),
             backfilling: false,
             notify: NotifyState::default(),
+            last_saved: None,
         };
         let first = build_notification_update(&mut inner).expect("active update");
         assert_eq!(first["active"], true);

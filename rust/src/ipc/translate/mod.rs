@@ -823,12 +823,9 @@ pub async fn save_settings(app: &App, change: &Map<String, Value>) -> Answer {
         }
     }
     let file = app.config.user_data.join("translation.json");
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
     let gen = |settings: &Map<String, Value>, name: &str| settings.get("localGen").and_then(|g| g.get(name)).cloned();
     let smooth_changed = next.get("gpuSmooth") != current.get("gpuSmooth") || ["ctx", "threads"].iter().any(|n| gen(&next, n) != gen(&current, n));
-    std::fs::write(&file, Value::Object(next).to_string()).map_err(|e| e.to_string())?;
+    crate::files::write_atomic(&file, Value::Object(next).to_string()).map_err(|e| e.to_string())?;
     // The server keeps the settings it was started with: an idle one stops so the next translation starts it again.
     if smooth_changed {
         llama::stop_if_idle(app);

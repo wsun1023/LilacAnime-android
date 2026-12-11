@@ -208,14 +208,9 @@ fn save_cache(app: &App, cache: &CacheFile) {
         *guard = Some(cache.clone());
     }
     let path = cache_path(app);
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
     let Ok(json_bytes) = serde_json::to_vec(cache) else { return };
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, &json_bytes).is_ok() && std::fs::rename(&tmp, &path).is_err() {
-        let _ = std::fs::write(&path, &json_bytes);
-        let _ = std::fs::remove_file(&tmp);
+    if let Err(error) = crate::files::write_atomic(&path, &json_bytes) {
+        log::warn!("oped cache: {error}");
     }
 }
 

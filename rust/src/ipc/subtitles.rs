@@ -72,10 +72,7 @@ fn write(app: &App, data: &Data) {
     if serde::Serialize::serialize(data, &mut serializer).is_err() {
         return;
     }
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if let Err(error) = std::fs::write(&file, out) {
+    if let Err(error) = crate::files::write_atomic(&file, out) {
         log::warn!("subtitle store: {error}");
     }
 }

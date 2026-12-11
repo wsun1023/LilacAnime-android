@@ -219,6 +219,26 @@ pub fn file_url(path: &str) -> String {
     url::Url::from_file_path(path).map(|u| u.to_string()).unwrap_or_else(|_| format!("file://{path}"))
 }
 
+/// Writes `bytes` to `<path>.tmp` in the same folder and renames it over `path` so a crash mid-write cannot leave a
+/// truncated file behind. Creates missing parent directories first.
+pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut tmp = path.as_os_str().to_os_string();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    if let Err(err) = std::fs::write(&tmp, bytes.as_ref()) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
 /// Every file:// string in an IPC answer, made a /__lilac_fs/ address the page can read (android-boot.cjs'
 /// rewriteFileUrls).
 pub fn rewrite_file_urls(value: &mut Value, port: u16) {
@@ -312,6 +332,24 @@ mod tests {
         let traversal = allowed_dir.join("..").join("outside").join("secret.json");
         assert!(!allowed_in(&traversal.to_string_lossy(), &roots));
         assert!(!allowed_in(&allowed_dir.join("missing.mp4").to_string_lossy(), &roots));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn write_atomic_replaces_whole_file() {
+        let base = std::env::temp_dir().join(format!("lilac-atomic-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let target = base.join("nested").join("data.json");
+        let tmp = base.join("nested").join("data.json.tmp");
+
+        write_atomic(&target, b"{\"v\":1}").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"{\"v\":1}");
+        assert!(!tmp.exists());
+
+        write_atomic(&target, b"{\"v\":2,\"extra\":true}").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"{\"v\":2,\"extra\":true}");
+        assert!(!tmp.exists());
 
         let _ = std::fs::remove_dir_all(&base);
     }

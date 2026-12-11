@@ -60,8 +60,14 @@ pub fn smi_to_vtt(file: &Path) -> PathBuf {
     static BR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<br[\s\u{feff}]*/?>").unwrap());
     static P: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)</p[\s\u{feff}]*>").unwrap());
     static TAGS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").unwrap());
+    static NBSP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)&nbsp;").unwrap());
+    static LT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)&lt;").unwrap());
+    static GT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)&gt;").unwrap());
+    static QUOT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)&quot;").unwrap());
+    static APOS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)&apos;").unwrap());
     static HEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)&#x([0-9a-f]+);").unwrap());
     static DEC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"&#(\d+);").unwrap());
+    static AMP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)&amp;").unwrap());
     static EXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.(smi|sami)$").unwrap());
     let source = read_text(file);
     let mut syncs: Vec<(u64, String)> = Vec::new();
@@ -76,20 +82,19 @@ pub fn smi_to_vtt(file: &Path) -> PathBuf {
         }
     }
     let character = |code: u64| u32::try_from(code).ok().and_then(char::from_u32).map(String::from).unwrap_or_default();
-    let ci = |text: &str, from: &str, to: &str| Regex::new(&format!("(?i){}", regex::escape(from))).unwrap().replace_all(text, to).into_owned();
     let clean = |raw: &str| {
         let t = LINES.replace_all(raw, " ");
         let t = BR.replace_all(&t, "\n");
         let t = P.replace_all(&t, "\n");
         let t = TAGS.replace_all(&t, "");
-        let t = ci(&t, "&nbsp;", " ");
-        let t = ci(&t, "&lt;", "<");
-        let t = ci(&t, "&gt;", ">");
-        let t = ci(&t, "&quot;", "\"");
-        let t = ci(&t, "&apos;", "'");
+        let t = NBSP.replace_all(&t, " ");
+        let t = LT.replace_all(&t, "<");
+        let t = GT.replace_all(&t, ">");
+        let t = QUOT.replace_all(&t, "\"");
+        let t = APOS.replace_all(&t, "'");
         let t = HEX.replace_all(&t, |c: &regex::Captures| character(u64::from_str_radix(&c[1], 16).unwrap_or(u64::MAX)));
         let t = DEC.replace_all(&t, |c: &regex::Captures| character(c[1].parse().unwrap_or(u64::MAX)));
-        cue_text(&ci(&t, "&amp;", "&"))
+        cue_text(&AMP.replace_all(&t, "&"))
     };
     let cues: Vec<String> = syncs
         .iter()
@@ -665,5 +670,59 @@ mod tests {
         let source = format!("{head}Dialogue: 0,0:04:22.03,0:04:26.03,Default,,0000,0000,0000,,{{\\pos(252,497)\\fscx50\\c&H00FF00&}}（クリリン）{{\\fscx100}}悟飯");
         let out = rewrite_ass(&source, |_| AssLine::Text("번역".into())).unwrap();
         assert_eq!(out.split("\r\n").nth(2), Some("Dialogue: 0,0:04:22.03,0:04:26.03,Default,,0000,0000,0000,,{\\pos(252,497)\\c&H00FF00&}번역"));
+    }
+
+    #[test]
+    fn smi_entities_and_tags() {
+        let dir = std::env::temp_dir().join(format!("lilac-smi-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let smi = dir.join("sample.smi");
+        let body = concat!(
+            "<SAMI><BODY>\r\n",
+            "<SYNC Start=1000><P Class=KRCC>Hello&NBSP;World<BR>&Lt;tag&GT; &QUOT;q&apos;</p>\r\n",
+            "<SYNC Start=2500><P Class=KRCC>&amp;lt; &AMP;gt; &#x41;&#x62; &#65;&#98; --> ok</P>\r\n",
+            "<SYNC Start=4000><P Class=KRCC>&nbsp;\r\n",
+            "<SYNC Start=6000><P Class=KRCC>Last\r\nline",
+            "</BODY></SAMI>"
+        );
+        std::fs::write(&smi, body).unwrap();
+        let out = smi_to_vtt(&smi);
+        let vtt = std::fs::read_to_string(&out).unwrap();
+        assert_eq!(
+            vtt,
+            concat!(
+                "WEBVTT\n\n",
+                "1\n00:00:01.000 --> 00:00:02.500\nHello World\n&lt;tag&gt; \"q'\n\n",
+                "2\n00:00:02.500 --> 00:00:04.000\n&amp;lt; &amp;gt; Ab Ab → ok\n\n",
+                "4\n00:00:06.000 --> 00:00:11.000\nLast line\n"
+            )
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore]
+    fn smi_timing_2000_cues() {
+        let dir = std::env::temp_dir().join(format!("lilac-smi-timing-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let smi = dir.join("bench.smi");
+        let mut body = String::from("<SAMI><BODY>\r\n");
+        for i in 0..2000u64 {
+            body.push_str(&format!(
+                "<SYNC Start={}><P Class=KRCC>대사&nbsp;{}<br>&lt;테스트&gt; &quot;인용&quot; &amp; &#65;\r\n",
+                i * 1000,
+                i
+            ));
+        }
+        body.push_str("</BODY></SAMI>");
+        std::fs::write(&smi, body).unwrap();
+        let started = std::time::Instant::now();
+        let out = smi_to_vtt(&smi);
+        let elapsed = started.elapsed();
+        let vtt = std::fs::read_to_string(&out).unwrap();
+        assert!(vtt.starts_with("WEBVTT\n\n1\n"));
+        assert!(vtt.contains("2000\n"));
+        eprintln!("smi_timing_2000_cues: {:.2} ms", elapsed.as_secs_f64() * 1000.0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

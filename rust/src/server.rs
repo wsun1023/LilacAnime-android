@@ -758,13 +758,8 @@ fn write_storage_copy(app: &App, raw: &[u8]) -> Result<(), String> {
         return Ok(()); // a late write from before
     }
     let file = storage_file(app);
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    let tmp = file.with_extension("json.tmp");
     let out = serde_json::json!({ "rev": saved["rev"], "items": saved["items"] });
-    std::fs::write(&tmp, out.to_string()).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &file).map_err(|e| e.to_string())
+    crate::files::write_atomic(&file, out.to_string()).map_err(|e| e.to_string())
 }
 
 /// Runs first in the page, before anything reads localStorage.
