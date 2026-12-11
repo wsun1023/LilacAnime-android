@@ -445,7 +445,16 @@ async fn handle(State(app): State<Arc<App>>, request: Request) -> Response<Body>
         }
     }
     match inside(&root.join("src"), path.trim_start_matches('/')) {
-        Some(file) => serve_file(&headers, &file.to_string_lossy()).await,
+        Some(file) => {
+            let mut response = serve_file(&headers, &file.to_string_lossy()).await;
+            // Linked by index.html with the version it has now (version_assets): kept without asking again. Any other
+            // address of it (a stale version, none) keeps the default, asked about each time.
+            let asked = url::form_urlencoded::parse(query.as_bytes()).find(|(k, _)| k == "v").map(|(_, v)| v.into_owned());
+            if response.status().is_success() && asked.is_some() && asked == files::asset_version(&file) {
+                response.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static(files::VERSIONED_CACHE));
+            }
+            response
+        }
         None => Response::builder().status(StatusCode::NOT_FOUND).body(Body::from("Not found")).unwrap(),
     }
 }
@@ -584,6 +593,23 @@ pub(crate) fn patch_index_html(mut html: String, soc: &str) -> (String, Vec<&'st
     (html, missing)
 }
 
+/// The page's own files linked from index.html (src="app.js", href="styles.css") get their version in the address
+/// (app.js?v=…). The WebView then keeps them from one start to the next without asking the server about each of the
+/// ~35 files (the src/ route sends a long cache time for a current version); an updated file has a new address. Only
+/// plain relative paths to files that exist are touched: not /__lilac_… addresses, other sites, data: or #ids.
+fn version_assets(html: &str, src_dir: &Path) -> String {
+    static LINK: OnceLock<regex::Regex> = OnceLock::new();
+    let link = LINK.get_or_init(|| regex::Regex::new(r#"\b(src|href)="([A-Za-z0-9_][A-Za-z0-9_./-]*)""#).unwrap());
+    link.replace_all(html, |caps: &regex::Captures| {
+        let (attr, rel) = (&caps[1], &caps[2]);
+        match inside(src_dir, rel).and_then(|file| files::asset_version(&file)) {
+            Some(version) => format!("{attr}=\"{rel}?v={version}\""),
+            None => caps[0].to_string(),
+        }
+    })
+    .into_owned()
+}
+
 /// src/index.html with the Android parts put in (android-boot.cjs, step 8).
 async fn index_html(app: &App) -> Response<Body> {
     let html = match tokio::fs::read_to_string(app.config.root.join("src").join("index.html")).await {
@@ -592,6 +618,7 @@ async fn index_html(app: &App) -> Response<Body> {
     };
     let soc = script_json(&device_soc(app).await);
     let (html, missing) = patch_index_html(html, &soc);
+    let html = version_assets(&html, &app.config.root.join("src"));
     if !missing.is_empty() {
         log::warn!("[index_html] missing markers: {:?}", missing);
     }
@@ -910,5 +937,34 @@ mod tests {
         assert!(patched.contains("/__lilac_preload.js"));
         assert!(patched.contains("/__lilac_snapdragon.js"));
         assert!(patched.contains("/__lilac_gestures.js"));
+    }
+
+    #[test]
+    fn page_files_linked_with_their_version() {
+        let dir = std::env::temp_dir().join(format!("lilac-version-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(dir.join("vendor"));
+        std::fs::write(dir.join("app.js"), b"1").unwrap();
+        std::fs::write(dir.join("vendor/hls.min.js"), b"2").unwrap();
+        let html = r##"<link rel="stylesheet" href="missing.css" /><script src="app.js"></script><script src="vendor/hls.min.js"></script><script src="/__lilac_preload.js"></script><a href="https://example.com/app.js"></a><a href="#app.js"></a><img src="data:image/png;base64,AA">"##;
+        let out = version_assets(html, &dir);
+        let app = files::asset_version(&dir.join("app.js")).unwrap();
+        assert!(out.contains(&format!("src=\"app.js?v={app}\"")), "{out}");
+        assert!(out.contains("src=\"vendor/hls.min.js?v="), "{out}");
+        for kept in ["href=\"missing.css\"", "src=\"/__lilac_preload.js\"", "href=\"https://example.com/app.js\"", "href=\"#app.js\"", "src=\"data:image/png;base64,AA\""] {
+            assert!(out.contains(kept), "{kept} changed: {out}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_index_links_every_script_and_style_with_a_version() {
+        let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("app/src/main/assets/nodejs-project/src");
+        let (patched, _) = patch_index_html(std::fs::read_to_string(src.join("index.html")).unwrap(), "null");
+        let out = version_assets(&patched, &src);
+        let tags = regex::Regex::new(r#"<script[^>]*\ssrc="([^"]+)"|<link rel="stylesheet" href="([^"]+)""#).unwrap();
+        for caps in tags.captures_iter(&out) {
+            let link = caps.get(1).or(caps.get(2)).unwrap().as_str();
+            assert!(link.starts_with("/__lilac_") || link.contains("?v="), "{link} has no version");
+        }
     }
 }

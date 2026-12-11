@@ -85,6 +85,28 @@ fn parse_range(range: &str, total: u64) -> Option<Result<(u64, u64), ()>> {
     Some(Ok((start, end)))
 }
 
+/// A file's validator: its size and the time it was last written. The page's files are copied out of the APK again
+/// when the app is updated (AssetExtractor), which gives them a new time, so the tag changes whenever they can have.
+fn file_etag(meta: &std::fs::Metadata) -> Option<String> {
+    let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("\"{:x}-{:x}\"", meta.len(), modified.as_nanos()))
+}
+
+/// The version a page file is linked with (index.html's src="app.js?v=…"): its tag without the quotes, so it changes
+/// whenever the file can have.
+pub fn asset_version(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok().filter(|meta| meta.is_file())?;
+    file_etag(&meta).map(|tag| tag.trim_matches('"').to_string())
+}
+
+/// For an address linked with its version: kept for a year without asking, as a new version is a new address.
+pub const VERSIONED_CACHE: &str = "public, max-age=31536000, immutable";
+
+/// Whether an If-None-Match header names this tag (a list of tags, weak ones included, or *).
+fn etag_matches(if_none_match: &str, etag: &str) -> bool {
+    if_none_match.split(',').map(str::trim).any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == etag)
+}
+
 pub async fn serve_file(headers: &HeaderMap, path: &str) -> Response<Body> {
     let meta = match tokio::fs::metadata(path).await {
         Ok(meta) => meta,
@@ -94,14 +116,31 @@ pub async fn serve_file(headers: &HeaderMap, path: &str) -> Response<Body> {
         return plain(StatusCode::NOT_FOUND, "Not a file");
     }
     let total = meta.len();
+    let etag = file_etag(&meta);
+    // The WebView keeps what it was sent (no-cache: kept, but asked about each time). A copy still current is answered
+    // with 304 and no body, so the app's scripts and styles are not sent again on every start and their compiled code
+    // cache stays valid. Ranges (video) go on as before.
+    if let (Some(etag), Some(asked)) = (&etag, headers.get("if-none-match").and_then(|v| v.to_str().ok())) {
+        if !headers.contains_key("range") && etag_matches(asked, etag) {
+            return Response::builder()
+                .status(StatusCode::NOT_MODIFIED)
+                .header("ETag", etag.as_str())
+                .header("Cache-Control", "no-cache")
+                .body(Body::empty())
+                .unwrap();
+        }
+    }
     let mut file = match tokio::fs::File::open(path).await {
         Ok(file) => file,
         Err(error) => return plain(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
     };
-    let builder = Response::builder()
+    let mut builder = Response::builder()
         .header("Content-Type", mime_for(path))
         .header("Accept-Ranges", "bytes")
         .header("Cache-Control", "no-cache");
+    if let Some(etag) = &etag {
+        builder = builder.header("ETag", etag.as_str());
+    }
     if let Some(range) = headers.get("range").and_then(|v| v.to_str().ok()) {
         match parse_range(range, total) {
             Some(Ok((start, end))) => {
@@ -207,6 +246,44 @@ mod tests {
         assert_eq!(parse_range("bytes=10-", 10), Some(Err(())));
         assert_eq!(parse_range("bytes=-5", 10), Some(Ok((0, 5))));
         assert_eq!(parse_range("items=1-2", 10), None);
+    }
+
+    #[test]
+    fn etag_lists() {
+        assert!(etag_matches("\"a-1\"", "\"a-1\""));
+        assert!(etag_matches("\"b-2\", W/\"a-1\"", "\"a-1\""));
+        assert!(etag_matches("*", "\"a-1\""));
+        assert!(!etag_matches("\"a-2\"", "\"a-1\""));
+        assert!(!etag_matches("", "\"a-1\""));
+    }
+
+    #[tokio::test]
+    async fn unchanged_file_answers_not_modified() {
+        let dir = std::env::temp_dir().join(format!("lilac-etag-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("app.js");
+        std::fs::write(&file, b"console.log(1)").unwrap();
+        let path = file.to_string_lossy().to_string();
+
+        let first = serve_file(&HeaderMap::new(), &path).await;
+        assert_eq!(first.status(), StatusCode::OK);
+        let etag = first.headers().get("etag").expect("etag").to_str().unwrap().to_string();
+
+        let mut asked = HeaderMap::new();
+        asked.insert("if-none-match", etag.parse().unwrap());
+        let again = serve_file(&asked, &path).await;
+        assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(again.headers().get("etag").unwrap().to_str().unwrap(), etag);
+
+        // A range is always sent (the video element asks for its parts with the tag it has).
+        asked.insert("range", "bytes=0-3".parse().unwrap());
+        assert_eq!(serve_file(&asked, &path).await.status(), StatusCode::PARTIAL_CONTENT);
+
+        // Written again (a longer file): a new tag, so the old one is sent in full.
+        std::fs::write(&file, b"console.log(12)").unwrap();
+        asked.remove("range");
+        assert_eq!(serve_file(&asked, &path).await.status(), StatusCode::OK);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
