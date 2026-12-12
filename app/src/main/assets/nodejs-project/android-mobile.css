@@ -1735,7 +1735,8 @@ html.android body.native-player-active #videoStage {
 html.android body.native-player-active::after {
   background: transparent !important;
 }
-html.android body.native-player-active #video {
+html.android body.native-player-active #video,
+html.android body.native-player-active .anime4k-canvas {
   opacity: 0 !important;
 }
 

@@ -368,7 +368,8 @@ void main() {
   function spend(now) { budget = Math.max(0, budget - FRAME_MS); lastDraw = now; }
   function resetPacing() { budget = 0; lastTick = 0; lastDraw = -Infinity; }
   const wantedSource = () => window.LilacCleanup?.active?.() ? 'cleanup' : 'video';
-  const visible = () => document.body.classList.contains('player-mode');
+  const nativeOn = () => Boolean(window.LilacNativePlayer?.active?.()) || document.body.classList.contains('native-player-active');
+  const visible = () => document.body.classList.contains('player-mode') && !nativeOn();
 
   function syncUI() {
     document.querySelectorAll('[data-sd-upscale]').forEach(button => {
@@ -667,7 +668,7 @@ void main() {
   }
   // A seek or a pause: the frame on screen is taken anew and shown as it is.
   function still() {
-    if (!canvas || blocked) return;
+    if (!canvas || blocked || !visible()) return;
     try {
       if (frames) {
         frames.count = 0; frames.dupCount = 0; frames.lastRawTime = null; frames.hasField = false;

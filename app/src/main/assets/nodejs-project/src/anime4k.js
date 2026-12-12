@@ -9,7 +9,8 @@
   // 워터마크·자막 지우기 on: its canvas (the picture with them removed) is what is enlarged (src/video-cleanup.js).
   const wantedSource = () => window.LilacCleanup?.active?.() ? 'cleanup' : 'video';
   const mode = () => Object.hasOwn(modes, localStorage.getItem('playerAnime4k')) ? localStorage.getItem('playerAnime4k') : 'off';
-  const visible = () => document.body.classList.contains('player-mode');
+  const nativeOn = () => Boolean(window.LilacNativePlayer?.active?.()) || document.body.classList.contains('native-player-active');
+  const visible = () => document.body.classList.contains('player-mode') && !nativeOn();
   function syncUI() {
     document.querySelectorAll('[data-anime4k]').forEach(button => {
       const selected = button.dataset.anime4k === mode();

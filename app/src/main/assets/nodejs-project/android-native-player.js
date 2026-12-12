@@ -712,6 +712,7 @@
     sendOptions();
     sendAiOptions();
     uploadedMaskRef = null;
+    window.LilacAnime4K?.reset?.();
     window.LilacCleanup?.syncNative?.();
     startSubtitleLoop();
     syncUI();
