@@ -1140,7 +1140,7 @@ void InterpPipeline::tuneClock(double mediaTimeSec, int64_t nowNs, float rate) {
         clockRate_ = rate;
         clockValid_ = true;
     } else {
-        clockOffset_ += (measured - clockOffset_) * 0.1;
+        clockOffset_ += (measured - clockOffset_) * 0.025;
     }
 }
 

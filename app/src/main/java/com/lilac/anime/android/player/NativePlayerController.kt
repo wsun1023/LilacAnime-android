@@ -408,10 +408,44 @@ class NativePlayerController(
     }
 
     private fun applySurfaceFrameRate(surface: Surface?, fps: Int) {
+        val clamped = if (fps > 0) fps.coerceAtMost(maxDisplayRefreshRate()).toFloat() else 0f
+        // Also hint WindowManager preferredDisplayModeId / preferredRefreshRate so HyperOS/LTPO
+        // tablets don't drop to 50Hz idle mode while interpolating at 60/90/120fps.
+        mainHandler.post {
+            try {
+                val win = activity.window ?: return@post
+                val lp = win.attributes
+                var bestModeId = 0
+                if (clamped > 0f) {
+                    val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        activity.display
+                    } else {
+                        @Suppress("DEPRECATION")
+                        activity.windowManager.defaultDisplay
+                    }
+                    val curMode = display?.mode
+                    val modes = display?.supportedModes
+                    if (curMode != null && modes != null) {
+                        val match = modes
+                            .filter { it.physicalWidth == curMode.physicalWidth && it.physicalHeight == curMode.physicalHeight }
+                            .minByOrNull { kotlin.math.abs(it.refreshRate - clamped) }
+                        if (match != null && kotlin.math.abs(match.refreshRate - clamped) <= 2.0f) {
+                            bestModeId = match.modeId
+                        }
+                    }
+                }
+                if (lp.preferredDisplayModeId != bestModeId || lp.preferredRefreshRate != clamped) {
+                    lp.preferredDisplayModeId = bestModeId
+                    lp.preferredRefreshRate = clamped
+                    win.attributes = lp
+                }
+            } catch (e: Exception) {
+                DebugLog.w(TAG) { "window refresh rate hint failed: ${e.message}" }
+            }
+        }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         if (surface == null || !surface.isValid) return
         try {
-            val clamped = if (fps > 0) fps.coerceAtMost(maxDisplayRefreshRate()).toFloat() else 0f
             val compat = if (clamped > 0f) Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE else Surface.FRAME_RATE_COMPATIBILITY_DEFAULT
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 surface.setFrameRate(clamped, compat, Surface.CHANGE_FRAME_RATE_ALWAYS)
