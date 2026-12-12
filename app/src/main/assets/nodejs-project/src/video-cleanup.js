@@ -182,8 +182,28 @@ void main() {
     const next = () => { frameId = null; refresh(); };
     if (video.requestVideoFrameCallback) { frameKind = 'video'; frameId = video.requestVideoFrameCallback(next); } else { frameKind = 'animation'; frameId = requestAnimationFrame(next); }
   }
+  const nativeOn = () => Boolean(window.LilacNativePlayer?.active?.());
+  function syncNative() {
+    if (!nativeOn()) return;
+    const wmMode = !flag('watermarkEnabled') ? 0 : mask ? 1 : regions('watermarkRegions').length ? 2 : 0;
+    const erase = eraseOn();
+    window.LilacNativePlayer.setCleanupMask?.(wmMode === 1 ? mask : null);
+    window.LilacNativePlayer.setCleanup?.({
+      wmMode,
+      eraseEnabled: erase,
+      preview: Boolean(preview && (wmMode || erase)),
+      wmRects: wmMode === 2 ? regions('watermarkRegions') : [],
+      eraseRects: erase ? regions('subtitleEraseRegions') : [],
+    });
+  }
+
   // With Anime4K on, it draws this canvas (render() from its own frame loop) and this one stays hidden.
   function refresh() {
+    if (nativeOn()) {
+      if (canvas) release();
+      syncNative();
+      return;
+    }
     if (!active()) { if (canvas) { release(); window.LilacAnime4K?.reset?.(); } return; }
     try {
       const shown = !anime4kOn();
@@ -222,7 +242,23 @@ void main() {
       overlay.innerHTML = `<div class="region-picker-head"><b>${title}</b><span>끌어서 영역을 그리세요 (최대 ${MAX_REGIONS}곳). 영역을 누르면 지웁니다.</span></div><div class="region-picker-frame"><canvas></canvas></div><div class="region-picker-actions"><button type="button" data-act="clear">모두 지우기</button><button type="button" data-act="cancel">취소</button><button type="button" data-act="ok" class="primary">완료</button></div>`;
       $('#immersivePlayer').append(overlay);
       const box = overlay.querySelector('.region-picker-frame'), shot = overlay.querySelector('canvas');
-      shot.width = video.videoWidth; shot.height = video.videoHeight; shot.getContext('2d').drawImage(video, 0, 0);
+      if (nativeOn()) {
+        overlay.classList.add('native-live');
+        const pbox = window.LilacNativePlayer?.pictureBox?.() || { x: 0, y: 0, w: stage.clientWidth, h: stage.clientHeight };
+        const stRect = stage.getBoundingClientRect();
+        Object.assign(box.style, {
+          position: 'fixed',
+          left: `${stRect.left + pbox.x}px`,
+          top: `${stRect.top + pbox.y}px`,
+          width: `${pbox.w}px`,
+          height: `${pbox.h}px`,
+        });
+        shot.width = Math.max(1, Math.round(pbox.w));
+        shot.height = Math.max(1, Math.round(pbox.h));
+        Object.assign(shot.style, { width: '100%', height: '100%', maxWidth: 'none', maxHeight: 'none' });
+      } else {
+        shot.width = video.videoWidth; shot.height = video.videoHeight; shot.getContext('2d').drawImage(video, 0, 0);
+      }
       let list = initial.map(r => r.slice()), drag = null;
       const paint = () => {
         box.querySelectorAll('.region').forEach(el => el.remove());
@@ -257,6 +293,10 @@ void main() {
   });
   async function learn() {
     if (learning) { learning.cancel = true; return; }
+    if (nativeOn()) {
+      notify('워터마크 마스크 자동 학습은 기본 플레이어 모드에서 진행한 뒤 네이티브 모드를 켜면 그대로 적용됩니다. (영역 지정·마스크 파일 불러오기는 바로 사용할 수 있어요)');
+      return;
+    }
     const duration = video.duration;
     if (!(duration > 120)) { notify('영상 길이를 알 수 없거나 너무 짧아 학습할 수 없습니다.'); return; }
     const start = video.currentTime, wasPlaying = !video.paused, learner = new LilacWatermark.WatermarkLearner();
@@ -318,5 +358,5 @@ void main() {
     new MutationObserver(() => { if (visible()) refresh(); else release(); }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
     syncUI(); refresh();
   }
-  window.LilacCleanup = { init, source, render, frame, layout, active, syncUI };
+  window.LilacCleanup = { init, source, render, frame, layout, active, syncUI, syncNative };
 })();

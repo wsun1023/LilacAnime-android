@@ -50,3 +50,33 @@ if(ANDROID_ABI STREQUAL "arm64-v8a")
     target_link_options(whisperjni PRIVATE "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/whisper_jni.map")
     target_link_libraries(whisperjni ${log-lib} dl)
 endif()
+
+# Native EGL / OpenGL ES 3.2 + Async Vulkan Compute + NCNN Vulkan RIFE AI renderer
+find_library(egl-lib EGL)
+find_library(gles3-lib GLESv3)
+find_library(android-lib android)
+
+set(NCNN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ncnn")
+set(ncnn_DIR "${NCNN_DIR}/lib/cmake/ncnn")
+find_package(ncnn REQUIRED)
+
+add_library(lilacglplayer SHARED
+    player/egl_renderer.cpp
+    player/interp_pipeline.cpp
+    player/vk_compute_me.cpp
+    player/ncnn_rife.cpp
+    player/jni_bridge.cpp
+)
+target_include_directories(lilacglplayer PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/player"
+    "${NCNN_DIR}/include/ncnn"
+)
+target_compile_options(lilacglplayer PRIVATE -O2 -Wall)
+target_link_libraries(lilacglplayer
+    ncnn
+    ${egl-lib}
+    ${gles3-lib}
+    ${android-lib}
+    ${log-lib}
+    dl
+)

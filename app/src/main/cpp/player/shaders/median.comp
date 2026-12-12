@@ -1,0 +1,53 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D rawField;
+layout(rgba16f, set = 0, binding = 1) writeonly uniform image2D outSmooth;
+
+layout(push_constant) uniform PC {
+    ivec2 rawMax;
+} pc;
+
+shared vec2 sVec[10][10];
+
+float median9(float v[9]) {
+    for (int i = 0; i < 5; i++) {
+        int m = i;
+        for (int j = i + 1; j < 9; j++) {
+            if (v[j] < v[m]) m = j;
+        }
+        float t = v[i];
+        v[i] = v[m];
+        v[m] = t;
+    }
+    return v[4];
+}
+
+void main() {
+    ivec2 tileOrigin = ivec2(gl_WorkGroupID.xy) * 8 - ivec2(1);
+    for (int idx = int(gl_LocalInvocationIndex); idx < 100; idx += 64) {
+        int sy = idx / 10;
+        int sx = idx - sy * 10;
+        ivec2 tc = clamp(tileOrigin + ivec2(sx, sy), ivec2(0), pc.rawMax);
+        sVec[sy][sx] = texelFetch(rawField, tc, 0).xy;
+    }
+    barrier();
+
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x > pc.rawMax.x || p.y > pc.rawMax.y) return;
+
+    ivec2 lc = ivec2(gl_LocalInvocationID.xy) + ivec2(1);
+    float xs[9];
+    float ys[9];
+    int k = 0;
+    for (int dy = -1; dy <= 1; dy++) {
+        for (int dx = -1; dx <= 1; dx++) {
+            vec2 v = sVec[lc.y + dy][lc.x + dx];
+            xs[k] = v.x;
+            ys[k] = v.y;
+            k++;
+        }
+    }
+    float err = texelFetch(rawField, p, 0).z;
+    imageStore(outSmooth, p, vec4(median9(xs), median9(ys), err, 1.0));
+}

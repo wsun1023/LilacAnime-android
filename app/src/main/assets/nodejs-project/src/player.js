@@ -30,6 +30,7 @@ function applyPlayerAspect() {
   $$('#psAspects button').forEach(button => { const selected = button.dataset.aspect === aspect; button.classList.toggle('selected', selected); button.setAttribute('aria-pressed', String(selected)); });
   window.LilacAss?.resize();
   window.LilacAnime4K?.layout(); window.LilacCleanup?.layout();
+  window.LilacNativePlayer?.setAspect?.(aspect);
 }
 new ResizeObserver(applyPlayerAspect).observe($('#immersivePlayer'));
 $('#video').addEventListener('loadedmetadata', applyPlayerAspect);
@@ -403,6 +404,7 @@ function applyVttLayout() {
     cue.size = 100; cue.position = 50; cue.positionAlign = 'center'; cue.align = 'center';
   }
   scheduleCastSubtitleRefresh(false);
+  window.LilacNativePlayer?.refreshSubtitles?.();
 }
 
 // Android subtitle source chips: switch to that source's subtitle for this episode. A chip whose subtitle was not found
@@ -553,15 +555,19 @@ setInterval(()=>{
 },1000);
 
 function renderQualityChoices() {
-  const levels = hlsPlayer?.levels || [], box = $('#psQuality'), list = $('#psQualityList');
+  const nativeOn = Boolean(window.LilacNativePlayer?.active?.());
+  const nativeState = nativeOn ? window.LilacNativePlayer.qualityState() : null;
+  const levels = nativeOn ? (nativeState?.levels || []) : (hlsPlayer?.levels || []), box = $('#psQuality'), list = $('#psQualityList');
   box.classList.toggle('hidden', levels.length < 2); if (levels.length < 2) { list.replaceChildren(); return; }
-  const current = hlsPlayer.manualLevel ?? hlsPlayer.currentLevel;
-  const options = [{ index: -1, label: 'Auto' }, ...levels.map((level, index) => ({ index, label: qualityLabel(level), height: level.height || 0 })).sort((a, b) => b.height - a.height)];
+  const current = nativeOn ? (nativeState?.manualLevel ?? -1) : (hlsPlayer.manualLevel ?? hlsPlayer.currentLevel);
+  const autoOn = nativeOn ? current === -1 : hlsPlayer.autoLevelEnabled;
+  const options = [{ index: -1, label: 'Auto' }, ...levels.map((level, index) => ({ index: nativeOn ? level.index : index, label: qualityLabel(level), height: level.height || 0 })).sort((a, b) => b.height - a.height)];
   list.replaceChildren(...options.map(option => {
     const button = document.createElement('button'); button.type = 'button'; button.textContent = option.label;
-    button.classList.toggle('selected', option.index === current || (option.index === -1 && hlsPlayer.autoLevelEnabled));
+    button.classList.toggle('selected', option.index === current || (option.index === -1 && autoOn));
     button.onclick = () => {
-      hlsPlayer.currentLevel = option.index;
+      if (nativeOn) window.LilacNativePlayer.setQuality(option.index);
+      else hlsPlayer.currentLevel = option.index;
       localStorage.setItem('defaultQuality', option.index === -1 ? 'Auto' : option.label);
       if ($('#defaultQuality') && [...$('#defaultQuality').options].some(item => item.value === localStorage.getItem('defaultQuality'))) { $('#defaultQuality').value = localStorage.getItem('defaultQuality'); syncSettingChoices(); }
       renderQualityChoices();
@@ -1459,7 +1465,7 @@ window.lilac.onCastEvent?.(event => {
     if (event.url) cast.remoteUrl = event.url;
     if (cast.loadedSrc && cast.loadedSrc === currentPlaybackContext?.currentUrl) {
       if (!event.refresh) cast.player = 'buffering';
-      cast.follow = true; cast.native.pause(); hlsPlayer?.stopLoad();
+      cast.follow = true; window.LilacNativePlayer?.stop?.(); cast.native.pause(); hlsPlayer?.stopLoad();
       rememberCast(event);
     }
     showCastOverlay();

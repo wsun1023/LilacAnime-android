@@ -53,6 +53,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.lilac.anime.android.player.NativePlayerController
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -79,6 +80,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var bridgeDelegate: NativeBridgeServer.Delegate
     private val castManagerLazy = lazy { CastManager(this) { hiddenWebViews.appPort } }
     private val castManager by castManagerLazy
+    private lateinit var nativePlayer: NativePlayerController
+    private var nativeOverlayActive = false
 
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
@@ -159,6 +162,12 @@ class MainActivity : AppCompatActivity() {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         }
         rootLayout.addView(hiddenContainer)
+
+        // Native ExoPlayer + GLES 3.2 SurfaceView (sits behind mainWebView; GONE unless opt-in toggle is active)
+        nativePlayer = NativePlayerController(this) { overlayOn ->
+            runOnUiThread { applyNativeOverlay(overlayOn) }
+        }
+        rootLayout.addView(nativePlayer.surfaceView)
 
         // Main foreground WebView
         mainWebView = WebView(this).apply {
@@ -421,6 +430,7 @@ class MainActivity : AppCompatActivity() {
                     val cm = CookieManager.getInstance()
                     cm.setCookie("http://127.0.0.1:$port", "${LocalAuth.COOKIE}=${LocalAuth.token}; Path=/; HttpOnly; SameSite=Strict") {
                         cm.flush()
+                        nativePlayer.attachWebView(mainWebView, port)
                         mainWebView.loadUrl(url)
                         castManager.init()
                     }
@@ -748,8 +758,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun paintBackground() {
         // Only the root's colour: swapping the window's own background while playing redid its surface (flicker, black video).
-        val bg = if (isPlayerFullscreen) Color.BLACK else themeBackground
+        val bg = if (isPlayerFullscreen || nativeOverlayActive) Color.BLACK else themeBackground
         if (::rootLayout.isInitialized) rootLayout.setBackgroundColor(bg)
+        if (::mainWebView.isInitialized && !nativeOverlayActive) {
+            mainWebView.setBackgroundColor(themeBackground)
+        }
+    }
+
+    private fun applyNativeOverlay(active: Boolean) {
+        if (nativeOverlayActive == active) return
+        nativeOverlayActive = active
+        if (::mainWebView.isInitialized) {
+            mainWebView.setBackgroundColor(if (active) Color.TRANSPARENT else themeBackground)
+        }
+        paintBackground()
     }
 
     // The Cast SDK's media notification (through CastNotificationActivity) and CastKeepAliveService's (no action) open
@@ -828,10 +850,12 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         DebugLog.d(TAG) { "onResume" }
+        if (::nativePlayer.isInitialized) nativePlayer.onActivityResume()
     }
 
     override fun onPause() {
         DebugLog.d(TAG) { "onPause" }
+        if (::nativePlayer.isInitialized) nativePlayer.onActivityPause()
         super.onPause()
     }
 
@@ -850,6 +874,7 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
         // Not created just to be released (it is lazy: made when the page first asks for Cast).
         if (castManagerLazy.isInitialized()) castManager.release()
+        if (::nativePlayer.isInitialized) nativePlayer.release()
         if (isFinishing) {
             try { bridgeServer.localAiManager?.stop() } catch (_: Exception) {}
         }

@@ -1724,3 +1724,72 @@ html.android .touch-gesture-hud .hud-scrub-top em {
   margin-left: 4px;
 }
 
+/* Native ExoPlayer + GLES SurfaceView overlay: WebView becomes transparent over the video layer while keeping controls and touch gestures active. */
+html.android:has(body.native-player-active),
+html.android body.native-player-active,
+html.android body.native-player-active #playerView,
+html.android body.native-player-active #immersivePlayer,
+html.android body.native-player-active #videoStage {
+  background: transparent !important;
+}
+html.android body.native-player-active::after {
+  background: transparent !important;
+}
+html.android body.native-player-active #video {
+  opacity: 0 !important;
+}
+
+/* Native ExoPlayer VTT/SRT/SMI subtitle overlay (mirrors video::cue inside the exact video picture rect) */
+.native-vtt-overlay {
+  position: absolute;
+  pointer-events: none;
+  z-index: 3;
+  overflow: visible;
+  user-select: none;
+}
+.native-vtt-top,
+.native-vtt-bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  padding: 0 5%;
+  text-align: center;
+  color: #fff;
+  white-space: pre-line;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+.native-vtt-top {
+  top: 5%;
+}
+.native-vtt-line {
+  display: block;
+}
+.native-vtt-overlay.vtt-strip-style i,
+.native-vtt-overlay.vtt-strip-style b,
+.native-vtt-overlay.vtt-strip-style u,
+.native-vtt-overlay.vtt-strip-style c {
+  font-style: normal;
+  font-weight: inherit;
+  text-decoration: none;
+  color: inherit;
+}
+
+/* Native live region picker: transparent over paused SurfaceView so user drags directly on the video */
+.region-picker.native-live {
+  background: transparent !important;
+  pointer-events: none;
+}
+.region-picker.native-live .region-picker-head,
+.region-picker.native-live .region-picker-actions {
+  pointer-events: auto;
+  background: rgba(0, 0, 0, 0.72);
+  padding: 10px 14px;
+  border-radius: 10px;
+}
+.region-picker.native-live .region-picker-frame {
+  pointer-events: auto;
+  outline: 1px dashed rgba(200, 162, 200, 0.7);
+}
+
+

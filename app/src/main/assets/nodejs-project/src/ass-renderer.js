@@ -97,6 +97,9 @@ async function attach(video, { subUrl, fonts = [], fontAliases = {}, defaultFont
   setOffset(offsetMs);
   setVisible(visible);
   await setScale(fontScale);
+  if (window.LilacNativePlayer?.active?.() && video.videoWidth && video.videoHeight) {
+    renderAt(video.currentTime, video.videoWidth, video.videoHeight, true);
+  }
   return true;
 }
 
@@ -116,11 +119,27 @@ async function setScale(value = 1) {
 function setVisible(visible) {
   const canvas = instance?._canvas;
   if (canvas) canvas.style.visibility = visible ? 'visible' : 'hidden';
+  if (visible && window.LilacNativePlayer?.active?.() && instance?._lastDemandTime) {
+    instance._demandRender(true).catch(() => {});
+  }
 }
 
 // Positive offset delays the subtitles, matching the VTT sync setting.
 function setOffset(offsetMs) {
-  if (instance) instance.timeOffset = -(Number(offsetMs) || 0) / 1000;
+  if (instance) {
+    instance.timeOffset = -(Number(offsetMs) || 0) / 1000;
+    if (window.LilacNativePlayer?.active?.() && instance._lastDemandTime) {
+      instance._demandRender(true).catch(() => {});
+    }
+  }
+}
+
+// Drives libass rendering when the native ExoPlayer+GLES player is active (HTML <video> has no stream,
+// so requestVideoFrameCallback does not tick on its own).
+function renderAt(mediaTime, width, height, force = false) {
+  if (!instance?.renderer || !width || !height) return;
+  if (instance._canvas && instance._canvas.style.visibility === 'hidden') return;
+  instance.manualRender({ mediaTime, width, height, expectedDisplayTime: performance.now() }, force).catch(() => {});
 }
 
 // The libass canvas at the video's current time, for the picture-in-picture composer. libass renders on video
@@ -133,5 +152,5 @@ function frame(video) {
 }
 
 function resize() { const active = instance; active?.ready.then(() => { if (instance === active) return active.resize(); }).catch(() => {}); }
-window.LilacAss = { attach, destroy, setVisible, setOffset, setScale, frame, resize, get active() { return Boolean(instance); } };
+window.LilacAss = { attach, destroy, setVisible, setOffset, setScale, renderAt, frame, resize, get active() { return Boolean(instance); } };
 window.dispatchEvent(new Event('lilac-ass-ready'));

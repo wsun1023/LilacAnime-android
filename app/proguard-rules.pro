@@ -1,7 +1,8 @@
-# Keep JNI entry-point classes and all native methods (liblilac_rust.so, liblilacllama.so, libwhisperjni.so)
+# Keep JNI entry-point classes and all native methods (liblilac_rust.so, liblilacllama.so, libwhisperjni.so, liblilacglplayer.so)
 -keep class com.lilac.anime.android.RustNative { *; }
 -keep class com.lilac.anime.android.LlamaNative { *; }
 -keep class com.lilac.anime.android.WhisperNative { *; }
+-keep class com.lilac.anime.android.player.NativeGlBridge { *; }
 -keepclasseswithmembernames,includedescriptorclasses class * {
     native <methods>;
 }

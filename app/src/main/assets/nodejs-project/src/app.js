@@ -614,10 +614,13 @@ async function resolveIntoPlayer(resolver,name,context={},subtitleTitle='',episo
 
 function play(src,name='직접 재생',context={}) {
   pendingResumeSeconds=Number.isFinite(context.resumeSeconds)?Math.max(0,context.resumeSeconds):null;
-  ++playbackRequestId;resetAutoSkipState();const video=$('#video');currentPlaybackContext={...context,currentUrl:src};cancelOtherEpisodeTranslations();window.lilac.cancelSubtitleSync?.();clearSubtitle();renderSubtitleSheet();skipSegments=[];activeSkip=null;activeSkipKey=null;opEdAnalysisKey=null;if(hlsPlayer){hlsPlayer.destroy();hlsPlayer=null;} video.removeAttribute('src');
+  ++playbackRequestId;resetAutoSkipState();const video=$('#video');currentPlaybackContext={...context,currentUrl:src};cancelOtherEpisodeTranslations();window.lilac.cancelSubtitleSync?.();clearSubtitle();renderSubtitleSheet();skipSegments=[];activeSkip=null;activeSkipKey=null;opEdAnalysisKey=null;if(hlsPlayer){hlsPlayer.destroy();hlsPlayer=null;} window.LilacNativePlayer?.stop?.(); video.removeAttribute('src');
   enterPlayer();setPlayerLocked(false);showPlayerControls();updateEpisodeButtons();$('#playerEmpty').classList.remove('hidden');$('#subtitleState').textContent='온라인 자막을 확인하는 중...';
   const isHls=/\.m3u8(?:$|\?)/i.test(src)||/\/__flix\//i.test(src)||Boolean(context.hls);
-  if(isHls&&window.Hls?.isSupported()){
+  const useNative=!context.forceWebView&&!(typeof castFollowing==='function'&&castFollowing())&&Boolean(window.LilacNativePlayer?.shouldUse?.(src,context));
+  if(useNative){
+    $('#downloadStatus').textContent='네이티브 플레이어를 준비하는 중...';
+  }else if(isHls&&window.Hls?.isSupported()){
     hlsPlayer=new Hls({
       enableWorker:true,
       lowLatencyMode:false,
@@ -677,7 +680,7 @@ function play(src,name='직접 재생',context={}) {
       if(data.type===Hls.ErrorTypes.MEDIA_ERROR&&recovery.media<3){recovery.media++;if(recovery.media===2)hlsPlayer.swapAudioCodec();$('#downloadStatus').textContent='재생 오류를 복구하는 중...';hlsPlayer.recoverMediaError();return}
       {const detail=data.details||data.type||'unknown',status=data.response?.code||data.response?.status||'',reason=data.reason||data.error?.message||'';const message=[detail,status&&`HTTP ${status}`,reason].filter(Boolean).join(' · ');$('#downloadStatus').textContent=`HLS 오류: ${message}`;toast(`HLS 재생 오류: ${message}`)}});
   }else video.src=src;
-  $('#streamUrl').value=/^https?:/i.test(src)?src:'';$('#playerTitle').textContent=name;updatePlayerTitle();$('#playerMeta').textContent=context.episode?[episodeNumberOf(context.episode)?`${episodeNumberOf(context.episode)}화`:episodeTitle(context.episode),context.offline?'다운로드':SOURCE_LABELS[context.episode.provider||context.resolveKind||'']].filter(Boolean).join(' · '):'LilacAnime';$('#playerEmpty p').textContent='영상을 준비하고 있어요';$('#skipTitle').value=context.subtitleTitle||((name==='직접 재생')?'':name.split(' · ')[0]);if(context.episode)$('#skipEpisode').value=episodeNumberOf(context.episode)||1;video.volume=Math.max(0,Math.min(1,Number(localStorage.getItem('playerVolume')??1)));video.muted=localStorage.getItem('playerMuted')==='true';syncVolumeUI();video.playbackRate=Number($('#speed').value);if(!isHls)video.play().catch(()=>{});loadJimakuList();
+  $('#streamUrl').value=/^https?:/i.test(src)?src:'';$('#playerTitle').textContent=name;updatePlayerTitle();$('#playerMeta').textContent=context.episode?[episodeNumberOf(context.episode)?`${episodeNumberOf(context.episode)}화`:episodeTitle(context.episode),context.offline?'다운로드':SOURCE_LABELS[context.episode.provider||context.resolveKind||'']].filter(Boolean).join(' · '):'LilacAnime';$('#playerEmpty p').textContent='영상을 준비하고 있어요';$('#skipTitle').value=context.subtitleTitle||((name==='직접 재생')?'':name.split(' · ')[0]);if(context.episode)$('#skipEpisode').value=episodeNumberOf(context.episode)||1;const initVol=Math.max(0,Math.min(1,Number(localStorage.getItem('playerVolume')??1))),initMuted=localStorage.getItem('playerMuted')==='true',initRate=Number($('#speed').value)||1;if(useNative){window.LilacNativePlayer.load(src,{name,context,isHls,rate:initRate,volume:initVol,muted:initMuted,aspect:typeof playerAspect==='function'?playerAspect():'original',startSec:pendingResumeSeconds||0,fallback:(resumeSec)=>play(src,name,{...context,forceWebView:true,resumeSeconds:resumeSec>0?resumeSec:context.resumeSeconds})})}else{video.volume=initVol;video.muted=initMuted;video.playbackRate=initRate;if(!isHls)video.play().catch(()=>{})}syncVolumeUI();loadJimakuList();
   const historyKey=context.episode?`${context.episode.provider||context.resolveKind||'linkkf'}:${context.episode.url||context.episode.token||context.episode.id||context.episode.number}`:src;if(context.episode||!/^http:\/\/127\.0\.0\.1:\d+\/__flix\//i.test(src)){const previous=state.history.find(x=>(x.key||x.src)===historyKey),savedProgress=Number(context.resumeProgress??previous?.progress??0);pendingResumeProgress=savedProgress>0&&savedProgress<95?savedProgress:0;const syncedKey=LilacSync.fitId(historyKey);state.history=state.history.filter(x=>(x.key||x.src)!==historyKey&&(x.key||x.src)!==context.replacesHistory&&LilacSync.fitId(x.key||x.src||'')!==syncedKey);state.history.unshift({key:historyKey,src:context.episode?'':src,name,episode:context.episode||null,subtitleTitle:context.subtitleTitle||name.split(' · ')[0],image:context.image||previous?.image||'',comparisonEpisodes:context.comparisonEpisodes||previous?.comparisonEpisodes||[],anime:context.anime||previous?.anime||null,resolveKind:context.resolveKind||previous?.resolveKind||null,progress:savedProgress,...(previous?.watched||savedProgress>=WATCHED_PERCENT?{watched:true}:{}),updated:Date.now()});state.history=state.history.slice(0,300);currentHistoryKey=historyKey;store.set('history',state.history);renderContinue();applyPendingResume()}else{currentHistoryKey=null;pendingResumeProgress=0}
 }
 // Subtitle currently applied. ASS subtitles render through libass (ass-renderer.js) while
@@ -690,8 +693,8 @@ function subtitleFontData(){subtitleFontPromise ||= window.lilac.defaultSubtitle
 function assRendererReady(){return window.LilacAss?Promise.resolve(window.LilacAss):new Promise(resolve=>window.addEventListener('lilac-ass-ready',()=>resolve(window.LilacAss),{once:true}))}
 // Chromium keeps drawing the cue that was on screen when its <track> is removed (the next episode then shows the last
 // line of the previous one until subtitles are switched off and on), so the tracks are turned off first.
-function clearSubtitle(){currentSubtitle=null;const video=$('#video');for(const track of video.textTracks)track.mode='disabled';video.querySelectorAll('track').forEach(x=>x.remove());window.LilacAss?.destroy()}
-function setVttVisible(){const track=$('#video').textTracks[0];if(track)track.mode=$('#subtitleEnabled').checked&&!currentSubtitle?.assRendering?'showing':'hidden'}
+function clearSubtitle(){currentSubtitle=null;const video=$('#video');for(const track of video.textTracks)track.mode='disabled';video.querySelectorAll('track').forEach(x=>x.remove());window.LilacAss?.destroy();window.LilacNativePlayer?.refreshSubtitles?.()}
+function setVttVisible(){const track=$('#video').textTracks[0];if(track)track.mode=$('#subtitleEnabled').checked&&!currentSubtitle?.assRendering?(window.LilacNativePlayer?.active?.()?'hidden':'showing'):'hidden';window.LilacNativePlayer?.refreshSubtitles?.()}
 // 자막 크기 applies to ASS too (GitHub issue #27): TMDB finds the Korean blog subtitles (Kairan, Csora, Anissia), and those
 // are mostly ASS, drawn by libass in the file's own sizes, so moving the slider changed nothing on screen.
 const SUBTITLE_SIZE_BASE_SCALE=1.1;
@@ -714,7 +717,7 @@ function attachSubtitle(src,label='자막',options={}){
   const ownAss=options.translatedAss||options.assPath&&options.path&&options.assPath.replace(/\.ass$/i,'')===options.path.replace(/\.vtt$/i,'');
   if(options.source==='gemini'&&!ownAss)options={...options,assUrl:null,assPath:null,fonts:[]};
   const video=$('#video');clearSubtitle();const subtitle={src,label,...options,assRendering:false};currentSubtitle=subtitle;if(KOREAN_SOURCES.includes(options.source))currentPlaybackContext.koreanFound=true;
-  const track=document.createElement('track');track.kind='subtitles';track.label=label;track.srclang='ko';track.src=src;track.default=true;video.append(track);
+  const track=document.createElement('track');track.kind='subtitles';track.label=label;track.srclang='ko';track.src=src;track.default=true;video.append(track);if(window.LilacNativePlayer?.active?.()&&track.track)track.track.mode='hidden';
   track.addEventListener('load',()=>{if(currentSubtitle!==subtitle)return;applyVttLayout();setVttVisible();if(translating?.lines&&translating.path===subtitle.path)showTranslatedLines([]);if(!translatingNow())$('#subtitleState').textContent=`${label} 적용됨${subtitle.assUrl&&assEffectsEnabled()?' · ASS 효과':''}`;if(options.notice!==false)toast(options.notice||`${label}을 적용했습니다.`);checkSubtitleSync(subtitle)});
   track.addEventListener('error',()=>{if(currentSubtitle===subtitle)$('#subtitleState').textContent='자막 파일을 불러오지 못했습니다.'});
   renderAssSubtitle();
@@ -923,7 +926,7 @@ $('#otherSiteTracks').onchange=event=>{try{localStorage.setItem('otherSiteTracks
 // 설정 > 테마 > 리퀴드 글래스 (off until turned on; theme-boot.js sets the class before paint).
 {const glass=$('#liquidGlass');if(glass){glass.checked=localStorage.getItem('liquidGlass')==='true';glass.onchange=event=>{localStorage.setItem('liquidGlass',String(event.target.checked));document.body.classList.toggle('glass',event.target.checked)}}}
 // 설정 > 재생 > 다음 화 미리 준비 (each on until turned off).
-for(const id of ['prepareNextVideo','prepareNextSubtitle','prepareNextTranslation','prepareNextWhisper','arrowVolume']){$(`#${id}`).checked=localStorage.getItem(id)!=='false';$(`#${id}`).onchange=event=>localStorage.setItem(id,String(event.target.checked))}
+for(const id of ['prepareNextVideo','prepareNextSubtitle','prepareNextTranslation','prepareNextWhisper']){$(`#${id}`).checked=localStorage.getItem(id)!=='false';$(`#${id}`).onchange=event=>localStorage.setItem(id,String(event.target.checked))}
 async function ensureSubtitle(stream,title,episode,{skipSaved=false}={}){
   const requestId=playbackRequestId,preferred=localStorage.getItem('subtitleSource')||'reanime',key=subtitleStoreKey();
   $('#subtitleOffer').classList.add('hidden');
@@ -1390,6 +1393,7 @@ function renderCueStyle(){
   const fontSize=vttVideoHeight()*0.05*SUBTITLE_SIZE_BASE_SCALE*size/100;
   const ring=outline?[...Array(16)].map((_,i)=>{const a=i*Math.PI/8;return `${(Math.cos(a)*outline).toFixed(2)}px ${(Math.sin(a)*outline).toFixed(2)}px 0 #000`}).join(','):'none';
   style.textContent=`video::cue{font-family:${cueFamily};font-size:${fontSize}px;white-space:pre-line;font-weight:${bold?'700':'400'};color:#fff;background:transparent;text-shadow:${ring}}${lineHeight?`video::-webkit-media-text-track-display{line-height:${lineHeight/100};overflow:visible}`:''}${keepStyle?'':'video::cue(i),video::cue(b),video::cue(u),video::cue(c){font-style:normal;font-weight:inherit;text-decoration:none;color:inherit}'}`;
+  window.LilacNativePlayer?.refreshSubtitles?.();
 }
 async function applyCueStyle(){let family="'Malgun Gothic',sans-serif";const font=await subtitleFontData();if(font){try{const face=new FontFace('LilacSubtitle',font.data);await face.load();[...document.fonts].filter(font=>font.family==='LilacSubtitle').forEach(font=>document.fonts.delete(font));document.fonts.add(face);family="LilacSubtitle,'Malgun Gothic',sans-serif"}catch{}}cueFamily=family;renderCueStyle()}
 new ResizeObserver(()=>renderCueStyle()).observe($('#video'));$('#video').addEventListener('loadedmetadata',()=>renderCueStyle());
@@ -1550,7 +1554,7 @@ for(const [id,way] of [['#rewindPlayer','뒤로'],['#forwardPlayer','앞으로']
 $('#forwardPlayer').onclick=()=>{const seconds=Number(localStorage.getItem('seekSeconds')||10),target=Math.min($('#video').duration||Infinity,$('#video').currentTime+seconds);seekPlayer(target);if(typeof showSeekHint==='function')showSeekHint(seconds,target)};
 $('#playerSeek').oninput=e=>{e.target.style.setProperty('--seek',`${e.target.value/10}%`);const duration=playbackDuration();if(duration)seekPlayer(duration*Number(e.target.value)/1000)};
 $('#fullscreenPlayer').onclick=async()=>{try{playerWindowFullscreen=!playerWindowFullscreen;setPlayerWindowed();await window.lilac.setPlayerFullscreen(playerWindowFullscreen)}catch(e){toast(`전체 화면 오류: ${e.message}`)}};
-$('#playerBack').onclick=async()=>{saveHistorySoon();releaseLocalAiAfterPlayer();playbackRequestId++;window.LilacAss?.destroy();playerWindowFullscreen=false;setPlayerWindowed();setPlayerLocked(false);openPlayerSettings(false);await window.lilac.setPlayerFullscreen(false);if(!castingThis())$('#video').pause();renderContinue();renderHistory();switchView(viewBeforePlayer);reopenDetailAfterPlayer()};
+$('#playerBack').onclick=async()=>{saveHistorySoon();releaseLocalAiAfterPlayer();playbackRequestId++;window.LilacAss?.destroy();window.LilacNativePlayer?.stop?.();playerWindowFullscreen=false;setPlayerWindowed();setPlayerLocked(false);openPlayerSettings(false);await window.lilac.setPlayerFullscreen(false);if(!castingThis())$('#video').pause();renderContinue();renderHistory();switchView(viewBeforePlayer);reopenDetailAfterPlayer()};
 $('#subtitleEnabled').onchange=e=>{const track=$('#video').textTracks[0];setVttVisible();window.LilacAss?.setVisible(e.target.checked)};
 ['mousedown','touchstart'].forEach(type=>$('#immersivePlayer').addEventListener(type,event=>{if(event.target?.closest?.('.player-top,.player-center,.player-bottom,.player-settings,.skip-chip,.subtitle-offer'))showPlayerControls()},{passive:true}));
 $('#video').addEventListener('click',()=>{const player=$('#immersivePlayer');if(playerLocked){flashUnlockButton();return}if(playerSettingsOpen()){openPlayerSettings(false);return}if(player.classList.contains('controls-visible')){clearTimeout(controlsTimer);player.classList.remove('controls-visible')}else showPlayerControls()});

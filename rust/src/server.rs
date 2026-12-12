@@ -257,6 +257,7 @@ fn needs_auth(path: &str) -> bool {
                 | "/__lilac_android.css"
                 | "/__lilac_snapdragon.js"
                 | "/__lilac_gestures.js"
+                | "/__lilac_native_player.js"
         )
 }
 
@@ -368,6 +369,7 @@ async fn handle(State(app): State<Arc<App>>, request: Request) -> Response<Body>
         "/__lilac_android.css" => return serve_file(&headers, &root.join("android-mobile.css").to_string_lossy()).await,
         "/__lilac_snapdragon.js" => return serve_file(&headers, &root.join("android-snapdragon-video.js").to_string_lossy()).await,
         "/__lilac_gestures.js" => return serve_file(&headers, &root.join("android-player-gestures.js").to_string_lossy()).await,
+        "/__lilac_native_player.js" => return serve_file(&headers, &root.join("android-native-player.js").to_string_lossy()).await,
         "/__lilac_storage.js" => {
             return Response::builder()
                 .header("Content-Type", "text/javascript; charset=utf-8")
@@ -589,7 +591,7 @@ pub(crate) fn patch_index_html(mut html: String, soc: &str) -> (String, Vec<&'st
         "<script src=\"anime4k.js\"></script>",
         &format!("<script src=\"anime4k.js\"></script>\n  <script>window.__lilacSoc={soc};</script>\n  <script src=\"/__lilac_snapdragon.js\"></script>"),
     );
-    replace_once(&mut html, "</body>", "  <script src=\"/__lilac_gestures.js\"></script>\n</body>");
+    replace_once(&mut html, "</body>", "  <script src=\"/__lilac_gestures.js\"></script>\n  <script src=\"/__lilac_native_player.js\"></script>\n</body>");
     (html, missing)
 }
 
@@ -932,6 +934,7 @@ mod tests {
         assert!(patched.contains("/__lilac_preload.js"));
         assert!(patched.contains("/__lilac_snapdragon.js"));
         assert!(patched.contains("/__lilac_gestures.js"));
+        assert!(patched.contains("/__lilac_native_player.js"));
     }
 
     #[test]

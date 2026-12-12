@@ -1,0 +1,86 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D prevL;
+layout(set = 0, binding = 1) uniform sampler2D currL;
+layout(set = 0, binding = 2) uniform sampler2D temporal;
+layout(std430, set = 0, binding = 3) readonly buffer DiffIn {
+    float diffRes[2];
+};
+layout(rgba16f, set = 0, binding = 4) writeonly uniform image2D outCoarse;
+
+layout(push_constant) uniform PC {
+    vec2 invSize;
+    ivec2 outSize;
+    ivec2 tempMax;
+    int useTemporal;
+    int _pad;
+} pc;
+
+float sad(vec2 p0, vec2 d, float c[9]) {
+    float s = 0.0;
+    int k = 0;
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            s += abs(c[k++] - textureLod(prevL, p0 + (d + vec2(float(x), float(y))) * pc.invSize, 0.0).r);
+        }
+    }
+    return s * (1.0 / 9.0);
+}
+
+float cost(vec2 p0, vec2 d, float c[9]) {
+    return sad(p0, d, c) + 0.0012 * (abs(d.x) + abs(d.y));
+}
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    if (coord.x >= pc.outSize.x || coord.y >= pc.outSize.y) return;
+
+    if (diffRes[0] > 0.13) {
+        imageStore(outCoarse, coord, vec4(0.0, 0.0, 1.0, 1.0));
+        return;
+    }
+
+    vec2 p0 = (vec2(coord) + 0.5) * pc.invSize;
+    float c[9];
+    int k = 0;
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            c[k++] = textureLod(currL, p0 + vec2(float(x), float(y)) * pc.invSize, 0.0).r;
+        }
+    }
+
+    float s0 = sad(p0, vec2(0.0), c);
+    if (s0 < 0.005) {
+        imageStore(outCoarse, coord, vec4(0.0, 0.0, s0, 1.0));
+        return;
+    }
+
+    vec2 bv = vec2(0.0);
+    float best = s0;
+    for (int dy = -6; dy <= 6; dy += 2) {
+        for (int dx = -6; dx <= 6; dx += 2) {
+            if (dx == 0 && dy == 0) continue;
+            vec2 d = vec2(float(dx), float(dy));
+            float s = cost(p0, d, c);
+            if (s < best) { best = s; bv = d; }
+        }
+    }
+    if (pc.useTemporal != 0) {
+        vec2 tv = floor(texelFetch(temporal, clamp(coord * 2, ivec2(0), pc.tempMax), 0).xy * (1.0 / 16.0) + 0.5);
+        if (abs(tv.x) + abs(tv.y) > 0.5) {
+            float s = cost(p0, tv, c);
+            if (s < best) { best = s; bv = tv; }
+        }
+    }
+    vec2 center = bv;
+    for (int dy = -1; dy <= 1; dy++) {
+        for (int dx = -1; dx <= 1; dx++) {
+            if (dx == 0 && dy == 0) continue;
+            vec2 d = center + vec2(float(dx), float(dy));
+            float s = cost(p0, d, c);
+            if (s < best) { best = s; bv = d; }
+        }
+    }
+    imageStore(outCoarse, coord, vec4(bv, best, 1.0));
+}

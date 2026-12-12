@@ -1,0 +1,120 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D prevL;
+layout(set = 0, binding = 1) uniform sampler2D currL;
+layout(set = 0, binding = 2) uniform sampler2D coarse;
+layout(set = 0, binding = 3) uniform sampler2D temporal;
+layout(std430, set = 0, binding = 4) readonly buffer DiffIn {
+    float diffRes[2];
+};
+layout(rgba16f, set = 0, binding = 5) writeonly uniform image2D outRaw;
+
+layout(push_constant) uniform PC {
+    vec2 invSize;
+    ivec2 qMax;
+    ivec2 outSize;
+    ivec2 coarseMax;
+    ivec2 tempMax;
+    int useTemporal;
+    int _pad;
+} pc;
+
+shared float sCurr[18][18];
+
+float diff16(vec2 q0, vec2 d, float c[16]) {
+    float s = 0.0;
+    int k = 0;
+    for (int y = 0; y < 4; y++) {
+        for (int x = 0; x < 4; x++) {
+            s += abs(c[k++] - textureLod(prevL, q0 + (d + vec2(float(x), float(y))) * pc.invSize, 0.0).r);
+        }
+    }
+    return s * 0.0625;
+}
+
+vec2 V(ivec2 c) {
+    return texelFetch(coarse, clamp(c, ivec2(0), pc.coarseMax), 0).xy * 4.0;
+}
+
+void main() {
+    ivec2 tileOrigin = ivec2(gl_WorkGroupID.xy) * 16 - ivec2(1);
+    for (int idx = int(gl_LocalInvocationIndex); idx < 324; idx += 64) {
+        int sy = idx / 18;
+        int sx = idx - sy * 18;
+        ivec2 tc = clamp(tileOrigin + ivec2(sx, sy), ivec2(0), pc.qMax);
+        sCurr[sy][sx] = texelFetch(currL, tc, 0).r;
+    }
+    barrier();
+
+    ivec2 b = ivec2(gl_GlobalInvocationID.xy);
+    if (b.x >= pc.outSize.x || b.y >= pc.outSize.y) return;
+
+    if (diffRes[0] > 0.13) {
+        imageStore(outRaw, b, vec4(0.0, 0.0, 1.0, 1.0));
+        return;
+    }
+
+    ivec2 locBase = ivec2(gl_LocalInvocationID.xy) * 2;
+    float c[16];
+    int k = 0;
+    for (int y = 0; y < 4; y++) {
+        for (int x = 0; x < 4; x++) {
+            c[k++] = sCurr[locBase.y + y][locBase.x + x];
+        }
+    }
+
+    vec2 q0 = (vec2(b) * 2.0 - 0.5) * pc.invSize;
+    float d0 = diff16(q0, vec2(0.0), c);
+    if (d0 < 0.004) {
+        imageStore(outRaw, b, vec4(0.0, 0.0, d0, 1.0));
+        return;
+    }
+
+    ivec2 cell = b / 2;
+    vec2 cand[6];
+    cand[0] = V(cell);
+    cand[1] = V(cell + ivec2(1, 0));
+    cand[2] = V(cell - ivec2(1, 0));
+    cand[3] = V(cell + ivec2(0, 1));
+    cand[4] = V(cell - ivec2(0, 1));
+    cand[5] = (pc.useTemporal != 0)
+        ? floor(texelFetch(temporal, clamp(b, ivec2(0), pc.tempMax), 0).xy * 0.25 + 0.5)
+        : vec2(0.0);
+
+    vec2 bv = vec2(0.0);
+    vec2 prevC = vec2(0.0);
+    float bestDiff = d0;
+    float best = d0;
+    for (int i = 0; i < 6; i++) {
+        vec2 d = cand[i];
+        if (abs(d.x) + abs(d.y) < 0.5) continue;
+        if (i > 0 && (abs(d.x - cand[0].x) + abs(d.y - cand[0].y) < 0.5 ||
+                      abs(d.x - prevC.x) + abs(d.y - prevC.y) < 0.5)) continue;
+        prevC = d;
+        float df = diff16(q0, d, c);
+        float s = df + 0.0008 * (abs(d.x) + abs(d.y));
+        if (s < best) { best = s; bestDiff = df; bv = d; }
+    }
+
+    vec2 c2 = bv;
+    for (int i = 0; i < 4; i++) {
+        vec2 d = c2 + (i == 0 ? vec2(-2.0, 0.0) : i == 1 ? vec2(2.0, 0.0) : i == 2 ? vec2(0.0, -2.0) : vec2(0.0, 2.0));
+        float df = diff16(q0, d, c);
+        float s = df + 0.0008 * (abs(d.x) + abs(d.y));
+        if (s < best) { best = s; bestDiff = df; bv = d; }
+    }
+
+    vec2 c1 = bv;
+    for (int dy = -1; dy <= 1; dy++) {
+        for (int dx = -1; dx <= 1; dx++) {
+            if (dx == 0 && dy == 0) continue;
+            vec2 d = c1 + vec2(float(dx), float(dy));
+            float df = diff16(q0, d, c);
+            float s = df + 0.0008 * (abs(d.x) + abs(d.y));
+            if (s < best) { best = s; bestDiff = df; bv = d; }
+        }
+    }
+
+    imageStore(outRaw, b, vec4(bv * 4.0, bestDiff, 1.0));
+}

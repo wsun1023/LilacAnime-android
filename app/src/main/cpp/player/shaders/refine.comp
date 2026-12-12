@@ -1,0 +1,96 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D prevL;
+layout(set = 0, binding = 1) uniform sampler2D currL;
+layout(set = 0, binding = 2) uniform sampler2D field;
+layout(std430, set = 0, binding = 3) readonly buffer DiffIn {
+    float diffRes[2];
+};
+layout(rgba16f, set = 0, binding = 4) writeonly uniform image2D outField;
+
+layout(push_constant) uniform PC {
+    vec2 invSize;
+    ivec2 outSize;
+} pc;
+
+float diff16(vec2 h0, vec2 d, float c[16]) {
+    float s = 0.0;
+    int k = 0;
+    for (int y = 0; y < 4; y++) {
+        for (int x = 0; x < 4; x++) {
+            s += abs(c[k++] - textureLod(prevL, h0 + (d + vec2(float(x), float(y))) * pc.invSize, 0.0).r);
+        }
+    }
+    return s * 0.0625;
+}
+
+float vertex(float a, float b, float c) {
+    float m = max(a, c) - b;
+    return m > 0.0005 ? clamp(0.5 * (a - c) / m, -0.5, 0.5) : 0.0;
+}
+
+void main() {
+    ivec2 b = ivec2(gl_GlobalInvocationID.xy);
+    if (b.x >= pc.outSize.x || b.y >= pc.outSize.y) return;
+
+    if (diffRes[0] > 0.13) {
+        imageStore(outField, b, vec4(0.0, 0.0, 1.0, 1.0));
+        return;
+    }
+
+    vec2 h0 = (vec2(b) * 4.0 + 0.5) * pc.invSize;
+    vec2 center = floor(texelFetch(field, b, 0).xy * 0.5 + 0.5);
+    float c[16];
+    int k = 0;
+    for (int y = 0; y < 4; y++) {
+        for (int x = 0; x < 4; x++) {
+            c[k++] = textureLod(currL, h0 + vec2(float(x), float(y)) * pc.invSize, 0.0).r;
+        }
+    }
+
+    float d0 = diff16(h0, center, c);
+    if (d0 < 0.003) {
+        imageStore(outField, b, vec4(center * 2.0, d0, 1.0));
+        return;
+    }
+
+    float dL = diff16(h0, center + vec2(-1.0, 0.0), c);
+    float dR = diff16(h0, center + vec2( 1.0, 0.0), c);
+    float dU = diff16(h0, center + vec2( 0.0,-1.0), c);
+    float dD = diff16(h0, center + vec2( 0.0, 1.0), c);
+
+    int win = 0;
+    float best = d0;
+    if (dL + 0.0005 < best) { best = dL + 0.0005; win = 1; }
+    if (dR + 0.0005 < best) { best = dR + 0.0005; win = 2; }
+    if (dU + 0.0005 < best) { best = dU + 0.0005; win = 3; }
+    if (dD + 0.0005 < best) { best = dD + 0.0005; win = 4; }
+
+    vec2 bv = center;
+    float here = d0, cL = dL, cR = dR, cU = dU, cD = dD;
+    if (win == 1) {
+        bv = center + vec2(-1.0, 0.0); here = dL; cR = d0;
+        cL = diff16(h0, bv + vec2(-1.0, 0.0), c);
+        cU = diff16(h0, bv + vec2( 0.0,-1.0), c);
+        cD = diff16(h0, bv + vec2( 0.0, 1.0), c);
+    } else if (win == 2) {
+        bv = center + vec2( 1.0, 0.0); here = dR; cL = d0;
+        cR = diff16(h0, bv + vec2( 1.0, 0.0), c);
+        cU = diff16(h0, bv + vec2( 0.0,-1.0), c);
+        cD = diff16(h0, bv + vec2( 0.0, 1.0), c);
+    } else if (win == 3) {
+        bv = center + vec2( 0.0,-1.0); here = dU; cD = d0;
+        cU = diff16(h0, bv + vec2( 0.0,-1.0), c);
+        cL = diff16(h0, bv + vec2(-1.0, 0.0), c);
+        cR = diff16(h0, bv + vec2( 1.0, 0.0), c);
+    } else if (win == 4) {
+        bv = center + vec2( 0.0, 1.0); here = dD; cU = d0;
+        cD = diff16(h0, bv + vec2( 0.0, 1.0), c);
+        cL = diff16(h0, bv + vec2(-1.0, 0.0), c);
+        cR = diff16(h0, bv + vec2( 1.0, 0.0), c);
+    }
+
+    vec2 sub = here < 0.003 ? vec2(0.0) : vec2(vertex(cL, here, cR), vertex(cU, here, cD));
+    imageStore(outField, b, vec4((bv + sub) * 2.0, here, 1.0));
+}

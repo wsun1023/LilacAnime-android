@@ -1,0 +1,54 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D flowIn;
+layout(set = 0, binding = 1) uniform sampler2D guideColor;
+layout(rgba16f, set = 0, binding = 2) writeonly uniform image2D outFlow;
+
+layout(push_constant) uniform PC {
+    vec2 invOutSize;
+    ivec2 outSize;
+    ivec2 inMax;
+} pc;
+
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (q.x >= pc.outSize.x || q.y >= pc.outSize.y) return;
+
+    vec2 qUv = (vec2(q) + 0.5) * pc.invOutSize;
+    vec3 centerC = textureLod(guideColor, qUv, 0.0).rgb;
+    vec2 inPos = (vec2(q) + 0.5) * 0.5 - 0.5;
+    ivec2 base = ivec2(floor(inPos + 0.5));
+
+    vec2 vSum = vec2(0.0);
+    float cSum = 0.0;
+    float oSum = 0.0;
+    float wSum = 0.0;
+
+    for (int dy = -1; dy <= 1; dy++) {
+        for (int dx = -1; dx <= 1; dx++) {
+            ivec2 nb = clamp(base + ivec2(dx, dy), ivec2(0), pc.inMax);
+            vec4 f = texelFetch(flowIn, nb, 0);
+            vec2 nbUv = (vec2(nb) * 2.0 + 1.0) * pc.invOutSize;
+            vec3 nbC = textureLod(guideColor, nbUv, 0.0).rgb;
+
+            vec2 dp = vec2(nb) - inPos;
+            float wSpatial = exp(-0.45 * dot(dp, dp));
+            vec3 dc = centerC - nbC;
+            float wRange = exp(-55.0 * dot(dc, dc));
+            float w = wSpatial * wRange * (0.12 + f.z);
+
+            vSum += w * f.xy;
+            cSum += w * f.z;
+            oSum += w * f.w;
+            wSum += w;
+        }
+    }
+
+    if (wSum > 1e-5) {
+        float invW = 1.0 / wSum;
+        imageStore(outFlow, q, vec4(vSum * invW, cSum * invW, oSum * invW));
+    } else {
+        imageStore(outFlow, q, texelFetch(flowIn, clamp(base, ivec2(0), pc.inMax), 0));
+    }
+}

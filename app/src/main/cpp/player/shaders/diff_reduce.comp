@@ -1,0 +1,39 @@
+#version 450
+layout(local_size_x = 4, local_size_y = 4) in;
+
+layout(set = 0, binding = 0) uniform sampler2D prevL;
+layout(set = 0, binding = 1) uniform sampler2D currL;
+layout(std430, set = 0, binding = 2) writeonly buffer DiffOut {
+    float result[2];
+};
+
+shared float sMean[16];
+shared float sMax[16];
+
+void main() {
+    uint tid = gl_LocalInvocationIndex;
+    vec2 tile = vec2(gl_LocalInvocationID.xy) * 0.25;
+    float sum = 0.0;
+    float mx = 0.0;
+    for (int y = 0; y < 6; y++) {
+        for (int x = 0; x < 6; x++) {
+            vec2 uv = tile + (vec2(float(x), float(y)) + 0.5) * (0.25 / 6.0);
+            float d = abs(textureLod(currL, uv, 0.0).r - textureLod(prevL, uv, 0.0).r);
+            sum += d;
+            mx = max(mx, d);
+        }
+    }
+    sMean[tid] = sum * (1.0 / 36.0);
+    sMax[tid] = mx;
+    barrier();
+    if (tid == 0u) {
+        float totalMean = 0.0;
+        float totalMax = 0.0;
+        for (int i = 0; i < 16; i++) {
+            totalMean += sMean[i];
+            totalMax = max(totalMax, sMax[i]);
+        }
+        result[0] = totalMean * (1.0 / 16.0);
+        result[1] = totalMax;
+    }
+}
