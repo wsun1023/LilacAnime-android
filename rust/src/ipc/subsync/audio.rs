@@ -3,6 +3,8 @@
 //! (/media/speech/*).
 
 use super::{canceled, Abort};
+use base64::Engine as _;
+use crate::ipc::subsync::align::{self, Cue, Move, ProbCurve};
 use crate::ipc::{js_number, truthy};
 use crate::server::App;
 use futures_util::stream::{StreamExt, TryStreamExt};
@@ -449,23 +451,24 @@ async fn segment_bytes(app: &App, segment: Segment, headers: &Map<String, Value>
     aes128_cbc_decrypt(&secret, &iv_bytes, &body)
 }
 
-/// The speech intervals of the episode, by SpeechDetector.kt.
-pub async fn speech_of(app: &Arc<App>, video: &str, headers: &Map<String, Value>, duration: f64, dir: &Path, status: &(dyn Fn(&str, Option<f64>) + Sync), abort: &Abort) -> Result<Vec<(f64, f64)>, String> {
-    let request = match source_of(video) {
-        Source::File(file) => {
-            if !Path::new(&file).exists() {
-                return Err("영상 파일을 찾지 못했습니다.".into());
-            }
-            json!({ "path": file })
-        }
-        Source::Url(url) => {
-            status("영상 음성 받는 중", Some(0.0));
-            match fetch_hls_audio(app, &url, headers, dir, status, abort).await? {
-                Some(file) => json!({ "path": file.to_string_lossy() }),
-                None => json!({ "url": url, "headers": headers }),
-            }
-        }
-    };
+/// Decoded speech intervals + optional continuous Silero VAD probability curve.
+pub struct SpeechData {
+    pub intervals: Vec<Cue>,
+    pub probs: Option<ProbCurve>,
+    pub start_sec: f64,
+    pub duration: f64,
+}
+
+/// Runs SpeechDetector.kt via the Kotlin bridge and parses intervals + optional Silero VAD probabilities.
+async fn detect_speech_request(
+    app: &Arc<App>,
+    request: &Value,
+    duration: f64,
+    status: &(dyn Fn(&str, Option<f64>) + Sync),
+    progress_offset: f64,
+    progress_span: f64,
+    abort: &Abort,
+) -> Result<SpeechData, String> {
     let mut payload = request.clone();
     payload["duration"] = json!(if duration.is_nan() { 0.0 } else { duration });
     let started = app.bridge.call("/media/speech/start", payload).await;
@@ -473,13 +476,10 @@ pub async fn speech_of(app: &Arc<App>, video: &str, headers: &Map<String, Value>
     let Some(id) = id else {
         return Err(started.and_then(|s| s.get("error").filter(|e| truthy(e)).map(crate::ipc::sites::js_text)).unwrap_or_else(|| "이 기기에서 음성을 읽지 못했습니다.".into()));
     };
-    static FILE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.(ts|mp4|aac)$").unwrap());
-    let offset = if request.get("path").and_then(Value::as_str).is_some_and(|p| FILE.is_match(p)) { 0.6 } else { 0.0 };
-    let span = 1.0 - offset - 0.1;
     let cancel = || app.bridge.send("/media/speech/cancel", json!({ "id": id }));
     loop {
         tokio::select! {
-            _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+            _ = tokio::time::sleep(Duration::from_millis(250)) => {}
             _ = abort.wait() => {}
         }
         if abort.is() {
@@ -497,12 +497,162 @@ pub async fn speech_of(app: &Arc<App>, video: &str, headers: &Map<String, Value>
             if let Some(error) = error {
                 return Err(if error == "canceled" { canceled() } else { format!("음성을 읽지 못했습니다: {error}") });
             }
-            let speech: Vec<(f64, f64)> = state.get("speech").and_then(Value::as_array).into_iter().flatten().map(|p| (js_number(p.get(0)), js_number(p.get(1)))).collect();
-            return Ok(super::align::merged(&speech));
+            let speech: Vec<Cue> = state.get("speech").and_then(Value::as_array).into_iter().flatten().map(|p| (js_number(p.get(0)), js_number(p.get(1)))).collect();
+            let probs = state.get("probsB64").and_then(Value::as_str).and_then(|b64| {
+                let fps = js_number(state.get("probsFps"));
+                if !fps.is_finite() || fps <= 0.0 || b64.is_empty() {
+                    return None;
+                }
+                base64::engine::general_purpose::STANDARD.decode(b64).ok().filter(|v| !v.is_empty()).map(|values| ProbCurve { fps, start_sec: 0.0, values })
+            });
+            let start_sec = js_number(state.get("startSec"));
+            let start_sec = if start_sec.is_finite() && start_sec > 0.0 { start_sec } else { 0.0 };
+            let dur = js_number(state.get("duration"));
+            let dur = if dur.is_finite() && dur > 0.0 { dur } else { 0.0 };
+            return Ok(SpeechData { intervals: align::merged(&speech), probs, start_sec, duration: dur });
         }
         let progress = js_number(state.get("progress"));
-        status("대사 위치 찾는 중", Some(offset + span * if progress.is_nan() || progress == 0.0 { 0.0 } else { progress }));
+        if progress_span > 0.0 {
+            status("대사 위치 찾는 중", Some(progress_offset + progress_span * if progress.is_nan() || progress == 0.0 { 0.0 } else { progress }));
+        }
     }
+}
+
+/// Fast 3-window HLS pre-sampling (15%, 50%, 82% of episode, ~90s each).
+/// Returns `Some((offset, score, none_score))` when all 3 windows agree within ±0.15s with high confidence,
+/// skipping full-episode HLS download; otherwise returns `None` to fall back to full-episode analysis.
+pub async fn fast_hls_probe(
+    app: &Arc<App>,
+    video: &str,
+    headers: &Map<String, Value>,
+    cues: &[Cue],
+    dir: &Path,
+    status: &(dyn Fn(&str, Option<f64>) + Sync),
+    abort: &Abort,
+) -> Result<Option<(f64, f64, f64)>, String> {
+    let Source::Url(url) = source_of(video) else { return Ok(None) };
+    let Some(list) = hls_playlist(app, &url, headers, abort).await? else { return Ok(None) };
+    let total_dur: f64 = list.segments.iter().map(|s| s.duration).sum();
+    if total_dur < 600.0 || list.segments.len() < 15 {
+        return Ok(None);
+    }
+    status("구간 샘플로 빠른 싱크 확인 중", Some(0.05));
+    let mut offsets: Vec<f64> = Vec::with_capacity(3);
+    let mut all_speech: Vec<Cue> = Vec::new();
+    let mut windows: Vec<(f64, f64)> = Vec::with_capacity(3);
+
+    for (w_idx, frac) in [0.15_f64, 0.50, 0.82].into_iter().enumerate() {
+        if abort.is() {
+            return Err(canceled());
+        }
+        let target_start = total_dur * frac;
+        let target_end = (target_start + 90.0).min(total_dur);
+        let Some(seg_from) = list.segments.iter().position(|s| s.start + s.duration > target_start) else { return Ok(None) };
+        let seg_to = list.segments.iter().rposition(|s| s.start < target_end).map_or(seg_from + 1, |i| (i + 1).min(list.segments.len()));
+        if seg_to <= seg_from {
+            return Ok(None);
+        }
+        let win_start = list.segments[seg_from].start;
+        let win_end = list.segments[seg_to - 1].start + list.segments[seg_to - 1].duration;
+        let base_p = 0.05 + 0.25 * w_idx as f64;
+        let progress = |done: usize, total: usize| status("구간 샘플로 빠른 싱크 확인 중", Some(base_p + 0.12 * done as f64 / total.max(1) as f64));
+        let Ok(file) = write_segments(app, &list, seg_from..seg_to, headers, dir, &format!("sample-{w_idx}"), &progress, abort).await else {
+            return Ok(None);
+        };
+        let req = json!({ "path": file.to_string_lossy() });
+        let Ok(mut data) = detect_speech_request(app, &req, win_end - win_start, status, base_p + 0.12, 0.10, abort).await else {
+            return Ok(None);
+        };
+        if data.intervals.len() < 4 {
+            return Ok(None);
+        }
+        // Determine exact sampled window in episode coordinates:
+        // if container PTS reset to ~0 instead of keeping episode PTS, shift intervals by +win_start.
+        let (actual_start, actual_end) = if win_start > 20.0 && data.start_sec < 1.0 && data.intervals.iter().map(|s| s.1).fold(0.0_f64, f64::max) < win_start - 10.0 {
+            for iv in &mut data.intervals {
+                iv.0 += win_start;
+                iv.1 += win_start;
+            }
+            if let Some(curve) = data.probs.as_mut() {
+                curve.start_sec += win_start;
+            }
+            (win_start, win_start + data.duration.max(win_end - win_start))
+        } else {
+            let s0 = if data.start_sec > 0.0 { data.start_sec } else { win_start };
+            let e0 = if data.duration > s0 { data.duration } else { win_end };
+            (s0, e0)
+        };
+        let local_cues: Vec<Cue> = cues.iter().copied().filter(|&(s, e)| e >= actual_start - 60.0 && s <= actual_end + 60.0).collect();
+        if local_cues.len() < 5 {
+            return Ok(None);
+        }
+        let len = (actual_end + 60.0).max(local_cues.iter().map(|c| c.1).fold(0.0_f64, f64::max)) + 30.0;
+        let corr = align::correlate_window(&local_cues, &data.intervals, data.probs.as_ref(), Some((actual_start, actual_end)), len, 1.0);
+        let Some(found) = align::best_offset(&corr, 60.0) else { return Ok(None) };
+        let refined = align::refine(&local_cues, &data.intervals, found, 1.0);
+        offsets.push(refined);
+        all_speech.extend_from_slice(&data.intervals);
+        windows.push((actual_start, actual_end));
+    }
+
+    if offsets.len() != 3 {
+        return Ok(None);
+    }
+    offsets.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let spread = offsets[2] - offsets[0];
+    if spread > 0.35 {
+        log::info!("[subsync] fast 3-window probe spread too wide ({spread:.2}s, offsets={offsets:?}); falling back to full audio");
+        return Ok(None);
+    }
+    let merged_speech = align::merged(&all_speech);
+    let in_windows = |shift: f64| -> Vec<Cue> {
+        cues.iter()
+            .copied()
+            .filter(|&(s, e)| windows.iter().any(|&(ws, we)| s + shift >= ws && e + shift <= we))
+            .collect()
+    };
+    let shifted_cues = in_windows(offsets[1]);
+    if shifted_cues.len() < 12 {
+        log::info!("[subsync] fast 3-window probe covered only {} cues; falling back to full audio", shifted_cues.len());
+        return Ok(None);
+    }
+    let median = align::refine(&shifted_cues, &merged_speech, offsets[1], 1.0);
+    let score = align::fit_score(&shifted_cues, &merged_speech, &Move::shift(median));
+    let unshifted_cues = in_windows(0.0);
+    let none_score = if unshifted_cues.len() >= 5 {
+        align::fit_score(&unshifted_cues, &merged_speech, &Move::shift(0.0))
+    } else {
+        0.0
+    };
+    log::info!("[subsync] fast 3-window probe: offsets={offsets:?} spread={spread:.2}s median={median:.2}s score={score:.3} none={none_score:.3} cues={}", shifted_cues.len());
+    if score >= 0.42 {
+        Ok(Some((median, score, none_score)))
+    } else {
+        Ok(None)
+    }
+}
+
+/// The speech intervals and optional VAD probability curve of the episode, by SpeechDetector.kt.
+pub async fn speech_of(app: &Arc<App>, video: &str, headers: &Map<String, Value>, duration: f64, dir: &Path, status: &(dyn Fn(&str, Option<f64>) + Sync), abort: &Abort) -> Result<SpeechData, String> {
+    let request = match source_of(video) {
+        Source::File(file) => {
+            if !Path::new(&file).exists() {
+                return Err("영상 파일을 찾지 못했습니다.".into());
+            }
+            json!({ "path": file })
+        }
+        Source::Url(url) => {
+            status("영상 음성 받는 중", Some(0.0));
+            match fetch_hls_audio(app, &url, headers, dir, status, abort).await? {
+                Some(file) => json!({ "path": file.to_string_lossy() }),
+                None => json!({ "url": url, "headers": headers }),
+            }
+        }
+    };
+    static FILE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.(ts|mp4|aac)$").unwrap());
+    let offset = if request.get("path").and_then(Value::as_str).is_some_and(|p| FILE.is_match(p)) { 0.6 } else { 0.0 };
+    let span = 1.0 - offset - 0.1;
+    detect_speech_request(app, &request, duration, status, offset, span, abort).await
 }
 
 #[cfg(test)]

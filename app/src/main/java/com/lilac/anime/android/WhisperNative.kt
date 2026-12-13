@@ -22,4 +22,10 @@ object WhisperNative {
     @JvmStatic external fun transcribe(handle: Long, samples: FloatArray, threads: Int): ByteArray?
     @JvmStatic external fun abort(handle: Long)
     @JvmStatic external fun free(handle: Long)
+
+    /** Silero VAD (GGML via whisper.cpp): 0 on failure. */
+    @JvmStatic external fun vadInit(model: String, threads: Int): Long
+    /** Runs streaming Silero VAD on 16 kHz mono PCM samples (multiple of 512), returning per-32ms speech probabilities. */
+    @JvmStatic external fun vadProcess(handle: Long, samples: FloatArray, count: Int): FloatArray?
+    @JvmStatic external fun vadFree(handle: Long)
 }

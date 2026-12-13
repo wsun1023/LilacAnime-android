@@ -152,3 +152,31 @@ extern "C" __attribute__((visibility("default"))) void lw_free(void * handle) {
     whisper_free(session->ctx);
     delete session;
 }
+
+extern "C" __attribute__((visibility("default"))) void * lw_vad_init(const char * model, int threads) {
+    whisper_log_set(on_log, nullptr);
+    ggml_set_abort_callback(on_ggml_abort);
+    whisper_vad_context_params params = whisper_vad_default_context_params();
+    params.n_threads = threads > 0 ? threads : 2;
+    params.use_gpu = false;
+    return whisper_vad_init_from_file_with_params(model, params);
+}
+
+extern "C" __attribute__((visibility("default"))) int lw_vad_process(
+    void * handle, const float * data, int count, float * out_probs, int max_probs) {
+    auto * vctx = static_cast<whisper_vad_context *>(handle);
+    if (!vctx || !data || count <= 0 || !out_probs || max_probs <= 0) return -1;
+    if (!whisper_vad_detect_speech_no_reset(vctx, data, count)) return -1;
+    int n = whisper_vad_n_probs(vctx);
+    const float * probs = whisper_vad_probs(vctx);
+    if (!probs || n <= 0) return 0;
+    int copy_n = n < max_probs ? n : max_probs;
+    memcpy(out_probs, probs, static_cast<size_t>(copy_n) * sizeof(float));
+    return copy_n;
+}
+
+extern "C" __attribute__((visibility("default"))) void lw_vad_free(void * handle) {
+    if (auto * vctx = static_cast<whisper_vad_context *>(handle)) {
+        whisper_vad_free(vctx);
+    }
+}

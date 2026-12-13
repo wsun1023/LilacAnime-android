@@ -343,7 +343,7 @@ class NativeBridgeServer private constructor() {
                     appContext?.let { DownloadKeepAliveService.update(it, body) }
                     JSONObject().put("ok", true)
                 }
-                "/media/speech/start" -> speechDetector.start(body)
+                "/media/speech/start" -> speechDetector.start(body, appContext)
                 "/media/speech/status" -> speechDetector.status(body)
                 "/media/speech/cancel" -> speechDetector.cancel(body)
                 "/media/fingerprint/start" -> audioFingerprintExtractor.start(body)

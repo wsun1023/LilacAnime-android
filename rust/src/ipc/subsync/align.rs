@@ -401,21 +401,21 @@ pub fn two_parts(lines: &[Cue], speech: &[Cue], a: f64, b: f64) -> Option<Vec<Se
     best.map(|(_, k)| vec![Segment { from: cues[0].0, shift: a }, Segment { from: cues[k].0, shift: b }])
 }
 
-/// The share of the lines whose start, moved, falls within 0.3 s of a start in the reference (sorted).
-pub fn start_score(lines: &[Cue], starts: &[f64], how: &Move) -> f64 {
+/// The share of the lines whose start, moved, falls within `tol` seconds of a start in the reference (sorted).
+pub fn start_score_within(lines: &[Cue], starts: &[f64], how: &Move, tol: f64) -> f64 {
     let mut hit = 0;
     for &(start, _) in lines {
         let time = how.at(start, start);
         let (mut low, mut high) = (0, starts.len());
         while low < high {
             let mid = (low + high) >> 1;
-            if starts[mid] < time - 0.3 {
+            if starts[mid] < time - tol {
                 low = mid + 1;
             } else {
                 high = mid;
             }
         }
-        if low < starts.len() && starts[low] <= time + 0.3 {
+        if low < starts.len() && starts[low] <= time + tol {
             hit += 1;
         }
     }
@@ -424,6 +424,11 @@ pub fn start_score(lines: &[Cue], starts: &[f64], how: &Move) -> f64 {
     } else {
         hit as f64 / lines.len() as f64
     }
+}
+
+/// The share of the lines whose start, moved, falls within 0.3 s of a start in the reference (sorted).
+pub fn start_score(lines: &[Cue], starts: &[f64], how: &Move) -> f64 {
+    start_score_within(lines, starts, how, 0.3)
 }
 
 /// The shifts along a whole episode, by dynamic programming over the lines: one result per penalty.
@@ -499,17 +504,22 @@ pub fn aligned_parts(lines: &[Cue], speech: &[Cue], reach: f64) -> Vec<Vec<Segme
                     parts.push((i, shift_of(taken[i])));
                 }
             }
+            let starts: Vec<f64> = speech.iter().map(|s| s.0).collect();
             parts
                 .iter()
                 .enumerate()
                 .map(|(k, &(index, shift))| {
                     let to = parts.get(k + 1).map_or(n, |p| p.0);
+                    let seg_cues = &cues[index..to];
+                    let seg_dur: f64 = seg_cues.iter().map(|&(s, e)| (e - s).max(0.0)).sum();
                     let (mut chosen, mut top) = (shift, -1.0);
                     for d in -10..=10 {
                         let value = cents(shift + f64::from(d) / 100.0);
-                        let hit = lines_hit(index, to, value);
-                        if hit > top {
-                            top = hit;
+                        let overlap = if seg_dur > 0.0 { lines_hit(index, to, value) / seg_dur } else { 0.0 };
+                        let onset = start_score_within(seg_cues, &starts, &Move::shift(value), 0.15);
+                        let combined = 0.75 * overlap + 0.25 * onset;
+                        if combined > top {
+                            top = combined;
                             chosen = value;
                         }
                     }
@@ -545,12 +555,20 @@ pub fn kept_segments(segments: &[Segment], cues: &[Cue], chapters: Option<&[Valu
                 return false;
             }
             let before = lines_of(parts, i - 1);
-            let end_before = before.iter().map(|c| c.1).fold(f64::NEG_INFINITY, f64::max) + parts[i - 1].shift;
+            let end_before_raw = before.iter().map(|c| c.1).fold(f64::NEG_INFINITY, f64::max);
+            let end_before = end_before_raw + parts[i - 1].shift;
             let start_here = lines[0].0 + parts[i].shift;
             if start_here < end_before - 1.0 {
                 return true;
             }
-            edges.as_ref().is_some_and(|edges| !edges.iter().any(|edge| (edge - start_here).abs() <= 20.0 || (edge - end_before).abs() <= 20.0))
+            edges.as_ref().is_some_and(|edges| {
+                if !edges.is_empty() {
+                    !edges.iter().any(|edge| (edge - start_here).abs() <= 20.0 || (edge - end_before).abs() <= 20.0)
+                } else {
+                    // Chapterless stream (e.g. HLS): allow splits only at natural breaks (>= 4s silence/eyecatch gap).
+                    (start_here - end_before) < 4.0 && (lines[0].0 - end_before_raw) < 4.0
+                }
+            })
         })
     };
     let mut parts = join(segments.to_vec());
@@ -639,8 +657,27 @@ impl Correlation {
     }
 }
 
+/// Continuous per-frame speech probability curve (0..=255 -> 0.0..=1.0) from Silero VAD.
+#[derive(Clone)]
+pub struct ProbCurve {
+    pub fps: f64,
+    pub start_sec: f64,
+    pub values: Vec<u8>,
+}
+
 /// The subtitle's lines (1 where a line is on) correlated with the speech (+1 speech, -1 silence, 0 past the audio).
 pub fn correlate(cues: &[Cue], speech: &[Cue], length: f64, scale: f64) -> Correlation {
+    correlate_with_probs(cues, speech, None, length, scale)
+}
+
+/// FFT cross-correlation using continuous VAD probabilities when available, falling back to binary speech intervals.
+pub fn correlate_with_probs(cues: &[Cue], speech: &[Cue], probs: Option<&ProbCurve>, length: f64, scale: f64) -> Correlation {
+    correlate_window(cues, speech, probs, None, length, scale)
+}
+
+/// FFT cross-correlation restricted to an optional sampled audio window `(win_start, win_end)`.
+/// Frames outside the sampled window stay `0.0` (neutral) so partial HLS probes have no directional edge bias.
+pub fn correlate_window(cues: &[Cue], speech: &[Cue], probs: Option<&ProbCurve>, window: Option<(f64, f64)>, length: f64, scale: f64) -> Correlation {
     let frames = (length * RATE).ceil() as i64;
     let mut size = 1usize;
     while (size as i64) < frames * 2 {
@@ -653,15 +690,43 @@ pub fn correlate(cues: &[Cue], speech: &[Cue], length: f64, scale: f64) -> Corre
             sub_re[i as usize] = 1.0;
         }
     }
-    let last = speech.iter().map(|s| s.1).fold(0.0, f64::max);
-    let audio_end = frames.min((last * RATE).ceil() as i64 + 30 * RATE as i64);
-    for i in 0..audio_end.max(0) {
-        ref_re[i as usize] = -1.0;
-    }
-    for &(start, end) in speech {
-        let (from, to) = (js_round(start * RATE).max(0.0) as i64, (js_round(end * RATE) as i64).min(audio_end));
-        for i in from..to {
-            ref_re[i as usize] = 1.0;
+    let use_probs = probs.filter(|p| p.fps > 0.0 && !p.values.is_empty());
+    if let Some(curve) = use_probs {
+        let curve_end = curve.start_sec + (curve.values.len() as f64 / curve.fps);
+        let (audio_start, audio_end) = match window {
+            Some((ws, we)) => (
+                js_round(ws.max(curve.start_sec) * RATE).max(0.0) as i64,
+                (js_round(we.min(curve_end) * RATE) as i64).min(frames),
+            ),
+            None => (
+                js_round(curve.start_sec * RATE).max(0.0) as i64,
+                (js_round(curve_end * RATE) as i64).min(frames),
+            ),
+        };
+        for i in audio_start.max(0)..audio_end.max(0) {
+            let rel_t = (i as f64 / RATE) - curve.start_sec;
+            if rel_t >= 0.0 {
+                let idx = (rel_t * curve.fps).floor() as usize;
+                if let Some(&byte) = curve.values.get(idx) {
+                    ref_re[i as usize] = 2.0 * (f64::from(byte) / 255.0) - 1.0;
+                }
+            }
+        }
+    } else {
+        let last = speech.iter().map(|s| s.1).fold(0.0, f64::max);
+        let (audio_start, audio_end) = match window {
+            Some((ws, we)) => (js_round(ws * RATE).max(0.0) as i64, (js_round(we * RATE) as i64).min(frames)),
+            None => (0, frames.min((last * RATE).ceil() as i64 + 30 * RATE as i64)),
+        };
+        for i in audio_start.max(0)..audio_end.max(0) {
+            ref_re[i as usize] = -1.0;
+        }
+        for &(start, end) in speech {
+            let from = (js_round(start * RATE) as i64).max(audio_start.max(0));
+            let to = (js_round(end * RATE) as i64).min(audio_end);
+            for i in from..to {
+                ref_re[i as usize] = 1.0;
+            }
         }
     }
     fft(&mut sub_re, &mut sub_im, false);
@@ -692,12 +757,16 @@ pub fn best_offset(correlation: &Correlation, reach: f64) -> Option<f64> {
     Some(at as f64 / RATE)
 }
 
-/// An offset refined to 0.01 s on the overlap itself.
+/// An offset refined to 0.01 s using both overlap ratio and speech onset alignment.
 pub fn refine(cues: &[Cue], speech: &[Cue], offset: f64, scale: f64) -> f64 {
+    let starts: Vec<f64> = speech.iter().map(|s| s.0).collect();
     let (mut best, mut top) = (offset, -1.0);
-    for d in -10..=10 {
+    for d in -15..=15 {
         let value = cents(offset + f64::from(d) / 100.0);
-        let score = fit_score(cues, speech, &Move::new(value, scale, None));
+        let how = Move::new(value, scale, None);
+        let overlap = fit_score(cues, speech, &how);
+        let onset = start_score_within(cues, &starts, &how, 0.15);
+        let score = 0.75 * overlap + 0.25 * onset;
         if score > top {
             top = score;
             best = value;
@@ -750,5 +819,38 @@ mod tests {
         assert!((refine(&cues, &speech, found, 1.0) - 3.2).abs() < 0.011);
         let parts = aligned_parts(&cues, &speech, 30.0);
         assert!((parts[0][0].shift - 3.2).abs() < 0.011);
+    }
+
+    #[test]
+    fn chapterless_split_at_eyecatch_and_prob_curve() {
+        // Part 1: 0..200s shifted +2.0s; 10s eyecatch gap; Part 2: 215..415s shifted +6.0s.
+        let mut cues: Vec<Cue> = (0..25).map(|i| (10.0 + i as f64 * 7.0, 12.2 + i as f64 * 7.0)).collect();
+        cues.extend((0..25).map(|i| (215.0 + i as f64 * 7.0, 217.2 + i as f64 * 7.0)));
+        let speech: Vec<Cue> = cues
+            .iter()
+            .map(|&(s, e)| if s < 200.0 { (s + 2.0, e + 2.0) } else { (s + 6.0, e + 6.0) })
+            .collect();
+        let parts = aligned_parts(&cues, &speech, 20.0);
+        let kept = parts.iter().find_map(|p| kept_segments(p, &cues, Some(&[]), &|s| fit_score(&cues, &speech, &Move::new(0.0, 1.0, Some(s.to_vec()))))).expect("chapterless split kept");
+        assert_eq!(kept.len(), 2);
+        assert!((kept[0].shift - 2.0).abs() < 0.05);
+        assert!((kept[1].shift - 6.0).abs() < 0.05);
+
+        // Continuous ProbCurve with BGM floor (0.20 -> byte 51) + speech (0.95 -> byte 242)
+        let fps = 31.25;
+        let n_frames = (300.0 * fps) as usize;
+        let mut vals = vec![51u8; n_frames];
+        let sub_cues: Vec<Cue> = (0..40).map(|i| (10.0 + i as f64 * 5.0 + (i % 3) as f64 * 0.6, 12.0 + i as f64 * 5.0 + (i % 3) as f64 * 0.6)).collect();
+        for &(s, e) in &sub_cues {
+            let f0 = ((s + 4.3) * fps) as usize;
+            let f1 = (((e + 4.3) * fps) as usize).min(n_frames);
+            for v in &mut vals[f0..f1] {
+                *v = 242;
+            }
+        }
+        let curve = ProbCurve { fps, start_sec: 0.0, values: vals };
+        let corr = correlate_with_probs(&sub_cues, &[], Some(&curve), 300.0, 1.0);
+        let found = best_offset(&corr, 30.0).expect("prob curve peak");
+        assert!((found - 4.3).abs() < 0.08);
     }
 }

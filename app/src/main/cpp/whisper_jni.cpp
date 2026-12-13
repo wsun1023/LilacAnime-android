@@ -9,12 +9,15 @@
 #include <dlfcn.h>
 #include <cstdlib>
 #include <mutex>
+#include <vector>
 
 namespace {
 
 using InitFn = void * (*)(const char *, const char *);
 using TranscribeFn = const char * (*)(void *, const float *, int, int, int *);
 using HandleFn = void (*)(void *);
+using VadInitFn = void * (*)(const char *, int);
+using VadProcessFn = int (*)(void *, const float *, int, float *, int);
 
 std::mutex lock;
 void * lib = nullptr;
@@ -23,6 +26,9 @@ InitFn lw_init = nullptr;
 TranscribeFn lw_transcribe = nullptr;
 HandleFn lw_abort = nullptr;
 HandleFn lw_free = nullptr;
+VadInitFn lw_vad_init = nullptr;
+VadProcessFn lw_vad_process = nullptr;
+HandleFn lw_vad_free = nullptr;
 
 bool open_lib() {
     if (lib) return true;
@@ -36,6 +42,9 @@ bool open_lib() {
     lw_transcribe = reinterpret_cast<TranscribeFn>(dlsym(lib, "lw_transcribe"));
     lw_abort = reinterpret_cast<HandleFn>(dlsym(lib, "lw_abort"));
     lw_free = reinterpret_cast<HandleFn>(dlsym(lib, "lw_free"));
+    lw_vad_init = reinterpret_cast<VadInitFn>(dlsym(lib, "lw_vad_init"));
+    lw_vad_process = reinterpret_cast<VadProcessFn>(dlsym(lib, "lw_vad_process"));
+    lw_vad_free = reinterpret_cast<HandleFn>(dlsym(lib, "lw_vad_free"));
     if (lw_init && lw_transcribe && lw_abort && lw_free) return true;
     __android_log_print(ANDROID_LOG_ERROR, "LilacWhisper", "libwhisperimpl.so is missing lw_* functions");
     dlclose(lib);
@@ -114,6 +123,51 @@ Java_com_lilac_anime_android_WhisperNative_free(JNIEnv *, jclass, jlong handle) 
     std::lock_guard<std::mutex> guard(lock);
     if (!handle || !lw_free) return;
     lw_free(reinterpret_cast<void *>(handle));
+    --sessions;
+    close_lib_if_unused();
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_lilac_anime_android_WhisperNative_vadInit(JNIEnv * env, jclass, jstring model, jint threads) {
+    std::lock_guard<std::mutex> guard(lock);
+    if (!open_lib()) return 0;
+    if (!lw_vad_init || !lw_vad_process || !lw_vad_free) {
+        close_lib_if_unused();
+        return 0;
+    }
+    const char * path = env->GetStringUTFChars(model, nullptr);
+    void * vctx = lw_vad_init(path, threads);
+    env->ReleaseStringUTFChars(model, path);
+    if (!vctx) {
+        close_lib_if_unused();
+        return 0;
+    }
+    ++sessions;
+    return reinterpret_cast<jlong>(vctx);
+}
+
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_com_lilac_anime_android_WhisperNative_vadProcess(JNIEnv * env, jclass, jlong handle, jfloatArray samples, jint count) {
+    if (!handle || !lw_vad_process || !samples || count <= 0) return nullptr;
+    jsize arrLen = env->GetArrayLength(samples);
+    int n = count < arrLen ? count : arrLen;
+    if (n <= 0) return nullptr;
+    int maxProbs = (n / 512) + 8;
+    std::vector<float> probs(static_cast<size_t>(maxProbs));
+    jfloat * data = env->GetFloatArrayElements(samples, nullptr);
+    int got = lw_vad_process(reinterpret_cast<void *>(handle), data, n, probs.data(), maxProbs);
+    env->ReleaseFloatArrayElements(samples, data, JNI_ABORT);
+    if (got < 0) return nullptr;
+    jfloatArray out = env->NewFloatArray(got);
+    if (out && got > 0) env->SetFloatArrayRegion(out, 0, got, probs.data());
+    return out;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_lilac_anime_android_WhisperNative_vadFree(JNIEnv *, jclass, jlong handle) {
+    std::lock_guard<std::mutex> guard(lock);
+    if (!handle || !lw_vad_free) return;
+    lw_vad_free(reinterpret_cast<void *>(handle));
     --sessions;
     close_lib_if_unused();
 }

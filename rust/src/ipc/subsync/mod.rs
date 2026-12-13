@@ -296,11 +296,38 @@ async fn sync(app: &Arc<App>, request: &Value, status: &(dyn Fn(&str, Option<f64
     let duration = js_number(request.get("duration"));
     let duration = if duration.is_nan() { 0.0 } else { duration };
     let headers = request.get("headers").and_then(Value::as_object).cloned().unwrap_or_default();
-    let speech: Vec<Cue> = if by_track {
+    let (speech, probs): (Vec<Cue>, Option<align::ProbCurve>) = if by_track {
         status("사이트 자막 트랙에 맞추는 중", None);
-        align::merged(&align::vtt_cues(&best.as_ref().unwrap().0))
+        (align::merged(&align::vtt_cues(&best.as_ref().unwrap().0)), None)
     } else {
-        audio::speech_of(app, &video, &headers, duration, &work, status, &abort).await?
+        if let Some((fast_offset, fast_score, fast_none)) = audio::fast_hls_probe(app, &video, &headers, &cues, &work, status, &abort).await? {
+            let summary = json!({
+                "none": thousandths(fast_none),
+                "chosen": thousandths(fast_score),
+                "tried": [{ "kind": "fast-sample", "offset": crate::ipc::json_number(fast_offset), "scale": 1, "segments": Value::Null, "score": thousandths(fast_score) }],
+            });
+            if fast_score < fast_none + 0.03 || fast_offset.abs() <= 0.05 {
+                let mut out = Map::new();
+                out.insert("offset".into(), json!(0));
+                out.insert("scale".into(), json!(1));
+                out.insert("segments".into(), Value::Null);
+                out.insert("method".into(), json!("audio"));
+                out.insert("scores".into(), summary);
+                out.insert("unchanged".into(), json!(true));
+                return Ok(out);
+            }
+            let mut result = Map::new();
+            result.insert("offset".into(), crate::ipc::json_number(fast_offset));
+            result.insert("scale".into(), json!(1));
+            result.insert("segments".into(), Value::Null);
+            result.insert("method".into(), json!("audio"));
+            result.insert("scores".into(), summary);
+            let files = retime(app, &subtitle, ass.as_deref(), fast_offset, 1.0, None)?;
+            result.extend(files);
+            return Ok(result);
+        }
+        let data = audio::speech_of(app, &video, &headers, duration, &work, status, &abort).await?;
+        (data.intervals, data.probs)
     };
     stopped()?;
     if speech.len() < 10 {
@@ -319,7 +346,7 @@ async fn sync(app: &Arc<App>, request: &Value, status: &(dyn Fn(&str, Option<f64
         starts
     });
     let abort_flag = abort.clone();
-    let judged = tokio::task::spawn_blocking(move || judge(&cues, &all_cues, &speech, length, by_track, &chapters, reference_starts.as_deref(), &abort_flag))
+    let judged = tokio::task::spawn_blocking(move || judge(&cues, &all_cues, &speech, probs.as_ref(), length, by_track, &chapters, reference_starts.as_deref(), &abort_flag))
         .await
         .map_err(|e| e.to_string())??;
     let (none, ranked, chosen) = judged;
@@ -391,7 +418,7 @@ type Judged = (Candidate, Vec<Candidate>, Option<Candidate>);
 
 /// The candidates (none, shifts, frame rates, aligned parts, two parts), scored and ranked, and the one chosen.
 #[allow(clippy::too_many_arguments)]
-fn judge(cues: &[Cue], all_cues: &[Cue], speech: &[Cue], length: f64, by_track: bool, chapters: &[Value], starts: Option<&[f64]>, abort: &Abort) -> Result<Judged, String> {
+fn judge(cues: &[Cue], all_cues: &[Cue], speech: &[Cue], probs: Option<&align::ProbCurve>, length: f64, by_track: bool, chapters: &[Value], starts: Option<&[f64]>, abort: &Abort) -> Result<Judged, String> {
     let stopped = || if abort.is() { Err(canceled()) } else { Ok(()) };
     let mut candidates = vec![Candidate::new("none", 0.0, 1.0, None)];
     let mut reaches: Vec<f64> = Vec::new();
@@ -404,7 +431,7 @@ fn judge(cues: &[Cue], all_cues: &[Cue], speech: &[Cue], length: f64, by_track: 
         if lines.len() < 5 {
             continue;
         }
-        let correlation = align::correlate(lines, speech, length, 1.0);
+        let correlation = align::correlate_with_probs(lines, speech, probs, length, 1.0);
         let list = if index == 0 { reaches.clone() } else { vec![300f64.min(length)] };
         for reach in list {
             if let Some(found) = align::best_offset(&correlation, reach) {
@@ -413,9 +440,10 @@ fn judge(cues: &[Cue], all_cues: &[Cue], speech: &[Cue], length: f64, by_track: 
         }
         stopped()?;
     }
-    if by_track {
+    let best_plain_shift = candidates[1..].iter().map(|c| align::fit_score(cues, speech, &c.how())).fold(0.0_f64, f64::max);
+    if by_track || best_plain_shift < 0.55 {
         for scale in [25.0 / 23.976, 23.976 / 25.0] {
-            if let Some(found) = align::best_offset(&align::correlate(cues, speech, length, scale), 150f64.min(length)) {
+            if let Some(found) = align::best_offset(&align::correlate_with_probs(cues, speech, probs, length, scale), 150f64.min(length)) {
                 candidates.push(Candidate::new("frame-rate", align::refine(cues, speech, found, scale), scale, None));
             }
             stopped()?;
@@ -459,7 +487,7 @@ fn judge(cues: &[Cue], all_cues: &[Cue], speech: &[Cue], length: f64, by_track: 
     let none = candidates[0].clone();
     let mut ranked: Vec<Candidate> = candidates[1..].to_vec();
     ranked.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
-    let single = ranked.iter().find(|c| c.segments.is_none()).cloned();
+    let single = ranked.iter().find(|c| c.segments.is_none() && (by_track || c.kind != "frame-rate")).cloned();
     if let Some(single) = &single {
         let one = single.how();
         for candidate in ranked.iter_mut().filter(|c| c.segments.is_some()) {
@@ -483,8 +511,20 @@ fn judge(cues: &[Cue], all_cues: &[Cue], speech: &[Cue], length: f64, by_track: 
             candidate.gain = Some(if gains.is_empty() { 0.0 } else { gains.iter().copied().fold(f64::INFINITY, f64::min) });
         }
     }
-    let split = 0.06;
-    let chosen = ranked.iter().find(|c| c.segments.is_none() || c.gain.is_some_and(|g| g >= split)).cloned();
+    let split = if !by_track && chapters.is_empty() { 0.08 } else { 0.06 };
+    let plain_score = single.as_ref().map_or(0.0, |s| s.score);
+    let chosen = ranked
+        .iter()
+        .find(|c| {
+            if c.segments.is_some() {
+                c.gain.is_some_and(|g| g >= split)
+            } else if !by_track && c.kind == "frame-rate" {
+                c.score >= plain_score + 0.05
+            } else {
+                true
+            }
+        })
+        .cloned();
     // The record lists the candidates in the order they were tried.
     let mut tried = candidates[1..].to_vec();
     for c in &mut tried {
