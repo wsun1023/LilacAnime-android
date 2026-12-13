@@ -510,6 +510,7 @@ class MainActivity : AppCompatActivity() {
                         .put("bridge", "http://127.0.0.1:${bridgeServer.port}")
                         .put("version", pInfo.versionName ?: "0.0.8")
                         .put("token", LocalAuth.token)
+                        .put("secretKey", SecretStore.getOrCreateKeyBase64(applicationContext))
                         .put("debugLog", BuildConfig.DEBUG)
                 )
                 DebugLog.d(TAG) { "rust server start -> $rustServer (${SystemClock.elapsedRealtime() - bootStart} ms since boot)" }

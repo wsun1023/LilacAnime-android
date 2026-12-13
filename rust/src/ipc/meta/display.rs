@@ -795,7 +795,8 @@ pub async fn set_tmdb_key(app: &Arc<App>, value: Option<&Value>) -> Answer {
     if !key.is_empty() {
         tmdb_with(app, "/configuration", &[], &key, false).await.map_err(|e| e.message)?;
     }
-    std::fs::write(app.config.user_data.join("tmdb.json"), json!({ "key": key }).to_string()).map_err(|e| e.to_string())?;
+    let stored_key = app.seal_secret(&key);
+    crate::files::write_atomic(&app.config.user_data.join("tmdb.json"), json!({ "key": stored_key }).to_string()).map_err(|e| e.to_string())?;
     // The subtitle search's Korean-name cache starts over too.
     crate::ipc::subfind::clear_korean_title_cache(app);
     with_store(app, |s| s.retain(|_, entry| entry.get("ko").is_some_and(truthy) && entry.get("en").is_some_and(truthy)));

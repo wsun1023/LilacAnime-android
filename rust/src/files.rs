@@ -222,11 +222,13 @@ pub fn file_url(path: &str) -> String {
 /// Writes `bytes` to `<path>.tmp` in the same folder and renames it over `path` so a crash mid-write cannot leave a
 /// truncated file behind. Creates missing parent directories first.
 pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
     let mut tmp = path.as_os_str().to_os_string();
-    tmp.push(".tmp");
+    tmp.push(format!(".{}.{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
     let tmp = PathBuf::from(tmp);
     if let Err(err) = std::fs::write(&tmp, bytes.as_ref()) {
         let _ = std::fs::remove_file(&tmp);

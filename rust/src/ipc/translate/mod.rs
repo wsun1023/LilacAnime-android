@@ -362,6 +362,8 @@ pub(crate) fn local_gen(value: &Value) -> Map<String, Value> {
     out
 }
 
+const API_KEY_FIELDS: &[&str] = &["key", "openaiKey", "deeplKey", "qwenKey", "claudeKey", "raonKey", "exaoneKey"];
+
 /// read(): the settings with their defaults, in subtitle-translator.cjs' order.
 pub(crate) fn read(app: &App) -> Map<String, Value> {
     let file = app.config.user_data.join("translation.json");
@@ -370,8 +372,28 @@ pub(crate) fn read(app: &App) -> Map<String, Value> {
     if !file.exists() && old.exists() {
         let _ = std::fs::rename(&old, &file);
     }
-    let source = if file.exists() { file } else { old };
-    let value = std::fs::read_to_string(&source).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+    let source = if file.exists() { file.clone() } else { old };
+    let mut value = std::fs::read_to_string(&source).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+    let mut needs_migration = false;
+    for &field in API_KEY_FIELDS {
+        if let Some(raw_val) = value.get(field) {
+            let raw = js_trim(&text(raw_val)).to_string();
+            let (plain, migrate) = app.unseal_secret(&raw);
+            if migrate {
+                needs_migration = true;
+            }
+            value.insert(field.into(), json!(plain));
+        }
+    }
+    if needs_migration {
+        let mut to_save = value.clone();
+        for &field in API_KEY_FIELDS {
+            if let Some(plain) = to_save.get(field).and_then(Value::as_str).map(str::to_string) {
+                to_save.insert(field.into(), json!(app.seal_secret(&plain)));
+            }
+        }
+        let _ = crate::files::write_atomic(&file, Value::Object(to_save).to_string());
+    }
     let get = |name: &str| value.get(name).unwrap_or(&Value::Null);
     let text = |name: &str| json!(js_trim(&text(get(name))));
     let list = |name: &str| if get(name).is_array() { get(name).clone() } else { json!([]) };
@@ -825,7 +847,13 @@ pub async fn save_settings(app: &App, change: &Map<String, Value>) -> Answer {
     let file = app.config.user_data.join("translation.json");
     let gen = |settings: &Map<String, Value>, name: &str| settings.get("localGen").and_then(|g| g.get(name)).cloned();
     let smooth_changed = next.get("gpuSmooth") != current.get("gpuSmooth") || ["ctx", "threads"].iter().any(|n| gen(&next, n) != gen(&current, n));
-    crate::files::write_atomic(&file, Value::Object(next).to_string()).map_err(|e| e.to_string())?;
+    let mut to_save = next;
+    for &field in API_KEY_FIELDS {
+        if let Some(plain) = to_save.get(field).and_then(Value::as_str).map(str::to_string) {
+            to_save.insert(field.into(), json!(app.seal_secret(&plain)));
+        }
+    }
+    crate::files::write_atomic(&file, Value::Object(to_save).to_string()).map_err(|e| e.to_string())?;
     // The server keeps the settings it was started with: an idle one stops so the next translation starts it again.
     if smooth_changed {
         llama::stop_if_idle(app);

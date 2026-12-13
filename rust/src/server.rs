@@ -44,6 +44,9 @@ pub struct Config {
     /// Per-process authentication token shared with Kotlin; empty disables auth (PC testing).
     #[serde(default)]
     pub token: String,
+    /// Base64-encoded 256-bit key unwrapped from Android Keystore for API key encryption at rest.
+    #[serde(default)]
+    pub secret_key: String,
     /// Debug builds: log every IPC call (channel, time, outcome) to logcat as LilacRust.
     #[serde(default)]
     pub debug_log: bool,
@@ -63,10 +66,18 @@ pub struct App {
     pub web: reqwest::Client,
     soc: tokio::sync::OnceCell<Value>,
     storage_lock: Mutex<()>,
+    secret: Option<[u8; 32]>,
     pub ipc: crate::ipc::State,
 }
 
 impl App {
+    pub fn seal_secret(&self, plaintext: &str) -> String {
+        crate::secret::seal(self.secret.as_ref(), plaintext)
+    }
+
+    pub fn unseal_secret(&self, stored: &str) -> (String, bool) {
+        crate::secret::unseal(self.secret.as_ref(), stored)
+    }
     /// An event to the page (main.cjs' webContents.send).
     pub fn send(&self, channel: &str, value: &Value) {
         // file:// addresses become /__lilac_fs/ ones, as in IPC answers: the page (http origin) cannot load file://.
@@ -91,7 +102,7 @@ impl App {
         let web = web_client();
         let bridge = Bridge::new(String::new(), local.clone(), String::new());
         Arc::new(Self {
-            config: Config { root: dir.clone(), user_data: dir.clone(), downloads: dir, temp: None, bridge: String::new(), version: "0.0.8".into(), ports: None, announce: false, token: String::new(), debug_log: false },
+            config: Config { root: dir.clone(), user_data: dir.clone(), downloads: dir, temp: None, bridge: String::new(), version: "0.0.8".into(), ports: None, announce: false, token: String::new(), secret_key: String::new(), debug_log: false },
             port,
             bridge: bridge.clone(),
             events: broadcast::channel(16).0,
@@ -99,6 +110,7 @@ impl App {
             web,
             soc: tokio::sync::OnceCell::new(),
             storage_lock: Mutex::new(()),
+            secret: None,
             ipc: crate::ipc::State::default(),
         })
     }
@@ -189,6 +201,7 @@ async fn serve(config: Config, listener: std::net::TcpListener, port: u16) {
     let local = local_client();
     let web = web_client();
     let bridge = Bridge::new(config.bridge.clone(), local.clone(), config.token.clone());
+    let secret = crate::secret::decode_key(&config.secret_key);
     let app = Arc::new(App {
         port,
         bridge: bridge.clone(),
@@ -197,6 +210,7 @@ async fn serve(config: Config, listener: std::net::TcpListener, port: u16) {
         web,
         soc: tokio::sync::OnceCell::new(),
         storage_lock: Mutex::new(()),
+        secret,
         ipc: crate::ipc::State::default(),
         config,
     });

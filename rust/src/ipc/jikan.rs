@@ -47,10 +47,16 @@ pub fn tmdb_key(app: &App) -> Answer {
 
 /// main.cjs' tmdbKey(): the key, trimmed ('' when there is none).
 pub fn tmdb_key_text(app: &App) -> String {
-    let key = std::fs::read(app.config.user_data.join("tmdb.json"))
+    let path = app.config.user_data.join("tmdb.json");
+    let raw = std::fs::read(&path)
         .ok()
-        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .and_then(|v| v.get("key").filter(|k| super::truthy(k)).map(|k| js_string(Some(k))))
         .unwrap_or_default();
-    key.trim().to_string()
+    let (plain, needs_migration) = app.unseal_secret(&raw);
+    if needs_migration && !plain.is_empty() {
+        let sealed = app.seal_secret(&plain);
+        let _ = crate::files::write_atomic(&path, json!({ "key": sealed }).to_string());
+    }
+    plain
 }

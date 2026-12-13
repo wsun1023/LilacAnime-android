@@ -20,6 +20,7 @@ pub mod cast_gateway;
 pub mod ech;
 pub mod files;
 pub mod ipc;
+pub mod secret;
 pub mod server;
 pub mod stream;
 
