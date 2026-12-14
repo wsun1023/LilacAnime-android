@@ -85,9 +85,9 @@ dialog:not(#detailDialog), .player-settings { border-radius: var(--radius-panel)
 .player-settings .ps-badge { border-radius: 50%; }
 
 /* 플레이어 설정, short: each option its name and its control, the explanations and the shortcut list left to the
-   settings page and tooltips; the tabs one segmented control; sections apart by space, not lines. */
-#playerSettings .ps-head small, #playerSettings .ps-note:not(.ps-playing):not(.ps-box-note):not(:empty), #playerSettings .ps-switch small,
-#playerSettings .ps-shortcuts { display: none; }
+   settings page and tooltips; the tabs one segmented control; sections apart by space, not lines. The touch gesture
+   summary (.ps-shortcuts) stays visible: on Android there are no tooltips to hold it. */
+#playerSettings .ps-head small, #playerSettings .ps-note:not(.ps-playing):not(.ps-box-note):not(:empty), #playerSettings .ps-switch small { display: none; }
 #playerSettings .ps-head { padding: 14px 12px 12px 18px; }
 #playerSettings .ps-tabs { display: flex; gap: 2px; margin: 12px 16px 4px; padding: 3px; border-radius: var(--radius-control); background: #ffffff12; }
 #playerSettings .ps-tabs button { flex: 1; height: 30px; border: 0; border-radius: var(--radius-control); background: transparent; color: #ffffffb3; font-size: 13px; font-weight: 600; }
