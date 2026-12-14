@@ -83,6 +83,10 @@ async fn reviews(app: &Arc<App>, anime: &Map<String, Value>, media_id: Option<f6
     let Some(media) = data.get("Media").filter(|m| truthy(m)) else { return Ok(Value::Null) };
     let answer = shaped(media, sort, page, include);
     let mut pages = state(app).pages.lock();
+    // Kept by the AniList id too: asked first without it (as the page opens), asked after with it (the tab, sorting).
+    if media_id.is_none() {
+        pages.insert(format!("al:{}|{sort}|{page}|{include}", js_number(media.get("id"))), (now_ms(), answer.clone()));
+    }
     pages.insert(key, (now_ms(), answer.clone()));
     if pages.len() > 120 {
         pages.shift_remove_index(0);

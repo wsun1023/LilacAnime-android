@@ -720,13 +720,24 @@ pub(crate) async fn anilist_variables(app: &Arc<App>, anime: &Map<String, Value>
 }
 
 /// loadAnimeExtras: the work's AniList entry (by its ids, else the looser lookup shared with the subtitle sites),
-/// with MAL's songs (waited for 5 s at most). None when there is no entry.
+/// with MAL's songs (waited for 5 s at most). None when there is no entry. When the work's MAL id is known the songs
+/// are asked alongside AniList rather than after it, so the page waits for the slower of the two, not both.
 async fn load_extras(app: &Arc<App>, anime: &Map<String, Value>) -> Result<Value, String> {
     let mal_id = ids(anime).1;
-    let Some(variables) = anilist_variables(app, anime).await? else { return Ok(Value::Null) };
-    let data = anilist(app, EXTRAS_QUERY, variables).await.map_err(|e| e.message)?;
+    let songs = |id: Option<f64>| async move { tokio::time::timeout(Duration::from_secs(5), mal_themes(app, id)).await.unwrap_or(Value::Null) };
+    let entry = async {
+        let Some(variables) = anilist_variables(app, anime).await? else { return Ok(None) };
+        anilist(app, EXTRAS_QUERY, variables).await.map(Some).map_err(|e| e.message)
+    };
+    let (data, early) = tokio::join!(entry, async { if mal_id.is_some() { Some(songs(mal_id).await) } else { None } });
+    let Some(data) = data? else { return Ok(Value::Null) };
     let Some(media) = data.get("Media").filter(|m| truthy(m)) else { return Ok(Value::Null) };
-    let themes = tokio::time::timeout(Duration::from_secs(5), mal_themes(app, id_number(media.get("idMal")).or(mal_id))).await.unwrap_or(Value::Null);
+    // The songs asked ahead are of the same work unless AniList gives it another MAL id.
+    let own_mal = id_number(media.get("idMal"));
+    let themes = match early {
+        Some(themes) if own_mal.is_none() || own_mal == mal_id => themes,
+        _ => songs(own_mal.or(mal_id)).await,
+    };
     let trailer_id = js_trim(&media.get("trailer").and_then(|t| t.get("id")).map(text).unwrap_or_default()).to_string();
     let trailer_site = media.get("trailer").and_then(|t| t.get("site")).map(text).unwrap_or_default();
     let trailer_ok = trailer_site.eq_ignore_ascii_case("youtube")

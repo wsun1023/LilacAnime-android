@@ -380,6 +380,8 @@ function airingText(next,now=Date.now()){
   return `다음 화 · ${next.episode}화 일본 방영 ${when} (${soon})`;
 }
 function mountDetailExtras(a,token){
+  // 리뷰 · 평점 is asked at once, alongside the extras rather than after them (they wait for MAL's songs).
+  window.LilacCommunity?.prefetch(a);
   if(typeof window.lilac.animeExtras!=='function')return;
   window.lilac.animeExtras(normalize(a)).then(extras=>{
     const tabs=$('#detailContent .detail-tabs'),info=$('#infoBlock'),related=$('#extraRelatedBlock');
@@ -417,8 +419,7 @@ function mountDetailExtras(a,token){
     info.querySelectorAll('[data-link]').forEach(button=>button.onclick=()=>window.lilac.openExternal(links[Number(button.dataset.link)].url));
     // 리뷰 · 평점: AniList knows the work (community.js loads it when the tab is opened).
     const hasInfo=Boolean(info.children.length),hasRelated=Boolean(related.children.length||$('#relatedBlock')?.children.length),hasReviews=Boolean(extras.anilistId)&&Boolean(window.LilacCommunity);
-    tabs.querySelector('[data-detail-tab="reviews"]')?.classList.toggle('hidden',!hasReviews);
-    if(hasReviews)window.LilacCommunity.prefetch(a,extras.anilistId);
+    if(hasReviews)tabs.querySelector('[data-detail-tab="reviews"]')?.classList.remove('hidden');
     if(!hasInfo&&!hasRelated&&!hasReviews)return;
     tabs.classList.remove('hidden');
     tabs.querySelector('[data-detail-tab="info"]')?.classList.toggle('hidden',!hasInfo);

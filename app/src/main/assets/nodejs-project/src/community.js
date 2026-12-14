@@ -23,13 +23,20 @@
   // ------------------------------------------------------------------------------------------- 리뷰 · 평점
   let view = { token: null }, prefetched = { token: null };
 
-  // Asked as soon as the work page knows the AniList id (app.js' mountDetailExtras), before the tab is opened: main
-  // keeps the answer, and the tab shows it at once. One request: the scores come with the first page of reviews.
+  // Asked as the work page opens (app.js' mountDetailExtras), alongside the extras and before the tab is opened: main
+  // keeps the answer, and the tab shows it at once. One request: the scores come with the first page of reviews. The
+  // tab appears as soon as the answer says AniList knows the work.
   function prefetch(anime, mediaId) {
     const token = openDetail.token, includeReviews = reviewsOn();
     const answer = window.lilac.animeReviews({ anime: animeRequest(anime), mediaId: mediaId || null, sort: 'RATING_DESC', page: 1, includeReviews });
-    answer.catch(() => {});
     prefetched = { token, mediaId: mediaId || null, includeReviews, answer };
+    answer.then(data => {
+      if (!data || openDetail.token !== token) return;
+      if (prefetched.token === token) prefetched.mediaId = prefetched.mediaId || data.anilistId || null;
+      const tab = document.querySelector('#detailContent [data-detail-tab="reviews"]');
+      tab?.classList.remove('hidden');
+      tab?.closest('.detail-tabs')?.classList.remove('hidden');
+    }).catch(() => {});
   }
 
   async function showReviews(anime, { force = false } = {}) {
