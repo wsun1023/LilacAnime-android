@@ -1,6 +1,6 @@
 # LilacAnime for Android
 
-> 이 프로젝트는 [LilacAnime](https://github.com/dream150/LilacAnime)와 [LilacAnime-desktop](https://github.com/whispelyn-byte/LilacAnime-desktop)을 기반으로 안드로이드 환경에 맞게 포크·개발한 앱입니다.
+> 이 프로젝트는 [LilacAnime](https://github.com/dream150/LilacAnime)와 [LilacAnime-desktop](https://github.com/whispelyn-byte/LilacAnime-desktop)을 기반으로 본인의 안드로이드 환경에 맞게 포크·개발한 앱입니다.
 >
 > **안내:** 이 프로젝트는 원 제작자의 허락을 받지 않고 개인적으로 포크·개발한 것입니다. 원 제작자가 요청하면 저장소와 배포 파일(APK)을 포함해 이 프로젝트 전체를 삭제할 수 있습니다.
 
@@ -47,11 +47,18 @@ Kotlin(WebView · ExoPlayer · Android 브리지), Rust 네이티브 백엔드(`
 ### 자막 검색 · 렌더링 · 자동 싱크
 - Kairan · Csora · Anissia · Aniall · Jimaku 자막 검색 (ZIP · 7z · RAR4/RAR5 압축 해제 지원), 교차/한국 사이트 자막 트랙 조회, 로컬 자막/폰트 불러오기
 - ASS/SSA(`JASSUB`) 렌더링(번역 위치 유지), TV 방송 자막 정리(VTT 변환·조각난 줄 합치기) 및 트랙/음성 기반 자막 싱크 자동 보정
+- **음성 기반 자동 싱크**
+  - 회차 오디오를 MediaCodec으로 디코딩해 **Silero VAD v5**(`whisper.cpp`, 앱 내장 약 0.9MB)로 말소리 구간과 연속 확률 곡선을 추출 (VAD를 쓸 수 없으면 대역 에너지 기반 판정으로 자동 대체)
+  - HLS 스트림은 회차의 **15% · 50% · 82% 지점 3구간(각 약 90초)만 먼저 받아** 세 구간의 결과가 일치하면 전체 다운로드 없이 바로 싱크, 어긋나면 전체 분석으로 전환
+  - 챕터 정보가 없는 스트림도 아이캐치 등 4초 이상 무음 구간에서 나눠 구간별로 맞추고, 말소리 시작점(Onset) 일치와 프레임레이트 차이(배속 보정)까지 반영해 0.01초 단위로 보정
 
 ### AI 자막 번역 및 음성 인식
 - 클라우드 번역 API(Gemini · OpenAI · Claude · Qwen · DeepL · Raon · K-EXAONE) 지원
 - 온디바이스 로컬 AI 번역(`llama.cpp`, Snapdragon Hexagon NPU · Adreno OpenCL · Vulkan GPU · ARM64 CPU / `LiteRT-LM` `.litertlm`, GPU · CPU · Snapdragon NPU)
 - 온디바이스 Whisper AI 일본어 음성 인식 자막 생성(`whisper.cpp`)
+
+### 보안
+- 번역·TMDB API 키를 **Android Keystore(하드웨어 보호) + AES-256-GCM**으로 암호화해 저장
 
 ### 기기 동기화 · 인앱 업데이트
 - 시청 기록 · 찜 목록 기기 간 동기화 및 GitHub 릴리스 기반 APK 업데이트
@@ -132,9 +139,9 @@ RIFE 4.6 UHD는 저해상도 이미지를 덮어쓰지 않고 **모션(Flow)만 
 
 | 영역 | 구성 요소 |
 |---|---|
-| **Android (Kotlin)** | WebView UI 호스트, 네이티브 브리지, Media3 ExoPlayer · 네이티브 플레이어 컨트롤러, MediaCodec 음성 처리, Local AI / Whisper JNI 서비스, Google Cast SDK |
-| **Backend (Rust)** | 로컬 HTTP/IPC 서버, 스트림·ECH 프록시(`rustls`), Cast LAN 게이트웨이, 사이트 스크래퍼, 다운로드 매니저, 자막 검색/변환/싱크, 번역 파이프라인 |
-| **Native (C++ / CMake)** | 네이티브 영상 렌더러(EGL/GLES 3.2 · 비동기 Vulkan Compute · `ncnn` Vulkan RIFE 4.6 UHD · Qualcomm SGSR 1 · 워터마크/자막 클린업 셰이더), `llama.cpp` JNI(OpenCL · Vulkan), `whisper.cpp` JNI, OpenCL 프록시 |
+| **Android (Kotlin)** | WebView UI 호스트, 네이티브 브리지, Media3 ExoPlayer 1.11.1 · 네이티브 플레이어 컨트롤러, MediaCodec 음성 처리 · Silero VAD, Android Keystore 키 보호, Local AI / Whisper JNI 서비스, Google Cast SDK |
+| **Backend (Rust)** | 로컬 HTTP/IPC 서버, 스트림·ECH 프록시(`rustls`), Cast LAN 게이트웨이, 사이트 스크래퍼, 다운로드 매니저, 자막 검색/변환/싱크, 번역 파이프라인, API 키 AES-256-GCM 암호화 |
+| **Native (C++ / CMake)** | 네이티브 영상 렌더러(EGL/GLES 3.2 · 비동기 Vulkan Compute · `ncnn` Vulkan RIFE 4.6 UHD · Qualcomm SGSR 1 · 워터마크/자막 클린업 셰이더), `llama.cpp` JNI(OpenCL · Vulkan), `whisper.cpp` JNI(음성 인식 · Silero VAD), OpenCL 프록시 |
 | **Frontend** | HTML / CSS / JavaScript (`hls.js`, `JASSUB`, `Anime4K`, 네이티브 플레이어 어댑터) |
 
 ---
@@ -178,3 +185,5 @@ build-apk.bat
   - [Tencent/ncnn](https://github.com/Tencent/ncnn) (BSD-3-Clause)
   - [nihui/rife-ncnn-vulkan](https://github.com/nihui/rife-ncnn-vulkan) (`rife-v4.6`, MIT)
   - Qualcomm Snapdragon Game Super Resolution 1 (BSD-3-Clause)
+- 음성 구간 감지 모델:
+  - [snakers4/silero-vad](https://github.com/snakers4/silero-vad) (v5, MIT) · [ggml-org/whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT)
