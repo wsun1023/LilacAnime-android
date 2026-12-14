@@ -90,6 +90,8 @@ class MainActivity : AppCompatActivity() {
     private var lastBackPress = 0L
     private var askedNotificationPermission = false
     private var pendingOpenDownloads = false
+    /** An AniList login that came back before the page could take it (see deliverAniListToken). */
+    private var pendingAniListToken: String? = null
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -313,6 +315,7 @@ class MainActivity : AppCompatActivity() {
                             pendingOpenDownloads = false
                             openDownloadsTab()
                         }
+                        pendingAniListToken?.let { deliverAniListToken(it, 0) }
                     }
                 }
             }
@@ -411,6 +414,10 @@ class MainActivity : AppCompatActivity() {
 
         if (intent?.action == DownloadKeepAliveService.ACTION_OPEN_DOWNLOADS) {
             pendingOpenDownloads = true
+        }
+        aniListTokenOf(intent)?.let {
+            pendingAniListToken = it
+            intent?.data = null
         }
 
         hiddenWebViews = HiddenWebViewManager(hiddenContainer)
@@ -781,10 +788,45 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         DebugLog.d(TAG) { "onNewIntent action=${intent.action}" }
         setIntent(intent)
-        if (intent.action == DownloadKeepAliveService.ACTION_OPEN_DOWNLOADS) {
+        val aniListToken = aniListTokenOf(intent)
+        if (aniListToken != null) {
+            intent.data = null
+            deliverAniListToken(aniListToken, 0)
+        } else if (intent.action == DownloadKeepAliveService.ACTION_OPEN_DOWNLOADS) {
             openDownloadsTab()
         } else if (intent.action != Intent.ACTION_MAIN) {
             castManager.openFromNotification()
+        }
+    }
+
+    // 설정 > 커뮤니티 > AniList 로그인: the access token in AniList's OAuth redirect
+    // (lilacanime://anilist-callback#access_token=…&token_type=Bearer&expires_in=…), or null for any other intent.
+    private fun aniListTokenOf(intent: Intent?): String? {
+        val data = intent?.data ?: return null
+        if (intent.action != Intent.ACTION_VIEW || data.scheme != "lilacanime" || data.host != "anilist-callback") return null
+        val params = data.encodedFragment ?: data.encodedQuery ?: return null
+        return params.split('&').firstOrNull { it.startsWith("access_token=") }
+            ?.substringAfter('=')
+            ?.let { Uri.decode(it) }
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    // The token to the page (community.js checks it with AniList and keeps it encrypted through main). Tried again each
+    // second while the page is still loading, for 20 s.
+    private fun deliverAniListToken(token: String, attempt: Int) {
+        // A retry whose token was taken meanwhile (or replaced by a newer login) stops.
+        if (attempt > 0 && pendingAniListToken != token) return
+        pendingAniListToken = token
+        runOnUiThread {
+            if (!::mainWebView.isInitialized) return@runOnUiThread
+            val script = "window.__lilacAniListCallback ? window.__lilacAniListCallback(${JSONObject.quote(token)}) : false"
+            mainWebView.evaluateJavascript(script) { result ->
+                if (result == "true") {
+                    pendingAniListToken = null
+                } else if (attempt < 20) {
+                    Handler(Looper.getMainLooper()).postDelayed({ deliverAniListToken(token, attempt + 1) }, 1000L)
+                }
+            }
         }
     }
 

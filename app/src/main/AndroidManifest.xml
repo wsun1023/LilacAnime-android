@@ -94,6 +94,13 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- 설정 > 커뮤니티 > AniList 로그인: AniList's OAuth redirect (lilacanime://anilist-callback#access_token=…). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="lilacanime" android:host="anilist-callback" />
+            </intent-filter>
         </activity>
 
         <provider

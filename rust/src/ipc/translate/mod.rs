@@ -4,6 +4,7 @@
 
 pub mod cloud;
 pub mod glossary;
+pub mod google;
 pub mod llama;
 pub mod local;
 pub mod npu_find;

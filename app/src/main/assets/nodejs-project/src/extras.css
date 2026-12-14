@@ -14,6 +14,114 @@
 .link-list button { padding: 6px 12px; font-size: 12px; border-radius: 999px; cursor: pointer; }
 .extra-card { cursor: pointer; }
 .related-group h3 small { margin-left: 4px; }
+/* AniList cards (시리즈 순서, 비슷한 추천작, 홈 맞춤 추천): what links them to the work on the poster (전편, 추천 142), and
+   on the 홈 cards the works they come from under the title, on one line. */
+.extra-badge { position: absolute; z-index: 2; left: 6px; bottom: 6px; max-width: calc(100% - 12px); padding: 3px 7px; border-radius: 5px; background: #000000b8; color: var(--lilac); font-size: 10.5px; font-weight: 700; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.extra-card .extra-note { color: var(--lilac); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 시리즈 순서: the work whose page this is, outlined and not a button. */
+.extra-card.current-work { cursor: default; }
+.extra-card.current-work .poster { outline: 2px solid var(--lilac); outline-offset: -2px; }
+.extra-card.current-work .extra-badge { background: var(--lilac); color: #1c1b1f; }
+#forYouRail.loading-cards { min-height: 220px; }
+/* 시리즈 순서 · 비슷한 추천작 under the episodes, apart from them. */
+.detail-discover { margin-top: 22px; padding-top: 4px; }
+.detail-discover .related-group:first-child h3 { margin-top: 0; }
+/* 홈 > 내 취향 맞춤 추천: what it is drawn from under the heading. */
+#forYouSection .section-title small { display: block; margin: 4px 0 0 14px; color: var(--muted); font-size: 12px; }
+#refreshForYou:disabled { opacity: .5; cursor: default; }
+@media (max-width: 760px) {
+  .extra-badge { font-size: 10px; padding: 2px 6px; }
+}
+
+/* 작품 상세 > 리뷰 · 평점 (community.js): the score card, then the community reviews. */
+.review-block { margin-top: 14px; }
+.review-block h3 { margin: 18px 0 10px; color: var(--lilac); font-size: 12px; }
+.review-block h3 small { margin-left: 4px; color: var(--muted); font-weight: 400; }
+/* 내 AniList: favourite, list status and score for the signed-in user. */
+.my-anilist { margin-bottom: 12px; padding: 12px 16px 14px; border-radius: 14px; border: 1px solid color-mix(in srgb, var(--lilac) 30%, transparent); background: color-mix(in srgb, var(--lilac) 7%, transparent); }
+.my-anilist.signed-out { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.my-anilist p { margin: 0; color: var(--muted); font-size: 12.5px; }
+.my-anilist header { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.my-anilist header b { font-size: 13px; color: var(--lilac); }
+.my-anilist header small { color: var(--muted); font-size: 11.5px; }
+.my-toggle { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; padding: 0; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; }
+.my-chevron { flex: 0 0 16px; width: 16px; height: 16px; fill: none; stroke: var(--lilac); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform .2s ease; }
+.my-anilist.folded .my-chevron { transform: rotate(-90deg); }
+/* Unfolded, the rows below say the status and score; folded, the heading does. */
+.my-brief { display: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.my-anilist.folded .my-brief { display: inline; }
+.my-anilist.folded .my-name { display: none; }
+.my-anilist.folded header { margin-bottom: 0; }
+.my-anilist.folded .my-row, .my-anilist.folded footer { display: none; }
+@media (prefers-reduced-motion: reduce) { .my-chevron { transition: none; } }
+.my-fav { flex: 0 0 auto; margin-left: auto; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--text); font-size: 12px; cursor: pointer; }
+.my-fav.on { border-color: var(--rose); color: var(--rose); }
+.my-row { display: grid; grid-template-columns: 52px minmax(0, 1fr); align-items: center; gap: 8px; margin: 6px 0; }
+.my-row > span { color: var(--muted); font-size: 12px; }
+.my-status { flex-wrap: wrap; }
+.my-score { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 4px; }
+.my-score button { min-width: 0; height: 30px; padding: 0; border-radius: 7px; border: 1px solid var(--line); background: transparent; color: var(--muted); font-size: 12px; cursor: pointer; }
+.my-score button.filled { border-color: transparent; background: var(--lilac); color: #1c1b1f; font-weight: 700; }
+.my-anilist footer { display: flex; align-items: center; gap: 10px; margin-top: 8px; color: var(--muted); }
+.my-anilist footer small { font-size: 11.5px; }
+.my-remove { margin-left: auto; padding: 0; border: 0; background: none; color: var(--muted); font-size: 12px; text-decoration: underline; cursor: pointer; }
+.my-anilist button:disabled { opacity: .55; cursor: default; }
+.review-stats { padding: 14px 16px 16px; border-radius: 14px; background: color-mix(in srgb, var(--panel2) 80%, transparent); }
+.review-score-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 10px 18px; }
+.review-average { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 6px; }
+.review-average b { font-size: 34px; line-height: 1; color: var(--text); }
+.review-average small { color: var(--muted); font-size: 13px; }
+.review-average span { flex-basis: 100%; color: var(--muted); font-size: 11.5px; }
+.review-facts { display: flex; flex-wrap: wrap; gap: 6px; }
+.review-facts span { padding: 4px 9px; border-radius: 999px; background: #ffffff10; color: var(--muted); font-size: 11.5px; }
+.score-chart { display: grid; grid-template-columns: repeat(10, 1fr); gap: 5px; height: 112px; align-items: end; }
+.score-col { display: flex; flex-direction: column; align-items: stretch; justify-content: end; height: 100%; gap: 4px; }
+.score-col i { display: block; border-radius: 4px 4px 2px 2px; background: linear-gradient(180deg, var(--lilac), var(--lilac2)); min-height: 2px; }
+.score-col span { color: var(--muted); font-size: 10px; text-align: center; }
+.status-bar { display: flex; height: 12px; border-radius: 6px; overflow: hidden; background: #ffffff12; }
+.status-bar i { display: block; height: 100%; }
+.status-bar .done, .status-legend .done i { background: #7bc49a; }
+.status-bar .watching, .status-legend .watching i { background: var(--lilac); }
+.status-bar .paused, .status-legend .paused i { background: #e3b35f; }
+.status-bar .dropped, .status-legend .dropped i { background: #e07a7a; }
+.status-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 9px; font-size: 12px; color: var(--text); }
+.status-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.status-legend i { width: 9px; height: 9px; border-radius: 50%; }
+.status-legend small { color: var(--muted); }
+.status-summary { margin: 10px 0 0; color: var(--muted); font-size: 12.5px; }
+.status-summary b { color: var(--text); }
+.review-community { margin-top: 6px; }
+.review-ai { margin: 4px 0 12px; }
+.review-ai-run { padding: 8px 14px; border-radius: 999px; font-size: 12.5px; }
+.review-ai-result { padding: 12px 14px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--lilac) 35%, transparent); background: color-mix(in srgb, var(--lilac) 9%, transparent); }
+.review-ai-result p { display: grid; grid-template-columns: 20px auto 1fr; gap: 6px; margin: 0 0 7px; font-size: 13px; line-height: 1.55; }
+.review-ai-result p b { color: var(--lilac); white-space: nowrap; }
+.review-ai-result small { color: var(--muted); font-size: 11px; }
+.review-sorts { margin: 0 0 12px; }
+.review-list { display: grid; gap: 10px; }
+.review-card { padding: 12px 14px; border-radius: 12px; background: color-mix(in srgb, var(--panel2) 80%, transparent); }
+.review-card header { display: flex; align-items: center; gap: 10px; }
+.review-card header div { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.review-card header b { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.review-card header small { color: var(--muted); font-size: 11px; }
+.review-avatar { flex: 0 0 32px; width: 32px; height: 32px; border-radius: 50%; background: var(--line) center / cover no-repeat; }
+.review-score { color: var(--lilac); font-size: 18px; font-weight: 700; }
+.review-score small { color: var(--muted); font-size: 11px; font-weight: 400; }
+.review-summary { margin: 10px 0 4px; font-size: 13.5px; font-weight: 600; line-height: 1.5; }
+.review-body { margin-top: 6px; color: color-mix(in srgb, var(--text) 85%, transparent); font-size: 13px; line-height: 1.65; white-space: pre-line; overflow-wrap: anywhere; }
+.review-body.clamped { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.review-spoiler { filter: blur(5px); background: #ffffff14; border-radius: 4px; cursor: pointer; transition: filter .2s ease; }
+.review-spoiler.revealed { filter: none; background: transparent; cursor: text; }
+.review-card footer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 10px; font-size: 12px; color: var(--muted); }
+.review-card footer button { padding: 0; border: 0; background: none; color: var(--lilac); font-size: 12px; cursor: pointer; }
+.review-card footer button:disabled { opacity: .6; cursor: default; }
+.review-likes { margin-right: auto; }
+.review-engine { color: var(--muted); font-size: 11px; }
+.review-more, .review-retry { margin-top: 12px; }
+@media (prefers-reduced-motion: reduce) { .review-spoiler { transition: none; } }
+/* 설정 > 커뮤니티: the connected AniList account. */
+.anilist-profile { display: flex; align-items: center; gap: 10px; margin: 4px 0; }
+.anilist-avatar { width: 36px; height: 36px; border-radius: 50%; background: var(--line) center / cover no-repeat; }
 
 /* 이어서 보기 미리보기 (continue-preview.js): the episode playing in the card's picture, faded in once it plays. */
 .continue-preview { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #000; opacity: 0; transition: opacity .35s ease; pointer-events: none; }

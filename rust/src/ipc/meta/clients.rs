@@ -135,7 +135,7 @@ pub struct AniList {
 const ANILIST_INTERVAL: f64 = 150.0;
 const ANILIST_TTL: f64 = 10.0 * 60.0 * 1000.0;
 
-fn anilist_endpoint() -> String {
+pub(crate) fn anilist_endpoint() -> String {
     std::env::var("LILAC_ANILIST_API").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "https://graphql.anilist.co".into())
 }
 

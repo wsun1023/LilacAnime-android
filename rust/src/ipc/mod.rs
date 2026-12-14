@@ -5,6 +5,7 @@
 //! 내 목록 > 다운로드 (downloads/), a work's detail page from TMDB / AniList / Kitsu (meta/), the sites
 //! (sites/: Linkkf so far), and the channels that keep nothing of Node's (misc.rs: 방영 시간표, ...).
 
+pub mod anilist_auth;
 pub mod downloads;
 mod files;
 mod fontlib;
@@ -104,7 +105,10 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
     if channel.starts_with("linkkf:") || channel.starts_with("provider:") || channel.starts_with("catalog:") || matches!(channel, "catalog-index:state" | "library:refresh") {
         return sites::call(app, channel, args).await;
     }
-    if matches!(channel, "anime:overview" | "anime:artwork" | "anime:extras" | "episode:thumbnails") {
+    if channel.starts_with("anilist:") {
+        return anilist_auth::call(app, channel, args).await;
+    }
+    if matches!(channel, "anime:overview" | "anime:artwork" | "anime:extras" | "anime:for-you" | "anime:reviews" | "anime:summarize-reviews" | "anime:translate-review" | "episode:thumbnails") {
         return meta::call(app, channel, args).await;
     }
     Some(match channel {

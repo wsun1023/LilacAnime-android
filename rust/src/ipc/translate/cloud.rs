@@ -876,8 +876,111 @@ pub async fn exaone_models(app: &App, key: &str) -> Result<Vec<String>, String> 
     }
 }
 
+// --- one-off answers (작품 상세 > 리뷰 · 평점: 리뷰 번역, AI 3줄 요약) ---------------------------------------------------
+
+/// The message when no translation API has a key: these answers need one (the local AI runs subtitle lines only).
+pub const NO_CLOUD_KEY: &str = "번역 API 키가 없습니다. 설정 > 자막 자동 번역에서 Gemini 등 번역 API 키를 넣어 주세요.";
+
+/// The JSON in a model's answer: as it is, else inside a ``` fence, else from its first { or [ to its last } or ].
+pub fn json_answer(answer: &str) -> Option<Value> {
+    let trimmed = answer.trim();
+    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+        return Some(value);
+    }
+    let start = trimmed.find(['{', '['])?;
+    let end = trimmed.rfind(['}', ']'])?;
+    (end > start).then(|| serde_json::from_str::<Value>(&trimmed[start..=end]).ok()).flatten()
+}
+
+/// Gemini asked once for JSON, without the subtitle schema.
+async fn gemini_once(key: &str, model: &str, instructions: &str, input: &str, abort: &Abort) -> Result<String, ApiErr> {
+    let url = format!("{GEMINI_API}/models/{}:generateContent", crate::files::encode_component(model));
+    let body = json!({ "systemInstruction": { "parts": [{ "text": instructions }] }, "contents": [{ "role": "user", "parts": [{ "text": input }] }], "generationConfig": { "responseMimeType": "application/json", "temperature": 0.4 } });
+    let headers = [("x-goog-api-key", key.to_string())];
+    let root = retried(|| post("Gemini", &url, &headers, &body, abort), abort).await?;
+    Ok(root.pointer("/candidates/0/content/parts").and_then(Value::as_array).into_iter().flatten().filter(|p| !p.get("thought").is_some_and(truthy)).map(|p| p.get("text").map(text).unwrap_or_default()).collect())
+}
+
+async fn openai_once(key: &str, model: &str, instructions: &str, input: &str, abort: &Abort) -> Result<String, ApiErr> {
+    let body = json!({ "model": model, "store": false, "instructions": instructions, "input": input, "text": { "format": { "type": "json_object" } } });
+    let headers = bearer(key);
+    let root = retried(|| post("OpenAI", "https://api.openai.com/v1/responses", &headers, &body, abort), abort).await?;
+    Ok(root
+        .get("output")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(|item| item.get("content").and_then(Value::as_array).cloned().unwrap_or_default())
+        .filter(|part| part.get("type") == Some(&json!("output_text")))
+        .map(|part| js_string(part.get("text")))
+        .collect())
+}
+
+/// Qwen, Raon and K-EXAONE: JSON asked for, then (an API that refuses the format) the plain request.
+async fn chat_once(name: &str, url: &str, key: &str, model: &str, instructions: &str, input: &str, extra: &Value, abort: &Abort) -> Result<String, ApiErr> {
+    let base = merged(json!({ "model": model, "messages": [{ "role": "system", "content": instructions }, { "role": "user", "content": input }] }), extra);
+    let (mut last, headers) = (None, bearer(key));
+    for body in [merged(base.clone(), &json!({ "response_format": { "type": "json_object" } })), base] {
+        match retried(|| post(name, url, &headers, &body, abort), abort).await {
+            Ok(root) => return Ok(root.pointer("/choices/0/message/content").filter(|v| truthy(v)).map(|v| js_string(Some(v))).unwrap_or_default()),
+            Err(error) if error.status == 400 => last = Some(error),
+            Err(error) => return Err(error),
+        }
+    }
+    Err(last.unwrap_or_else(|| ApiErr::plain(format!("{name}에 실패했습니다."))))
+}
+
+/// One answer (the instructions ask for JSON) from the API picked in 설정 > 자막 자동 번역, else from the next one with a
+/// key. DeepL is passed over: it only translates.
+pub async fn ask_once(app: &App, instructions: &str, input: &str) -> Result<String, ApiErr> {
+    let settings = super::read(app);
+    let picked = js_string(settings.get("cloud"));
+    let mut order: Vec<&str> = CLOUDS.iter().map(|c| c.id).filter(|id| *id != "deepl").collect();
+    if let Some(at) = order.iter().position(|id| *id == picked) {
+        let first = order.remove(at);
+        order.insert(0, first);
+    }
+    let abort = Abort::default();
+    let mut last: Option<ApiErr> = None;
+    for api in order {
+        let key = super::key_of(&settings, api);
+        if key.is_empty() {
+            continue;
+        }
+        let model = super::run::model_for(&settings, api);
+        let model = if model.is_empty() { "gpt-5-mini".to_string() } else { model };
+        let answer = match api {
+            "gemini" => gemini_once(&key, &model, instructions, input, &abort).await,
+            "openai" => openai_once(&key, &model, instructions, input, &abort).await,
+            "claude" => claude_once(&key, &model, instructions, input, &json!({}), &abort).await,
+            "raon" => chat_once("Raon", &format!("{RAON_API}/chat/completions"), &key, &model, instructions, input, &json!({}), &abort).await,
+            "exaone" => chat_once("K-EXAONE", &format!("{EXAONE_API}/chat/completions"), &key, &model, instructions, input, &json!({ "stream": false }), &abort).await,
+            _ => {
+                let url = format!("{}/chat/completions", super::qwen_api(&js_string(settings.get("qwenRegion"))));
+                chat_once("Qwen", &url, &key, &model, instructions, input, &json!({ "temperature": 0.3, "enable_thinking": false }), &abort).await
+            }
+        };
+        match answer {
+            Ok(answer) if !answer.trim().is_empty() => return Ok(answer),
+            Ok(_) => last = Some(ApiErr::plain(format!("{}가 빈 답을 보냈습니다.", cloud(api).name))),
+            Err(error) => last = Some(error),
+        }
+    }
+    Err(last.unwrap_or_else(|| ApiErr::plain(NO_CLOUD_KEY)))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn json_answers() {
+        use super::json_answer;
+        use serde_json::json;
+        assert_eq!(json_answer(" {\"a\": 1} ").unwrap()["a"], 1);
+        assert_eq!(json_answer("```json\n{\"texts\": [\"가\"]}\n```").unwrap()["texts"][0], "가");
+        assert_eq!(json_answer("Here: [1, 2]").unwrap(), json!([1, 2]));
+        assert!(json_answer("no json").is_none());
+    }
+
     #[test]
     fn prompt_kinds() {
         use super::super::{prompt_kind, PromptKind, FLASH_38_TRANSLATION_RULES, HYDROGEN_TRANSLATION_RULES, TRANSLATION_RULES};

@@ -4,6 +4,8 @@
 //! tmdb:request; see clients.rs).
 
 pub mod clients;
+pub mod for_you;
+pub mod reviews;
 pub mod display;
 pub mod titles;
 
@@ -41,6 +43,10 @@ pub struct Meta {
     extras: Mutex<IndexMap<String, (f64, u64, Work)>>,
     /// 회차 썸네일 by work, for the session (a failed lookup is not kept).
     thumbs: Mutex<HashMap<String, (u64, Work)>>,
+    /// 홈 "내 취향 맞춤 추천": AniList's recommendations by seed work (for-you-cache.json), read on first use.
+    for_you: Mutex<Option<Map<String, Value>>>,
+    /// 작품 상세 > 리뷰 · 평점.
+    reviews: reviews::State,
     next_id: AtomicU64,
 }
 
@@ -50,6 +56,8 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
         "anime:overview" => Ok(overview(app, &anime).await.unwrap_or_else(|_| json!(""))),
         "anime:artwork" => Ok(artwork(app, &anime).await.unwrap_or_else(|_| json!({ "banner": "", "logos": [] }))),
         "anime:extras" => Ok(extras(app, anime).await.unwrap_or(Value::Null)),
+        "anime:for-you" => Ok(for_you::call(app, args.first()).await),
+        "anime:reviews" | "anime:summarize-reviews" | "anime:translate-review" => reviews::call(app, channel, args).await,
         "episode:thumbnails" => Ok(thumbnails(app, anime).await.unwrap_or_else(|_| json!({}))),
         _ => return None,
     })
@@ -595,14 +603,16 @@ fn shared_work(task: tokio::task::JoinHandle<Result<Value, String>>) -> Work {
 
 // ---------------------------------------------------------------------------------------------------- 부가 정보
 
-const EXTRAS_QUERY: &str = "query($id:Int,$mal:Int){Media(id:$id,idMal:$mal,type:ANIME){id idMal siteUrl status episodes title{romaji english native} nextAiringEpisode{episode airingAt} trailer{id site} tags{name rank isMediaSpoiler isGeneralSpoiler} characters(perPage:12,sort:[ROLE,RELEVANCE,ID]){edges{role node{name{full native} image{medium}} voiceActors(language:JAPANESE,sort:[RELEVANCE,ID]){name{full native}}}} relations{edges{relationType node{id idMal type format seasonYear averageScore title{romaji english native} coverImage{large}}}} recommendations(perPage:12,sort:[RATING_DESC]){nodes{mediaRecommendation{id idMal type format seasonYear averageScore title{romaji english native} coverImage{large}}}} externalLinks{site url type language}}}";
+const EXTRAS_QUERY: &str = "query($id:Int,$mal:Int){Media(id:$id,idMal:$mal,type:ANIME){id idMal type format seasonYear averageScore isAdult coverImage{large} siteUrl status episodes title{romaji english native} nextAiringEpisode{episode airingAt} trailer{id site} tags{name rank isMediaSpoiler isGeneralSpoiler} characters(perPage:12,sort:[ROLE,RELEVANCE,ID]){edges{role node{name{full native} image{medium}} voiceActors(language:JAPANESE,sort:[RELEVANCE,ID]){name{full native}}}} relations{edges{relationType node{id idMal type format seasonYear episodes averageScore isAdult title{romaji english native} coverImage{large}}}} recommendations(perPage:12,sort:[RATING_DESC]){nodes{rating mediaRecommendation{id idMal type format seasonYear episodes averageScore isAdult title{romaji english native} coverImage{large}}}} externalLinks{site url type language}}}";
 
 fn https(value: &str) -> bool {
     value.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"))
 }
 
-/// A related or recommended work as the page lists it, or None.
-fn extras_entry(node: Option<&Value>, relation: Option<String>) -> Option<Value> {
+/// A related or recommended work as the page lists it, or None (not an anime). An adult one (AniList's isAdult) is
+/// marked adult: the page shows it only when 설정 > AniList 추천에 성인물 표시 is on. A recommendation carries its
+/// AniList votes (rating).
+fn extras_entry(node: Option<&Value>, relation: Option<String>, rating: Option<f64>) -> Option<Value> {
     let node = node.filter(|n| truthy(n))?;
     if node.get("type").and_then(Value::as_str) != Some("ANIME") || id_number(node.get("id")).is_none() {
         return None;
@@ -626,9 +636,16 @@ fn extras_entry(node: Option<&Value>, relation: Option<String>) -> Option<Value>
         "year": id_number(node.get("seasonYear")).map_or(json!(""), json_number),
         "type": node.get("format").map(text).unwrap_or_default(),
         "score": score.map_or(Value::Null, |s| json_number(s / 10.0)),
+        "episodes": id_number(node.get("episodes")).map_or(Value::Null, json_number),
     });
     if let Some(relation) = relation {
         entry["relationType"] = json!(relation);
+    }
+    if let Some(rating) = rating {
+        entry["rating"] = json_number(rating);
+    }
+    if node.get("isAdult").is_some_and(truthy) {
+        entry["adult"] = json!(true);
     }
     Some(entry)
 }
@@ -668,9 +685,26 @@ async fn mal_themes(app: &App, mal_id: Option<f64>) -> Value {
     json!({ "openings": songs("openings"), "endings": songs("endings") })
 }
 
-/// loadAnimeExtras: the work's AniList entry (by its ids, else the looser lookup shared with the subtitle sites),
-/// with MAL's songs (waited for 5 s at most). None when there is no entry.
-async fn load_extras(app: &Arc<App>, anime: &Map<String, Value>) -> Result<Value, String> {
+/// AniList's recommendations of a work (its own entry and the works of its series, `related`, left out): those AniList
+/// users voted for (rating > 0), most votes first, each work once.
+fn recommended(recommendations: Option<&Value>, own_id: f64, related: &[Value]) -> Vec<Value> {
+    let entries = list(recommendations.and_then(|r| r.get("nodes")))
+        .iter()
+        .map(|node| extras_entry(node.get("mediaRecommendation"), None, Some(number_or_zero(node.get("rating")))))
+        .collect();
+    unique(entries)
+        .into_iter()
+        .filter(|item| {
+            js_number(item.get("anilistId")) != own_id
+                && js_number(item.get("rating")) > 0.0
+                && !related.iter().any(|r| same_value(r.get("anilistId"), item.get("anilistId")))
+        })
+        .collect()
+}
+
+/// The variables a work is looked up on AniList by: its ids, else the looser lookup shared with the subtitle sites.
+/// None when AniList has no entry for it.
+pub(crate) async fn anilist_variables(app: &Arc<App>, anime: &Map<String, Value>) -> Result<Option<Value>, String> {
     let (anilist_id, mal_id) = ids(anime);
     let mut anilist_id = anilist_id.map(json_number);
     let trusted = ["reanime", "miruro", "linkkf"].contains(&anime.get("provider").and_then(Value::as_str).unwrap_or(""));
@@ -678,11 +712,18 @@ async fn load_extras(app: &Arc<App>, anime: &Map<String, Value>) -> Result<Value
         let entry = crate::ipc::subfind::tracks::anilist_entry(app, anime).await?;
         anilist_id = entry.as_ref().and_then(|e| e.get("id")).filter(|v| truthy(v)).cloned();
     }
-    let variables = match (anilist_id, mal_id) {
-        (Some(id), _) => json!({ "id": id }),
-        (None, Some(mal)) => json!({ "mal": json_number(mal) }),
-        (None, None) => return Ok(Value::Null),
-    };
+    Ok(match (anilist_id, mal_id) {
+        (Some(id), _) => Some(json!({ "id": id })),
+        (None, Some(mal)) => Some(json!({ "mal": json_number(mal) })),
+        (None, None) => None,
+    })
+}
+
+/// loadAnimeExtras: the work's AniList entry (by its ids, else the looser lookup shared with the subtitle sites),
+/// with MAL's songs (waited for 5 s at most). None when there is no entry.
+async fn load_extras(app: &Arc<App>, anime: &Map<String, Value>) -> Result<Value, String> {
+    let mal_id = ids(anime).1;
+    let Some(variables) = anilist_variables(app, anime).await? else { return Ok(Value::Null) };
     let data = anilist(app, EXTRAS_QUERY, variables).await.map_err(|e| e.message)?;
     let Some(media) = data.get("Media").filter(|m| truthy(m)) else { return Ok(Value::Null) };
     let themes = tokio::time::timeout(Duration::from_secs(5), mal_themes(app, id_number(media.get("idMal")).or(mal_id))).await.unwrap_or(Value::Null);
@@ -714,17 +755,14 @@ async fn load_extras(app: &Arc<App>, anime: &Map<String, Value>) -> Result<Value
     let relations: Vec<Value> = unique(
         list(media.get("relations").and_then(|r| r.get("edges")))
             .iter()
-            .map(|edge| extras_entry(edge.get("node"), Some(edge.get("relationType").map(text).unwrap_or_default())))
+            .map(|edge| extras_entry(edge.get("node"), Some(edge.get("relationType").map(text).unwrap_or_default()), None))
             .collect(),
     )
     .into_iter()
     .take(24)
     .collect();
     let own_id = js_number(media.get("id"));
-    let recommendations: Vec<Value> = unique(list(media.get("recommendations").and_then(|r| r.get("nodes"))).iter().map(|node| extras_entry(node.get("mediaRecommendation"), None)).collect())
-        .into_iter()
-        .filter(|item| js_number(item.get("anilistId")) != own_id)
-        .collect();
+    let recommendations = recommended(media.get("recommendations"), own_id, &relations);
     let tags: Vec<Value> = list(media.get("tags"))
         .iter()
         .filter(|tag| !tag.get("isMediaSpoiler").is_some_and(truthy) && !tag.get("isGeneralSpoiler").is_some_and(truthy) && js_number(tag.get("rank")) >= 60.0)
@@ -750,6 +788,8 @@ async fn load_extras(app: &Arc<App>, anime: &Map<String, Value>) -> Result<Value
     Ok(json!({
         "anilistId": json_number(own_id),
         "malId": id_number(media.get("idMal")).map_or(Value::Null, json_number),
+        // The work itself, as its card in 시리즈 순서.
+        "self": extras_entry(Some(media), None, None),
         "url": if site_url.starts_with("https://anilist.co/") { media["siteUrl"].clone() } else { json!("") },
         "nextAiring": if airing_at > 0.0 && airing_episode > 0.0 { json!({ "episode": json_number(airing_episode), "at": json_number(airing_at * 1000.0) }) } else { Value::Null },
         "trailer": if trailer_ok { format!("https://www.youtube.com/watch?v={trailer_id}") } else { String::new() },
@@ -762,14 +802,29 @@ async fn load_extras(app: &Arc<App>, anime: &Map<String, Value>) -> Result<Value
     }))
 }
 
-/// anime:extras: kept for half an hour per work; a lookup that failed is not kept.
-async fn extras(app: &Arc<App>, anime: Map<String, Value>) -> Result<Value, String> {
-    let key = format!(
+/// The work's place in the extras cache.
+fn extras_key(anime: &Map<String, Value>) -> String {
+    format!(
         "{}:{}:{}",
-        work_key(&anime),
+        work_key(anime),
         anime.get("anilistId").filter(|v| truthy(v)).map(|v| js_string(Some(v))).unwrap_or_default(),
         if anime.get("title_japanese").is_some_and(truthy) { "ja" } else { "" }
-    );
+    )
+}
+
+/// The extras already loaded for a work (within their half hour), without asking AniList.
+fn loaded_extras(app: &App, anime: &Map<String, Value>) -> Option<Value> {
+    let cache = meta(app).extras.lock();
+    let (at, _, work) = cache.get(&extras_key(anime))?;
+    if now_ms() - at >= 30.0 * 60000.0 {
+        return None;
+    }
+    work.peek().and_then(|result| result.as_ref().ok()).filter(|v| truthy(v)).cloned()
+}
+
+/// anime:extras: kept for half an hour per work; a lookup that failed is not kept.
+async fn extras(app: &Arc<App>, anime: Map<String, Value>) -> Result<Value, String> {
+    let key = extras_key(&anime);
     let work = {
         let mut cache = meta(app).extras.lock();
         match cache.get(&key).filter(|(at, _, _)| now_ms() - at < 30.0 * 60000.0) {
@@ -812,6 +867,35 @@ mod tests {
         assert_eq!(work_key(&anime), "anilife:x1");
         assert_eq!(ids(&anime), (Some(154587.0), None));
         assert_eq!(work_key(&Map::new()), "jikan:undefined");
+    }
+
+    #[test]
+    fn extras_entries() {
+        let node = json!({ "id": 21, "idMal": 21, "type": "ANIME", "format": "TV", "seasonYear": 1999, "episodes": 1100, "averageScore": 88,
+            "title": { "romaji": "One Piece", "english": null, "native": "ワンピース" }, "coverImage": { "large": "https://img/x.jpg" } });
+        let entry = extras_entry(Some(&node), Some("PREQUEL".into()), None).unwrap();
+        assert_eq!(entry["title"], "One Piece");
+        assert_eq!(entry["episodes"], 1100);
+        assert_eq!(entry["relationType"], "PREQUEL");
+        assert_eq!(entry["score"], json!(8.8));
+        assert!(entry.get("rating").is_none());
+        let manga = json!({ "id": 30013, "type": "MANGA", "title": { "romaji": "One Piece" } });
+        assert!(extras_entry(Some(&manga), None, None).is_none());
+        let recommendations = json!({ "nodes": [
+            { "rating": 142, "mediaRecommendation": node },
+            { "rating": 0, "mediaRecommendation": { "id": 30, "type": "ANIME", "title": { "romaji": "Noise" } } },
+            { "rating": 9, "mediaRecommendation": { "id": 7, "type": "ANIME", "title": { "romaji": "Self" } } },
+            { "rating": 3, "mediaRecommendation": { "id": 21, "type": "ANIME", "title": { "romaji": "Again" } } },
+        ] });
+        let items = recommended(Some(&recommendations), 7.0, &[]);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["rating"], 142);
+        assert_eq!(items[0]["episodes"], 1100);
+        // A work of the series is listed there, not among the recommendations.
+        assert!(recommended(Some(&recommendations), 7.0, &[json!({ "anilistId": 21 })]).is_empty());
+        let adult = json!({ "id": 99, "type": "ANIME", "isAdult": true, "title": { "romaji": "Adult" } });
+        assert_eq!(extras_entry(Some(&adult), None, None).unwrap()["adult"], true);
+        assert!(extras_entry(Some(&node), None, None).unwrap().get("adult").is_none());
     }
 
     #[test]
