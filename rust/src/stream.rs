@@ -11,7 +11,7 @@ use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use parking_lot::Mutex;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const DEFAULT_UA: &str =
     "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
@@ -72,6 +72,41 @@ impl StreamHeaders {
 pub struct StreamProxy {
     pub headers: Mutex<StreamHeaders>,
     client: reqwest::Client,
+    ech_first: Mutex<EchFirst>,
+}
+
+/// How long a host whose direct connection failed (while Rust ECH reached it) goes to ECH first.
+const ECH_FIRST_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// Hosts a Korean ISP cuts off by the SNI of their TLS handshake (애니24, Linkani, RE:Anime): once the direct connection
+/// failed and Rust ECH worked, the next requests (every segment of an HLS episode) go to ECH first for ECH_FIRST_FOR
+/// instead of spending a connection that fails each time. When ECH fails for one, it goes back to direct first.
+#[derive(Default)]
+struct EchFirst {
+    until: HashMap<String, Instant>,
+}
+
+impl EchFirst {
+    fn wanted(&mut self, host: &str, now: Instant) -> bool {
+        match self.until.get(host) {
+            Some(until) if *until > now => true,
+            Some(_) => {
+                self.until.remove(host);
+                false
+            }
+            None => false,
+        }
+    }
+
+    fn remember(&mut self, host: &str, now: Instant) {
+        // A handful of hosts at most; the expired ones are dropped as they are met (wanted) or here.
+        self.until.retain(|_, until| *until > now);
+        self.until.insert(host.to_string(), now + ECH_FIRST_FOR);
+    }
+
+    fn forget(&mut self, host: &str) {
+        self.until.remove(host);
+    }
 }
 
 fn wrap(url: &str, hid: &str, port: u16) -> String {
@@ -284,7 +319,7 @@ impl Upstream {
 
 impl StreamProxy {
     pub fn new(client: reqwest::Client) -> Self {
-        Self { headers: Mutex::new(StreamHeaders::default()), client }
+        Self { headers: Mutex::new(StreamHeaders::default()), client, ech_first: Mutex::new(EchFirst::default()) }
     }
 
     /// A resolved stream's address made one through the proxy (unless it is local already), its headers kept.
@@ -339,6 +374,18 @@ impl StreamProxy {
 
     async fn fetch(&self, method: &Method, target: &str, headers: &[(String, String)]) -> Result<Upstream, String> {
         let method = if method == Method::HEAD { reqwest::Method::HEAD } else { reqwest::Method::GET };
+        let hdr_refs: Vec<(&str, String)> = headers.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        let native = |resp: crate::ech::EchResponse| Upstream::Native { status: resp.status, url: resp.url, headers: resp.headers, body: resp.body };
+        let host = url::Url::parse(target).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase)).unwrap_or_default();
+        // A host the ISP cut off a moment ago: ECH first (see EchFirst).
+        let ech_first = !host.is_empty() && self.ech_first.lock().wanted(&host, Instant::now());
+        if ech_first {
+            if let Some(resp) = crate::ech::fetch(&self.client, method.as_str(), target, &hdr_refs, None).await {
+                return Ok(native(resp));
+            }
+            log::warn!("[stream] {host}: Rust ECH failed; trying directly again");
+            self.ech_first.lock().forget(&host);
+        }
         let mut request = self.client.request(method.clone(), target);
         for (key, value) in headers {
             request = request.header(key.as_str(), value.as_str());
@@ -348,11 +395,18 @@ impl StreamProxy {
             Ok(Err(error)) => log::warn!("[stream] {target}: {error}; trying Rust ECH"),
             Err(_) => log::warn!("[stream] {target}: timed out; trying Rust ECH"),
         }
-        let hdr_refs: Vec<(&str, String)> = headers.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        if ech_first {
+            // ECH was just tried for this request.
+            return Err("fetch failed".into());
+        }
         let resp = crate::ech::fetch(&self.client, method.as_str(), target, &hdr_refs, None)
             .await
             .ok_or_else(|| "fetch failed".to_string())?;
-        Ok(Upstream::Native { status: resp.status, url: resp.url, headers: resp.headers, body: resp.body })
+        if !host.is_empty() {
+            log::info!("[stream] {host}: reached over Rust ECH only; ECH first for {} min", ECH_FIRST_FOR.as_secs() / 60);
+            self.ech_first.lock().remember(&host, Instant::now());
+        }
+        Ok(native(resp))
     }
 
     pub async fn handle(&self, method: &Method, request_headers: &HeaderMap, query: &str, port: u16) -> Response<Body> {
@@ -551,5 +605,32 @@ mod tests {
         assert!(phone.contains(&("referer".into(), "https://second.example/".into())));
         proxy.headers.lock().set_cast(None);
         assert!(proxy.request_headers("https://cdn.example/a.ts", &hid, None, true).contains(&("referer".into(), "https://cast.example/".into())));
+    }
+
+    #[test]
+    fn ech_first_is_remembered_for_a_while() {
+        let mut hosts = EchFirst::default();
+        let now = Instant::now();
+        assert!(!hosts.wanted("a101.ohli24.com", now), "nothing remembered yet");
+        hosts.remember("a101.ohli24.com", now);
+        assert!(hosts.wanted("a101.ohli24.com", now + Duration::from_secs(60)));
+        assert!(!hosts.wanted("cdn.example", now), "only the host that failed");
+        // Past ECH_FIRST_FOR it is direct first again, and the entry is gone.
+        assert!(!hosts.wanted("a101.ohli24.com", now + ECH_FIRST_FOR + Duration::from_secs(1)));
+        assert!(hosts.until.is_empty());
+        // Remembered again after another failure; forgotten when ECH fails for it.
+        hosts.remember("a101.ohli24.com", now);
+        hosts.forget("a101.ohli24.com");
+        assert!(!hosts.wanted("a101.ohli24.com", now));
+    }
+
+    #[test]
+    fn ech_first_drops_expired_hosts_when_remembering() {
+        let mut hosts = EchFirst::default();
+        let now = Instant::now();
+        hosts.remember("old.example", now);
+        hosts.remember("new.example", now + ECH_FIRST_FOR + Duration::from_secs(1));
+        assert_eq!(hosts.until.len(), 1);
+        assert!(hosts.until.contains_key("new.example"));
     }
 }
