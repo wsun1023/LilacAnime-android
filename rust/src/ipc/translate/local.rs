@@ -384,8 +384,13 @@ pub async fn remove_model(app: &App, id: &str) {
     }
     let path = model_path(app, &model);
     super::llama::release(app, &path);
-    let _ = std::fs::remove_file(&path);
-    let _ = std::fs::remove_file(part_of(&path));
+    // A model is up to ~5GB: deleting it can take a while, so not on the runtime's worker threads.
+    let part = part_of(&path);
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(part);
+    })
+    .await;
 }
 
 /// installModel: the preset from Hugging Face, progress as it comes (done, total).

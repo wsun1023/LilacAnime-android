@@ -883,7 +883,9 @@ async fn transfer_episode(app: &Arc<App>, id: &str, cancel: &Cancel) -> Result<(
     if first.ends_with(".m3u8") {
         let source = dirname(&first);
         let target = format!("{}.hls", stem(&file_path));
-        let _ = std::fs::remove_dir_all(&target);
+        // An earlier copy of the episode (hundreds of segments) is deleted off the worker threads, as remove() does.
+        let old = target.clone();
+        let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(old)).await;
         std::fs::rename(&source, &target).map_err(|e| e.to_string())?;
         file_path = join(&target, basename(&first));
         manager.update(app, id, true, |job| {
@@ -1172,19 +1174,25 @@ async fn remove(app: &Arc<App>, id: &Value) -> Answer {
     if let Some(Value::Array(originals)) = field(&job, "subtitleOriginals") {
         files.extend(originals.iter().map(Some));
     }
-    for file in files.into_iter().flatten().filter_map(Value::as_str).filter(|f| !f.is_empty()) {
-        let _ = std::fs::remove_file(file);
-    }
+    let files: Vec<String> = files.into_iter().flatten().filter_map(Value::as_str).filter(|f| !f.is_empty()).map(str::to_string).collect();
     let file_path = ftext(&job, "filePath");
-    clean_transfer(&file_path);
-    if !file_path.is_empty() {
-        let series = series_dir(&file_path);
-        let _ = remove_owned_folder(&track_dir(&file_path), &series);
-        // An HLS episode's folder (its playlist and segments) goes with it.
-        if let Some(folder) = hls_folder(&file_path) {
-            let _ = remove_owned_folder(&folder, &series);
+    // A video of a few hundred MB, or an HLS folder of hundreds of segments, can take a while to delete on a phone:
+    // done off the runtime's four worker threads, which also serve the stream proxy and the page.
+    let _ = tokio::task::spawn_blocking(move || {
+        for file in &files {
+            let _ = std::fs::remove_file(file);
         }
-    }
+        clean_transfer(&file_path);
+        if !file_path.is_empty() {
+            let series = series_dir(&file_path);
+            let _ = remove_owned_folder(&track_dir(&file_path), &series);
+            // An HLS episode's folder (its playlist and segments) goes with it.
+            if let Some(folder) = hls_folder(&file_path) {
+                let _ = remove_owned_folder(&folder, &series);
+            }
+        }
+    })
+    .await;
     // The series poster goes with its last episode.
     if let Some(poster) = field(&job, "posterPath").filter(|v| truthy(v)) {
         let shared = manager.inner.lock().jobs.iter().any(|item| item.get("posterPath") == Some(poster));

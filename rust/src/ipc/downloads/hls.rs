@@ -383,7 +383,9 @@ pub async fn mirror(client: &reqwest::Client, local: &crate::server::LocalToken,
     let source_file = join(&dir, "source.json");
     let kept = std::fs::read_to_string(&source_file).unwrap_or_default();
     if kept != source {
-        remove_owned_folder(&dir, &dirname(file_path))?;
+        // The segments of another stream (possibly hundreds) are deleted off the runtime's worker threads.
+        let (old, parent) = (dir.clone(), dirname(file_path));
+        tokio::task::spawn_blocking(move || remove_owned_folder(&old, &parent)).await.map_err(|e| e.to_string())??;
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         std::fs::write(&source_file, &source).map_err(|e| e.to_string())?;
     }

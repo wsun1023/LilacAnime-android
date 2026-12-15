@@ -96,8 +96,13 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
         "whisper:remove" => {
             let id = arg(0);
             if let Some(file) = model_file(app, &id) {
-                let _ = std::fs::remove_file(&file);
-                let _ = std::fs::remove_file(part_of(&file));
+                // Models of up to ~1.5GB: deleted off the runtime's worker threads.
+                let part = part_of(&file);
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = std::fs::remove_file(&file);
+                    let _ = std::fs::remove_file(part);
+                })
+                .await;
             }
             Ok(status(app))
         }
