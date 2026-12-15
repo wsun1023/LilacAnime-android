@@ -53,9 +53,11 @@ libc = "0.2"
 
 [profile.release]
 opt-level = 3
-# Thin LTO over 16 codegen units: the crate compiles on all cores (fat LTO with one unit kept a single core busy).
-lto = "thin"
-codegen-units = 16
+# Fat LTO in one codegen unit: liblilac_rust.so 14.4MB instead of 20.1MB with thin LTO over 16 units (about 2MB less in
+# the APK). Measured 2026-12-15 on this PC: rebuilding the crate took about as long either way (3m26s vs 3m35s); only a
+# build from scratch is longer (5m33s), as every dependency is optimized together.
+lto = "fat"
+codegen-units = 1
 # Unwind in release so IPC/scraper panics are caught by catch_unwind instead of aborting the Android app & Cast stream.
 panic = "unwind"
 strip = true
