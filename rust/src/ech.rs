@@ -252,19 +252,26 @@ static ROOT_STORE: LazyLock<Arc<RootCertStore>> = LazyLock::new(|| {
     Arc::new(store)
 });
 
+/// The DoH servers' JSON APIs, tried in order. Google's is /resolve: its /dns-query only takes the RFC 8484 wire format
+/// (?dns=…) and answers ?name=… with 400, so on a network where 1.1.1.1 cannot be reached ECH never got a record.
+const DOH_JSON_ENDPOINTS: [&str; 2] = ["https://1.1.1.1/dns-query", "https://dns.google/resolve"];
+
 async fn doh_query(client: &reqwest::Client, host: &str, rr_type: &str) -> Option<Value> {
-    for endpoint in ["https://1.1.1.1/dns-query", "https://dns.google/dns-query"] {
-        let url = format!("{endpoint}?name={host}&type={rr_type}");
-        let req = client.get(&url).header("Accept", "application/dns-json").timeout(Duration::from_secs(6)).send();
-        if let Ok(resp) = req.await {
-            if resp.status().is_success() {
-                if let Ok(json) = resp.json::<Value>().await {
-                    return Some(json);
-                }
-            }
+    for endpoint in DOH_JSON_ENDPOINTS {
+        if let Some(json) = doh_query_at(client, endpoint, host, rr_type).await {
+            return Some(json);
         }
     }
     None
+}
+
+async fn doh_query_at(client: &reqwest::Client, endpoint: &str, host: &str, rr_type: &str) -> Option<Value> {
+    let url = format!("{endpoint}?name={host}&type={rr_type}");
+    let resp = client.get(&url).header("Accept", "application/dns-json").timeout(Duration::from_secs(6)).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    resp.json::<Value>().await.ok()
 }
 
 fn parse_https_rr(data: &str) -> (Option<Vec<u8>>, Vec<IpAddr>) {
@@ -576,6 +583,23 @@ mod tests {
         assert_eq!(ips.len(), 2);
         // Verify rustls parses Cloudflare's ECHConfigList with our HPKE_SUITES!
         assert!(EchConfig::new(EchConfigListBytes::from(ech), HPKE_SUITES).is_ok());
+    }
+
+    /// Every DoH endpoint answers a JSON HTTPS query on its own (each one, not only the first that works).
+    #[tokio::test]
+    #[ignore]
+    async fn live_doh_endpoints_answer_json() {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut failed = Vec::new();
+        for endpoint in DOH_JSON_ENDPOINTS {
+            let json = doh_query_at(&client, endpoint, "cloudflare.com", "HTTPS").await;
+            let https = json.as_ref().and_then(|j| j.get("Answer")).and_then(Value::as_array).is_some_and(|a| a.iter().any(|a| a.get("type").and_then(Value::as_u64) == Some(65)));
+            println!("{endpoint}: {}", if https { "HTTPS record" } else { "no answer" });
+            if !https {
+                failed.push(endpoint);
+            }
+        }
+        assert!(failed.is_empty(), "no HTTPS record from {failed:?}");
     }
 
     #[tokio::test]
