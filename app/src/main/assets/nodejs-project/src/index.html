@@ -325,7 +325,9 @@
   <dialog id="detailDialog"><button class="dialog-close" aria-label="닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button><div id="detailContent" tabindex="-1" autofocus></div></dialog>
   <div id="updateBanner" class="update-banner hidden" role="status"><span id="updateBannerText"></span><button id="updateBannerAction" class="primary"></button><button id="updateBannerClose" class="text-btn" aria-label="닫기">×</button></div>
   <div id="toast" class="toast"></div>
-  <script src="vendor/hls.min.js"></script>
+  <!-- hls.js (~600KB) is not run before the first screen: it is fetched here and run by loadHls() (app-helpers.js)
+       once the page is up, or when a video needs it first. The server puts its version in this address too. -->
+  <link id="hlsScript" rel="preload" as="script" href="vendor/hls.min.js" fetchpriority="low" />
   <script src="anime-metadata.js"></script>
   <script src="subtitle-source.js"></script>
   <script src="device-sync.js"></script>

@@ -89,6 +89,8 @@ const continuePreview = (() => {
       let stream = null; try { stream = await streamFor(item); } catch { stream = null; }
       if (active !== preview) return;
       if (!stream || playerBusy() || !card.isConnected) return stop();
+      // hls.js runs only once the page is idle after starting (loadHls, app-helpers.js).
+      if (isHls(stream) && !window.Hls) { await loadHls().catch(() => {}); if (active !== preview) return; if (playerBusy() || !card.isConnected) return stop(); }
       // Miruro's and 애니24's headers go with the stream now (nothing else is loaded, see streamFor).
       if (!stream.own && ['miruro', 'ohli24'].includes(item.episode?.provider)) { await window.lilac.useEpisodeStream(item.episode, stream).catch(() => {}); if (active !== preview) return; }
       show(preview, item, stream);

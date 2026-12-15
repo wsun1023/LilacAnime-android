@@ -1,6 +1,21 @@
 // Pure formatting, SVG icon, image, and episode helpers extracted from app.js.
 // Loaded right before app.js so all classic scripts share the same global helpers.
 
+// hls.js (window.Hls), run only when needed: index.html preloads it without running it (its <link id="hlsScript"> has the
+// versioned address), and it is run once the page is idle after starting, or sooner when a video needs it.
+let hlsLoading=null;
+function loadHls(){
+  if(window.Hls)return Promise.resolve(window.Hls);
+  hlsLoading ||= new Promise((resolve,reject)=>{
+    const script=document.createElement('script');script.src=document.querySelector('#hlsScript')?.href||'vendor/hls.min.js';
+    script.onload=()=>window.Hls?resolve(window.Hls):reject(new Error('hls.js를 불러오지 못했습니다.'));
+    script.onerror=()=>{hlsLoading=null;script.remove();reject(new Error('hls.js를 불러오지 못했습니다.'))};
+    document.head.append(script);
+  });
+  return hlsLoading;
+}
+window.addEventListener('load',()=>{const run=()=>loadHls().catch(()=>{});if(window.requestIdleCallback)requestIdleCallback(run,{timeout:2000});else setTimeout(run,300)},{once:true});
+
 // Quotes too: the result also goes inside attributes (data-title-for="…", src="…"), where a " would end the value.
 function escapeHtml(v=''){const d=document.createElement('div');d.textContent=v;return d.innerHTML.replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 

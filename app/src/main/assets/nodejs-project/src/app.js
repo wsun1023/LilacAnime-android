@@ -693,14 +693,20 @@ function play(src,name='직접 재생',context={}) {
   const useNative=!context.forceWebView&&!(typeof castFollowing==='function'&&castFollowing())&&Boolean(window.LilacNativePlayer?.shouldUse?.(src,context));
   if(useNative){
     $('#downloadStatus').textContent='네이티브 플레이어를 준비하는 중...';
-  }else if(isHls&&window.Hls?.isSupported()){
+  }else if(isHls&&(!window.Hls||window.Hls.isSupported())){
+    // hls.js runs only once the page is idle after starting (loadHls, app-helpers.js): a video asked for before that
+    // waits for it here, the rest of play() (subtitles, history, controls) goes on as before.
+    const startHls=()=>{
     hlsPlayer=new Hls({
       enableWorker:true,
       lowLatencyMode:false,
       startFragPrefetch:true,
       maxBufferLength:60,
       maxMaxBufferLength:60,
-      maxBufferSize:1024*1024*1024,
+      // 60 s ahead is the aim; this only caps it in bytes. The WebView keeps about 150MB of video per page (less on
+      // low-memory phones), the 10 s kept behind included: past it appending fails and hls.js empties the buffer and
+      // loads again. A 1080p stream (5~8 Mbps) needs 40~60MB for 60 s, so this cap only shortens very high bitrates.
+      maxBufferSize:100*1024*1024,
       backBufferLength:10,
       maxBufferHole:.5,
       highBufferWatchdogPeriod:2,
@@ -752,6 +758,20 @@ function play(src,name='직접 재생',context={}) {
       if(data.type===Hls.ErrorTypes.NETWORK_ERROR&&recovery.network<3){recovery.network++;$('#downloadStatus').textContent='영상 서버에 다시 연결하는 중...';hlsPlayer.startLoad();return}
       if(data.type===Hls.ErrorTypes.MEDIA_ERROR&&recovery.media<3){recovery.media++;if(recovery.media===2)hlsPlayer.swapAudioCodec();$('#downloadStatus').textContent='재생 오류를 복구하는 중...';hlsPlayer.recoverMediaError();return}
       {const detail=data.details||data.type||'unknown',status=data.response?.code||data.response?.status||'',reason=data.reason||data.error?.message||'';const message=[detail,status&&`HTTP ${status}`,reason].filter(Boolean).join(' · ');$('#downloadStatus').textContent=`HLS 오류: ${message}`;toast(`HLS 재생 오류: ${message}`)}});
+    };
+    if(window.Hls)startHls();
+    else{
+      const requestId=playbackRequestId;$('#downloadStatus').textContent='영상 재생목록을 불러오는 중...';
+      // The player may have been left, another video started or the TV taken over meanwhile.
+      const current=()=>requestId===playbackRequestId&&!hlsPlayer&&document.body.classList.contains('player-mode');
+      loadHls().then(Hls=>{
+        if(!current())return;
+        if(!Hls.isSupported()){video.src=src;return}
+        startHls();
+        // As restoreCast and the cast start do (player.js): while the TV plays, the phone does not load the video.
+        if(typeof castFollowing==='function'&&castFollowing()){hlsPlayer.stopLoad();hlsPlayer.once(Hls.Events.MANIFEST_PARSED,()=>hlsPlayer?.stopLoad())}
+      }).catch(()=>{if(current())video.src=src});
+    }
   }else video.src=src;
   $('#streamUrl').value=/^https?:/i.test(src)?src:'';$('#playerTitle').textContent=name;updatePlayerTitle();$('#playerMeta').textContent=context.episode?[episodeNumberOf(context.episode)?`${episodeNumberOf(context.episode)}화`:episodeTitle(context.episode),context.offline?'다운로드':SOURCE_LABELS[context.episode.provider||context.resolveKind||'']].filter(Boolean).join(' · '):'LilacAnime';$('#playerEmpty p').textContent='영상을 준비하고 있어요';$('#skipTitle').value=context.subtitleTitle||((name==='직접 재생')?'':name.split(' · ')[0]);if(context.episode)$('#skipEpisode').value=episodeNumberOf(context.episode)||1;const initVol=Math.max(0,Math.min(1,Number(localStorage.getItem('playerVolume')??1))),initMuted=localStorage.getItem('playerMuted')==='true',initRate=Number($('#speed').value)||1;if(useNative){window.LilacNativePlayer.load(src,{name,context,isHls,rate:initRate,volume:initVol,muted:initMuted,aspect:typeof playerAspect==='function'?playerAspect():'original',startSec:pendingResumeSeconds||0,fallback:(resumeSec)=>play(src,name,{...context,forceWebView:true,resumeSeconds:resumeSec>0?resumeSec:context.resumeSeconds})})}else{video.volume=initVol;video.muted=initMuted;video.playbackRate=initRate;if(!isHls)video.play().catch(()=>{})}syncVolumeUI();loadJimakuList();
   const historyKey=context.episode?`${context.episode.provider||context.resolveKind||'linkkf'}:${context.episode.url||context.episode.token||context.episode.id||context.episode.number}`:src;if(context.episode||!/^http:\/\/127\.0\.0\.1:\d+\/__flix\//i.test(src)){const previous=state.history.find(x=>(x.key||x.src)===historyKey),savedProgress=Number(context.resumeProgress??previous?.progress??0);pendingResumeProgress=savedProgress>0&&savedProgress<95?savedProgress:0;const syncedKey=LilacSync.fitId(historyKey);state.history=state.history.filter(x=>(x.key||x.src)!==historyKey&&(x.key||x.src)!==context.replacesHistory&&LilacSync.fitId(x.key||x.src||'')!==syncedKey);state.history.unshift({key:historyKey,src:context.episode?'':src,name,episode:context.episode||null,subtitleTitle:context.subtitleTitle||name.split(' · ')[0],image:context.image||previous?.image||'',comparisonEpisodes:context.comparisonEpisodes||previous?.comparisonEpisodes||[],anime:context.anime||previous?.anime||null,resolveKind:context.resolveKind||previous?.resolveKind||null,progress:savedProgress,...(previous?.watched||savedProgress>=WATCHED_PERCENT?{watched:true}:{}),updated:Date.now()});state.history=state.history.slice(0,300);currentHistoryKey=historyKey;store.set('history',state.history);renderContinue();applyPendingResume()}else{currentHistoryKey=null;pendingResumeProgress=0}
