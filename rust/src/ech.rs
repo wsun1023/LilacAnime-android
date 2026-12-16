@@ -271,7 +271,12 @@ async fn doh_query_at(client: &reqwest::Client, endpoint: &str, host: &str, rr_t
     if !resp.status().is_success() {
         return None;
     }
-    resp.json::<Value>().await.ok()
+    resp.json::<Value>().await.ok().filter(dns_answered)
+}
+
+/// NOERROR (0) and NXDOMAIN (3) are real answers; SERVFAIL and the like say nothing about the host's records.
+fn dns_answered(json: &Value) -> bool {
+    matches!(json.get("Status").and_then(Value::as_u64), Some(0 | 3))
 }
 
 fn parse_https_rr(data: &str) -> (Option<Vec<u8>>, Vec<IpAddr>) {
@@ -294,6 +299,11 @@ fn parse_https_rr(data: &str) -> (Option<Vec<u8>>, Vec<IpAddr>) {
     }
     (ech, ips)
 }
+
+/// How long "no ECH" is kept: when DNS said so, and when the lookup itself failed (e.g. while the network changes).
+/// The failure is still kept briefly, so a network that blocks DoH does not add its timeouts to every request.
+const NO_ECH_TTL: Duration = Duration::from_secs(300);
+const DOH_FAILED_TTL: Duration = Duration::from_secs(30);
 
 async fn resolve_ech(client: &reqwest::Client, host: &str, force_refresh: bool) -> Option<HostDns> {
     let key = host.to_ascii_lowercase();
@@ -329,7 +339,8 @@ async fn resolve_ech(client: &reqwest::Client, host: &str, force_refresh: bool) 
 
     let Some(ech_bytes) = ech_configs else {
         // Cache negative result briefly so non-ECH hosts don't pay a DoH roundtrip on every call.
-        DNS_CACHE.lock().insert(key, HostDns { ech_configs: Vec::new(), ips: Vec::new(), expires: Instant::now() + Duration::from_secs(300) });
+        let keep = if https_json.is_some() { NO_ECH_TTL } else { DOH_FAILED_TTL };
+        DNS_CACHE.lock().insert(key, HostDns { ech_configs: Vec::new(), ips: Vec::new(), expires: Instant::now() + keep });
         return None;
     };
 
@@ -583,6 +594,24 @@ mod tests {
         assert_eq!(ips.len(), 2);
         // Verify rustls parses Cloudflare's ECHConfigList with our HPKE_SUITES!
         assert!(EchConfig::new(EchConfigListBytes::from(ech), HPKE_SUITES).is_ok());
+    }
+
+    #[test]
+    fn only_real_dns_answers_count() {
+        for (status, answered) in [(0, true), (3, true), (2, false), (5, false)] {
+            assert_eq!(dns_answered(&serde_json::json!({ "Status": status })), answered, "status {status}");
+        }
+        assert!(!dns_answered(&serde_json::json!({})));
+    }
+
+    #[tokio::test]
+    async fn failed_lookup_is_not_kept_as_no_ech() {
+        // Nothing listens on the proxy's port, so both DoH servers fail at once.
+        let client = reqwest::Client::builder().proxy(reqwest::Proxy::all("http://127.0.0.1:1").unwrap()).build().unwrap();
+        let host = "doh-failed.lilac.test";
+        assert!(resolve_ech(&client, host, false).await.is_none());
+        let left = DNS_CACHE.lock().get(host).expect("entry").expires.saturating_duration_since(Instant::now());
+        assert!(left <= DOH_FAILED_TTL, "kept for {left:?}");
     }
 
     /// Every DoH endpoint answers a JSON HTTPS query on its own (each one, not only the first that works).
