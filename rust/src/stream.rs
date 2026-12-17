@@ -188,6 +188,15 @@ impl reqwest::dns::Resolve for PublicResolver {
 
 /// The proxy's own HTTP client (web_client() is shared with features that reach the LAN, such as sync).
 pub fn client() -> reqwest::Client {
+    client_builder().no_proxy().build().expect("stream client")
+}
+
+/// The proxy's HTTP client wired to the in-app DPI bypass proxy (falls back to direct when DPI toggle is OFF).
+pub fn client_with_dpi(dpi: Arc<crate::dpi_proxy::DpiProxy>) -> reqwest::Client {
+    client_builder().proxy(crate::dpi_proxy::reqwest_proxy(dpi)).build().expect("stream client")
+}
+
+fn client_builder() -> reqwest::ClientBuilder {
     let redirects = reqwest::redirect::Policy::custom(|attempt| {
         if attempt.previous().len() >= 10 {
             attempt.error("too many redirects")
@@ -199,13 +208,10 @@ pub fn client() -> reqwest::Client {
         }
     });
     reqwest::Client::builder()
-        .no_proxy()
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(30))
         .redirect(redirects)
         .dns_resolver(Arc::new(PublicResolver))
-        .build()
-        .expect("stream client")
 }
 
 fn is_local(url: &str) -> bool {
@@ -320,6 +326,10 @@ impl Upstream {
 impl StreamProxy {
     pub fn new(client: reqwest::Client) -> Self {
         Self { headers: Mutex::new(StreamHeaders::default()), client, ech_first: Mutex::new(EchFirst::default()) }
+    }
+
+    pub fn clear_ech_first(&self) {
+        self.ech_first.lock().until.clear();
     }
 
     /// A resolved stream's address made one through the proxy (unless it is local already), its headers kept.

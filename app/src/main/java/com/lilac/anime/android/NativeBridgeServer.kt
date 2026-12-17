@@ -20,7 +20,7 @@ import java.util.concurrent.Executors
 class NativeBridgeServer private constructor() {
     interface Delegate {
         val hiddenWebViews: HiddenWebViewManager
-        fun onServerReady(port: Int, url: String)
+        fun onServerReady(port: Int, url: String, dpiProxyPort: Int)
         fun onStatus(msg: String)
         fun onError(err: String)
         fun onOpenDialog(opts: JSONObject): List<String>?
@@ -75,6 +75,7 @@ class NativeBridgeServer private constructor() {
 
     private var readyPort: Int = 0
     private var readyUrl: String = ""
+    private var readyDpiPort: Int = 0
     private var lastStatus: String = ""
     private var lastError: String = ""
 
@@ -83,6 +84,7 @@ class NativeBridgeServer private constructor() {
     fun attach(delegate: Delegate) {
         val snapPort: Int
         val snapUrl: String
+        val snapDpiPort: Int
         val snapStatus: String
         val snapError: String
         DebugLog.d(TAG) { "delegate attached" }
@@ -90,12 +92,13 @@ class NativeBridgeServer private constructor() {
             activeDelegate = delegate
             snapPort = readyPort
             snapUrl = readyUrl
+            snapDpiPort = readyDpiPort
             snapStatus = lastStatus
             snapError = lastError
         }
         if (snapPort > 0 && snapUrl.isNotEmpty()) {
             delegate.hiddenWebViews.appPort = snapPort
-            delegate.onServerReady(snapPort, snapUrl)
+            delegate.onServerReady(snapPort, snapUrl, snapDpiPort)
         } else if (snapError.isNotEmpty()) {
             delegate.onError(snapError)
         } else if (snapStatus.isNotEmpty()) {
@@ -219,18 +222,20 @@ class NativeBridgeServer private constructor() {
                 "/ready" -> {
                     val appPort = body.optInt("port", 0)
                     val url = body.optString("url", "")
+                    val dpiPort = body.optInt("dpiProxyPort", 0)
                     val current: Delegate?
                     synchronized(stateLock) {
                         if (appPort > 0 && url.isNotEmpty()) {
                             readyPort = appPort
                             readyUrl = url
+                            readyDpiPort = dpiPort
                             lastError = ""
                         }
                         current = activeDelegate
                     }
                     if (appPort > 0 && current != null) {
                         current.hiddenWebViews.appPort = appPort
-                        current.onServerReady(appPort, url)
+                        current.onServerReady(appPort, url, dpiPort)
                     }
                     JSONObject().put("ok", true)
                 }
@@ -379,6 +384,25 @@ class NativeBridgeServer private constructor() {
                 }
                 "/localai/stop" -> {
                     localAiManager?.stop() ?: JSONObject().put("ok", true)
+                }
+                "/network/dpi-proxy" -> {
+                    val enabled = body.optBoolean("enabled", false)
+                    val dpiPort = body.optInt("port", 0)
+                    synchronized(stateLock) {
+                        readyDpiPort = if (enabled && dpiPort > 0) dpiPort else 0
+                    }
+                    val (supported, applied) = WebViewProxyManager.updateBlocking(enabled, dpiPort)
+                    JSONObject()
+                        .put("ok", true)
+                        .put("webViewSupported", supported)
+                        .put("webViewApplied", applied)
+                }
+                "/network/dpi-proxy/status" -> {
+                    JSONObject()
+                        .put("ok", true)
+                        .put("webViewSupported", WebViewProxyManager.isSupported())
+                        .put("webViewApplied", WebViewProxyManager.isApplied())
+                        .put("port", WebViewProxyManager.appliedPort)
                 }
                 else -> JSONObject().put("error", "Unknown path: $path")
             }

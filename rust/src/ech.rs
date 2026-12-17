@@ -245,12 +245,79 @@ struct HostDns {
     expires: Instant,
 }
 
+#[derive(Clone)]
+struct IpDnsEntry {
+    ips: Vec<IpAddr>,
+    expires: Instant,
+}
+
 static DNS_CACHE: LazyLock<Mutex<HashMap<String, HostDns>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static IP_DNS_CACHE: LazyLock<Mutex<HashMap<String, IpDnsEntry>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static DOH_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(6))
+        .read_timeout(Duration::from_secs(8))
+        .build()
+        .expect("doh http client")
+});
 static ROOT_STORE: LazyLock<Arc<RootCertStore>> = LazyLock::new(|| {
     let mut store = RootCertStore::empty();
     store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     Arc::new(store)
 });
+
+/// Dedicated `no_proxy` HTTP client for DoH lookups so DNS resolution never loops through the local DPI proxy.
+pub fn doh_client() -> &'static reqwest::Client {
+    &DOH_CLIENT
+}
+
+/// Resolves public IP addresses (A, falling back to AAAA) for `host` via DoH with a short TTL cache.
+pub async fn resolve_ips_doh(host: &str) -> Vec<IpAddr> {
+    let key = host.trim_end_matches('.').to_ascii_lowercase();
+    if key.is_empty() {
+        return Vec::new();
+    }
+    let now = Instant::now();
+    if let Some(entry) = IP_DNS_CACHE.lock().get(&key).cloned() {
+        if entry.expires > now {
+            return entry.ips;
+        }
+    }
+
+    let client = doh_client();
+    let mut ips: Vec<IpAddr> = Vec::new();
+    let mut ttl: u64 = 300;
+    for (rr_name, rr_code) in [("A", 1u64), ("AAAA", 28u64)] {
+        if !ips.is_empty() {
+            break;
+        }
+        if let Some(json) = doh_query(client, &key, rr_name).await {
+            if let Some(answers) = json.get("Answer").and_then(Value::as_array) {
+                for ans in answers {
+                    if ans.get("type").and_then(Value::as_u64) == Some(rr_code) {
+                        if let Some(ip) = ans.get("data").and_then(Value::as_str).and_then(|s| s.parse::<IpAddr>().ok()) {
+                            if crate::stream::public_ip(&ip) && !ips.contains(&ip) {
+                                ips.push(ip);
+                            }
+                        }
+                        if let Some(t) = ans.get("TTL").and_then(Value::as_u64) {
+                            ttl = t.clamp(60, 600);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let cache_ttl = if ips.is_empty() { 30 } else { ttl };
+    let mut cache = IP_DNS_CACHE.lock();
+    if cache.len() > 512 {
+        cache.retain(|_, v| v.expires > now);
+    }
+    cache.insert(key, IpDnsEntry { ips: ips.clone(), expires: now + Duration::from_secs(cache_ttl) });
+    ips
+}
 
 /// The DoH servers' JSON APIs, tried in order. Google's is /resolve: its /dns-query only takes the RFC 8484 wire format
 /// (?dns=…) and answers ?name=… with 400, so on a network where 1.1.1.1 cannot be reached ECH never got a record.
@@ -480,12 +547,13 @@ async fn send_once(
 /// Performs an HTTPS request with TLS 1.3 ECH if the host publishes an ECH config via DoH.
 /// Returns `None` when the host has no ECH config or ECH fails so callers can fall back cleanly.
 pub async fn fetch(
-    doh_client: &reqwest::Client,
+    _doh_client: &reqwest::Client,
     method: &str,
     url_in: &str,
     headers: &[(&str, String)],
     body: Option<&str>,
 ) -> Option<EchResponse> {
+    let doh_client = doh_client();
     let mut current_url = url::Url::parse(url_in).ok()?;
     let mut current_method = method.to_string();
     let mut current_body = body.map(str::to_string);

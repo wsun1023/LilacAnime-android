@@ -335,7 +335,7 @@ pub fn start(app: &Arc<App>) {
         }
     });
     let client = reqwest::Client::builder()
-        .no_proxy()
+        .proxy(crate::dpi_proxy::reqwest_proxy(app.dpi.clone()))
         .connect_timeout(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::limited(20))
         .build()

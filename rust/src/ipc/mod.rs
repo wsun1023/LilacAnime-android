@@ -7,6 +7,7 @@
 
 pub mod anilist_auth;
 pub mod downloads;
+pub mod dpi;
 mod files;
 mod fontlib;
 mod jikan;
@@ -101,6 +102,9 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
     }
     if channel.starts_with("downloads:") {
         return downloads::call(app, channel, args).await;
+    }
+    if channel.starts_with("dpi:") {
+        return dpi::call(app, channel, args).await;
     }
     if channel.starts_with("linkkf:") || channel.starts_with("provider:") || channel.starts_with("catalog:") || matches!(channel, "catalog-index:state" | "library:refresh") {
         return sites::call(app, channel, args).await;
