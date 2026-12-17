@@ -25,8 +25,12 @@ const MAX_CONCURRENT_TUNNELS: usize = 256;
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const CLIENT_HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const CLIENT_HELLO_CONT_TIMEOUT: Duration = Duration::from_secs(3);
+const TLSREC_FIRST_RESP_TIMEOUT: Duration = Duration::from_secs(4);
 const CONNECT_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(8);
 const CONNECT_TOTAL_TIMEOUT: Duration = Duration::from_secs(12);
+
+pub const AUTO_FALLBACK_NOTICE: &str =
+    "TLS 레코드 분할 연결 오류(VPN·보안 앱 충돌 등)로 인해 TCP 청크 분할 방식으로 자동 변경되었습니다.";
 
 /// Hosts that must never be routed into the local DPI proxy (DoH endpoints + loopback).
 const BYPASS_HOSTS: [&str; 6] = ["localhost", "1.1.1.1", "1.0.0.1", "dns.google", "8.8.8.8", "8.8.4.4"];
@@ -98,6 +102,7 @@ pub struct DpiStats {
     pub connections: AtomicU64,
     pub tls_split: AtomicU64,
     pub http_split: AtomicU64,
+    pub auto_fallbacks: AtomicU64,
     pub errors: AtomicU64,
 }
 
@@ -107,16 +112,21 @@ impl DpiStats {
             "connections": self.connections.load(Ordering::Relaxed),
             "tlsSplit": self.tls_split.load(Ordering::Relaxed),
             "httpSplit": self.http_split.load(Ordering::Relaxed),
+            "autoFallbacks": self.auto_fallbacks.load(Ordering::Relaxed),
             "errors": self.errors.load(Ordering::Relaxed),
         })
     }
 }
+
+type ChangeListener = Arc<dyn Fn(Value) + Send + Sync>;
 
 struct Inner {
     settings: DpiSettings,
     shutdown: Option<watch::Sender<bool>>,
     web_view_supported: bool,
     web_view_applied: bool,
+    fallback_notice: Option<String>,
+    on_change: Option<ChangeListener>,
 }
 
 pub struct DpiProxy {
@@ -200,6 +210,8 @@ impl DpiProxy {
                 shutdown: None,
                 web_view_supported: false,
                 web_view_applied: false,
+                fallback_notice: None,
+                on_change: None,
             }),
             stats: Arc::new(DpiStats::default()),
             semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_TUNNELS)),
@@ -222,6 +234,10 @@ impl DpiProxy {
         inner.web_view_applied = applied;
     }
 
+    pub fn set_change_listener(&self, listener: ChangeListener) {
+        self.inner.lock().on_change = Some(listener);
+    }
+
     pub fn status_json(&self) -> Value {
         let inner = self.inner.lock();
         let port = self.active_port();
@@ -234,8 +250,34 @@ impl DpiProxy {
             "active": port > 0,
             "webViewSupported": inner.web_view_supported,
             "webViewApplied": inner.web_view_applied,
+            "fallbackNotice": inner.fallback_notice,
             "stats": self.stats.snapshot(),
         })
+    }
+
+    fn record_auto_fallback_to_split(&self, host: &str) {
+        let (switched, listener, saved_settings) = {
+            let mut inner = self.inner.lock();
+            if inner.settings.mode != DpiMode::TlsRec {
+                (false, None, None)
+            } else {
+                inner.settings.mode = DpiMode::Split;
+                inner.fallback_notice = Some(AUTO_FALLBACK_NOTICE.to_string());
+                (true, inner.on_change.clone(), Some(inner.settings.clone()))
+            }
+        };
+        if switched {
+            self.stats.auto_fallbacks.fetch_add(1, Ordering::Relaxed);
+            if let Some(settings) = saved_settings {
+                if let Err(err) = self.save_settings(&settings) {
+                    log::warn!("[dpi] failed to persist auto-fallback mode: {err}");
+                }
+            }
+            log::warn!("[dpi] {host}: tlsrec rejected by peer/VPN; auto-switched to TCP chunk split");
+            if let Some(cb) = listener {
+                cb(self.status_json());
+            }
+        }
     }
 
     /// Evaluates whether `url` should be routed through this local DPI proxy.
@@ -343,6 +385,10 @@ impl DpiProxy {
             let mut inner = self.inner.lock();
             let old = inner.settings.clone();
             inner.settings = next.clone();
+            // Clear any previous auto-fallback notice when the user manually changes mode or turns DPI off.
+            if !next.enabled || next.mode != old.mode {
+                inner.fallback_notice = None;
+            }
             old
         };
         if !next.enabled {
@@ -414,8 +460,7 @@ impl DpiProxy {
         Ok(ips)
     }
 
-    async fn connect_upstream(&self, host: &str, port: u16, use_doh: bool) -> Result<TcpStream, StatusError> {
-        let ips = self.resolve_target(host, use_doh).await?;
+    async fn connect_ips(&self, ips: &[IpAddr], port: u16) -> Result<TcpStream, StatusError> {
         let connect_all = async {
             for &ip in ips.iter().take(4) {
                 let addr = SocketAddr::new(ip, port);
@@ -429,6 +474,12 @@ impl DpiProxy {
         tokio::time::timeout(CONNECT_TOTAL_TIMEOUT, connect_all)
             .await
             .unwrap_or(Err(StatusError::BadGateway))
+    }
+
+    async fn connect_upstream(&self, host: &str, port: u16, use_doh: bool) -> Result<(TcpStream, Vec<IpAddr>), StatusError> {
+        let ips = self.resolve_target(host, use_doh).await?;
+        let stream = self.connect_ips(&ips, port).await?;
+        Ok((stream, ips))
     }
 
     async fn handle_client(&self, mut client: TcpStream, mut shutdown: watch::Receiver<bool>) {
@@ -478,7 +529,7 @@ impl DpiProxy {
         shutdown: &mut watch::Receiver<bool>,
     ) -> Result<(), StatusError> {
         let (host, port) = parse_authority(authority, 443).ok_or(StatusError::BadRequest)?;
-        let mut upstream = self.connect_upstream(&host, port, settings.doh).await?;
+        let (mut upstream, ips) = self.connect_upstream(&host, port, settings.doh).await?;
 
         if client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await.is_err()
             || client.flush().await.is_err()
@@ -527,11 +578,52 @@ impl DpiProxy {
                 if buf.len() >= needed && buf[5] == 0x01 {
                     let hdr = [buf[0], buf[1], buf[2], buf[3], buf[4]];
                     if let Some((rec1, rec2)) = split_tls_record(hdr, &buf[5..needed], settings.split_pos) {
-                        if send_split_chunks(&mut upstream, &rec1, &rec2, &buf[needed..], false).await.is_ok() {
+                        let tlsrec_ok = if send_split_chunks(&mut upstream, &rec1, &rec2, &buf[needed..], false).await.is_ok() {
+                            // Verify the peer/VPN accepted the split TLS record before committing; local VPNs
+                            // (e.g. Unicorn Pro) reject fragmented ClientHello records via EOF, RST, or TLS Alert (0x15).
+                            let mut first = [0u8; 4096];
+                            match tokio::time::timeout(TLSREC_FIRST_RESP_TIMEOUT, upstream.read(&mut first)).await {
+                                Ok(Ok(n)) if n > 0 && first[0] != 0x15 => {
+                                    if client.write_all(&first[..n]).await.is_err() || client.flush().await.is_err() {
+                                        return Ok(());
+                                    }
+                                    true
+                                }
+                                _ => false,
+                            }
+                        } else {
+                            false
+                        };
+
+                        if tlsrec_ok {
                             self.stats.tls_split.fetch_add(1, Ordering::Relaxed);
                             sent = true;
                         } else {
-                            return Ok(());
+                            // Transparent auto-fallback: reconnect and retry the intact TLS record using TCP chunk split.
+                            drop(upstream);
+                            let Ok(mut retry_up) = self.connect_ips(&ips, port).await else {
+                                return Ok(());
+                            };
+                            let payload = &buf[5..];
+                            let cut_in_payload = find_sni_split_offset(payload)
+                                .unwrap_or_else(|| settings.split_pos.clamp(1, payload.len().saturating_sub(1).max(1)));
+                            let cut = (5 + cut_in_payload).min(buf.len() - 1).max(1);
+                            if send_split_chunks(&mut retry_up, &buf[..cut], &buf[cut..], &[], true).await.is_err() {
+                                return Ok(());
+                            }
+                            let mut first = [0u8; 4096];
+                            match tokio::time::timeout(TLSREC_FIRST_RESP_TIMEOUT, retry_up.read(&mut first)).await {
+                                Ok(Ok(n)) if n > 0 && first[0] != 0x15 => {
+                                    if client.write_all(&first[..n]).await.is_err() || client.flush().await.is_err() {
+                                        return Ok(());
+                                    }
+                                    self.stats.tls_split.fetch_add(1, Ordering::Relaxed);
+                                    self.record_auto_fallback_to_split(&host);
+                                    upstream = retry_up;
+                                    sent = true;
+                                }
+                                _ => return Ok(()),
+                            }
                         }
                     }
                 }
@@ -576,7 +668,7 @@ impl DpiProxy {
         }
         let host = parsed.host_str().ok_or(StatusError::BadRequest)?.to_string();
         let port = parsed.port().unwrap_or(80);
-        let mut upstream = self.connect_upstream(&host, port, settings.doh).await?;
+        let (mut upstream, _ips) = self.connect_upstream(&host, port, settings.doh).await?;
 
         let origin_path = match parsed.query() {
             Some(q) => format!("{}?{q}", parsed.path()),
@@ -1089,6 +1181,93 @@ mod tests {
         assert!(seen.starts_with("GET /ping?ok=1 HTTP/1.1\r\n"), "got: {seen}");
         assert!(!seen.to_ascii_lowercase().contains("proxy-connection"));
         assert_eq!(dpi.stats.http_split.load(AtomicOrd::Relaxed), 1);
+
+        dpi.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn tlsrec_auto_falls_back_to_split_when_peer_rejects_fragmented_record() {
+        let dir = std::env::temp_dir().join(format!("lilac-dpi-fallback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let dpi = DpiProxy::load(&dir);
+        dpi.allow_loopback_upstream.store(true, AtomicOrd::Release);
+
+        // Mock upstream simulating Unicorn Pro / local VPN: rejects fragmented TLS ClientHello
+        // (record_len < 4 + handshake_len) by closing immediately, and accepts an intact TLS record.
+        let upstream = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let uport = upstream.local_addr().unwrap().port();
+        let server_task = tokio::spawn(async move {
+            // Connection #1: tlsrec fragmented ClientHello -> reject immediately (EOF)
+            let (mut s1, _) = upstream.accept().await.unwrap();
+            let mut b1 = [0u8; 4096];
+            let n1 = tokio::time::timeout(Duration::from_secs(3), s1.read(&mut b1)).await.unwrap().unwrap();
+            assert!(n1 >= 9 && b1[0] == 0x16 && b1[5] == 0x01);
+            let rec_len1 = u16::from_be_bytes([b1[3], b1[4]]) as usize;
+            let hs_len1 = ((b1[6] as usize) << 16) | ((b1[7] as usize) << 8) | (b1[8] as usize);
+            assert!(rec_len1 < 4 + hs_len1, "first attempt must be fragmented TLS record");
+            drop(s1);
+
+            // Connection #2: TCP chunk split intact TLS record -> reply with TLS ServerHello
+            let (mut s2, _) = upstream.accept().await.unwrap();
+            let mut got = Vec::new();
+            let mut tmp = [0u8; 4096];
+            loop {
+                let n = tokio::time::timeout(Duration::from_secs(3), s2.read(&mut tmp)).await.unwrap().unwrap();
+                if n == 0 {
+                    break;
+                }
+                got.extend_from_slice(&tmp[..n]);
+                if got.len() >= 5 {
+                    let rec_len2 = u16::from_be_bytes([got[3], got[4]]) as usize;
+                    if got.len() >= 5 + rec_len2 {
+                        break;
+                    }
+                }
+            }
+            let rec_len2 = u16::from_be_bytes([got[3], got[4]]) as usize;
+            let hs_len2 = ((got[6] as usize) << 16) | ((got[7] as usize) << 8) | (got[8] as usize);
+            assert_eq!(rec_len2, 4 + hs_len2, "retry must send intact TLS record");
+            // Synthetic TLS ServerHello record (0x16)
+            s2.write_all(&[0x16, 0x03, 0x03, 0x00, 0x04, 0x02, 0x00, 0x00, 0x00]).await.unwrap();
+            s2.flush().await.unwrap();
+        });
+
+        let notified = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let notified_clone = notified.clone();
+        dpi.set_change_listener(Arc::new(move |val| {
+            notified_clone.lock().push(val);
+        }));
+
+        let proxy_port = dpi.update_settings(DpiSettings { enabled: true, mode: DpiMode::TlsRec, split_pos: 2, doh: false }).await.unwrap();
+
+        let mut client = TcpStream::connect(("127.0.0.1", proxy_port)).await.unwrap();
+        let req = format!("CONNECT 127.0.0.1:{uport} HTTP/1.1\r\nHost: 127.0.0.1:{uport}\r\n\r\n");
+        client.write_all(req.as_bytes()).await.unwrap();
+        let mut resp = [0u8; 128];
+        let n = client.read(&mut resp).await.unwrap();
+        assert!(String::from_utf8_lossy(&resp[..n]).starts_with("HTTP/1.1 200"));
+
+        let hello = build_fake_client_hello("cp.cloudflare.com", 0);
+        client.write_all(&hello).await.unwrap();
+
+        let mut server_hello = [0u8; 32];
+        let n = tokio::time::timeout(Duration::from_secs(4), client.read(&mut server_hello)).await.unwrap().unwrap();
+        assert_eq!(&server_hello[..n], &[0x16, 0x03, 0x03, 0x00, 0x04, 0x02, 0x00, 0x00, 0x00]);
+        server_task.await.unwrap();
+
+        // Mode auto-switched to Split, persisted, notice set, and listener notified.
+        assert_eq!(dpi.settings().mode, DpiMode::Split);
+        assert_eq!(dpi.stats.auto_fallbacks.load(AtomicOrd::Relaxed), 1);
+        let status = dpi.status_json();
+        assert_eq!(status["mode"], "split");
+        assert_eq!(status["fallbackNotice"], AUTO_FALLBACK_NOTICE);
+        assert_eq!(notified.lock().len(), 1);
+
+        // Manually switching back to TlsRec clears the notice.
+        dpi.update_settings(DpiSettings { enabled: true, mode: DpiMode::TlsRec, split_pos: 2, doh: false }).await.unwrap();
+        assert!(dpi.status_json()["fallbackNotice"].is_null());
 
         dpi.stop();
         let _ = std::fs::remove_dir_all(&dir);

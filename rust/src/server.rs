@@ -241,6 +241,14 @@ async fn serve(config: Config, listener: std::net::TcpListener, port: u16) {
         ipc: crate::ipc::State::default(),
         config,
     });
+    {
+        let weak = Arc::downgrade(&app);
+        app.dpi.set_change_listener(Arc::new(move |status| {
+            if let Some(app) = weak.upgrade() {
+                app.send("dpi:changed", &status);
+            }
+        }));
+    }
     let listener = match tokio::net::TcpListener::from_std(listener) {
         Ok(listener) => listener,
         Err(error) => {

@@ -103,14 +103,24 @@ async fn test_connection(app: &Arc<App>, target_arg: Option<&Value>) -> Answer {
             "viaProxy": via_proxy,
             "port": port,
             "mode": app.dpi.settings().mode.as_str(),
+            "fallbackNotice": app.dpi.status_json().get("fallbackNotice").cloned().unwrap_or(Value::Null),
         })),
-        Err(err) => Ok(json!({
-            "ok": false,
-            "elapsedMs": started.elapsed().as_millis() as u64,
-            "viaProxy": via_proxy,
-            "port": port,
-            "mode": app.dpi.settings().mode.as_str(),
-            "error": err.to_string(),
-        })),
+        Err(err) => {
+            let mut detail = err.to_string();
+            let mut src = std::error::Error::source(&err);
+            while let Some(cause) = src {
+                detail.push_str(": ");
+                detail.push_str(&cause.to_string());
+                src = cause.source();
+            }
+            Ok(json!({
+                "ok": false,
+                "elapsedMs": started.elapsed().as_millis() as u64,
+                "viaProxy": via_proxy,
+                "port": port,
+                "mode": app.dpi.settings().mode.as_str(),
+                "error": detail,
+            }))
+        }
     }
 }

@@ -145,6 +145,7 @@
     dpiStatus: () => invoke('dpi:status'),
     setDpiSettings: (options) => invoke('dpi:set', options || {}),
     testDpiProxy: (url) => invoke('dpi:test', url || ''),
+    onDpiChanged: (callback) => addListener('dpi:changed', callback),
     addDownload: (request) => invoke('downloads:add', request),
     cancelDownload: (id) => invoke('downloads:cancel', id),
     controlDownloads: (action, ids) => invoke('downloads:group', action, ids),

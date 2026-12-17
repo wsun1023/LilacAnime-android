@@ -1787,7 +1787,10 @@ function renderDpiState(value,testMessage){
   $$('#dpiModeChoices button').forEach(btn=>{const on=btn.dataset.value===mode;btn.classList.toggle('selected',on);btn.setAttribute('aria-pressed',String(on))});
   if(badge){badge.textContent=active?'실행 중':'꺼짐';badge.classList.toggle('ready',active)}
   if(note){
+    const fallback=active&&value?.fallbackNotice?String(value.fallbackNotice):'';
+    note.classList.toggle('dpi-notice',Boolean(fallback));
     if(testMessage){note.textContent=testMessage}
+    else if(fallback){note.textContent=fallback}
     else if(active){
       const modeLabel=mode==='split'?'TCP 청크 분할':'TLS 레코드 분할';
       note.textContent=`${modeLabel} 방식으로 실행 중입니다.`;
@@ -1809,17 +1812,22 @@ async function updateDpiSettings(patch,revertFn){
   finally{controls.forEach(el=>{el.disabled=false});dpiBusy=false}
 }
 if(window.lilac.dpiStatus){window.lilac.dpiStatus().then(value=>renderDpiState(value)).catch(()=>{})}
+if(window.lilac.onDpiChanged){window.lilac.onDpiChanged(value=>{renderDpiState(value);if(value?.fallbackNotice)toast(value.fallbackNotice)})}
 if($('#dpiBypassEnabled'))$('#dpiBypassEnabled').onchange=e=>{const on=e.target.checked;updateDpiSettings({enabled:on},()=>{e.target.checked=!on})};
 if($('#dpiBypassDoh'))$('#dpiBypassDoh').onchange=e=>{const on=e.target.checked;updateDpiSettings({doh:on},()=>{e.target.checked=!on})};
 $$('#dpiModeChoices button').forEach(btn=>{btn.onclick=()=>updateDpiSettings({mode:btn.dataset.value})});
 if($('#dpiProxyTest'))$('#dpiProxyTest').onclick=async e=>{
   const btn=e.currentTarget;btn.disabled=true;
-  if($('#dpiProxyState'))$('#dpiProxyState').textContent='로컬 프록시로 연결을 확인하는 중…';
+  if($('#dpiProxyState')){$('#dpiProxyState').classList.remove('dpi-notice');$('#dpiProxyState').textContent='로컬 프록시로 연결을 확인하는 중…'}
   try{
     const res=await window.lilac.testDpiProxy();
     const cur=await window.lilac.dpiStatus();
-    if(res?.ok){renderDpiState(cur,`연결 성공 · HTTP ${res.status} (${res.elapsedMs}ms, ${res.viaProxy?'DPI 프록시 경유':'직접 연결'})`)}
-    else{renderDpiState(cur,`연결 실패 (${res?.elapsedMs||0}ms): ${res?.error||'알 수 없는 오류'}`)}
+    if(res?.ok){
+      const msg=cur?.fallbackNotice
+        ?`${cur.fallbackNotice} (연결 확인됨 · ${res.elapsedMs}ms)`
+        :`연결 성공 · HTTP ${res.status} (${res.elapsedMs}ms, ${res.viaProxy?'DPI 프록시 경유':'직접 연결'})`;
+      renderDpiState(cur,msg);
+    }else{renderDpiState(cur,`연결 실패 (${res?.elapsedMs||0}ms): ${res?.error||'알 수 없는 오류'}`)}
   }catch(error){toast(`연결 테스트 실패: ${ipcMessage(error)}`)}
   finally{btn.disabled=false}
 };
