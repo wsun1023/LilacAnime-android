@@ -1789,8 +1789,8 @@ function renderDpiState(value,testMessage){
   if(note){
     if(testMessage){note.textContent=testMessage}
     else if(active){
-      const wv=value.webViewApplied?'WebView 적용됨':(value.webViewSupported?'WebView 대기 중':'백엔드만 적용 (WebView 미지원)');
-      note.textContent=`127.0.0.1:${value.port} · ${wv}`;
+      const modeLabel=mode==='split'?'TCP 청크 분할':'TLS 레코드 분할';
+      note.textContent=`${modeLabel} 방식으로 실행 중입니다.`;
     }else if(enabled){
       note.textContent='로컬 프록시를 시작하지 못했습니다. 다시 켜 보세요.';
     }else{
