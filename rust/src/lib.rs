@@ -17,6 +17,7 @@
 
 pub mod bridge;
 pub mod cast_gateway;
+pub mod dpi_proxy;
 pub mod ech;
 pub mod files;
 pub mod ipc;

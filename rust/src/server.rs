@@ -62,7 +62,9 @@ pub struct App {
     pub bridge: Bridge,
     pub events: broadcast::Sender<String>,
     pub streams: StreamProxy,
-    /// For the sites and services the ported channels ask (no proxy; reqwest keeps its connections for reuse).
+    /// In-app local DPI bypass proxy (Option A: toggled by user, no VPN).
+    pub dpi: Arc<crate::dpi_proxy::DpiProxy>,
+    /// For the sites and services the ported channels ask (routes through DPI proxy when enabled; reqwest keeps its connections for reuse).
     pub web: reqwest::Client,
     soc: tokio::sync::OnceCell<Value>,
     storage_lock: Mutex<()>,
@@ -99,14 +101,16 @@ impl App {
     #[cfg(test)]
     pub(crate) fn test_app(port: u16, dir: PathBuf) -> Arc<Self> {
         let local = local_client();
-        let web = web_client();
+        let dpi = crate::dpi_proxy::DpiProxy::load(&dir);
+        let web = web_client_with_dpi(dpi.clone());
         let bridge = Bridge::new(String::new(), local.clone(), String::new());
         Arc::new(Self {
             config: Config { root: dir.clone(), user_data: dir.clone(), downloads: dir, temp: None, bridge: String::new(), version: "0.0.8".into(), ports: None, announce: false, token: String::new(), secret_key: String::new(), debug_log: false },
             port,
             bridge: bridge.clone(),
             events: broadcast::channel(16).0,
-            streams: StreamProxy::new(crate::stream::client()),
+            streams: StreamProxy::new(crate::stream::client_with_dpi(dpi.clone())),
+            dpi,
             web,
             soc: tokio::sync::OnceCell::new(),
             storage_lock: Mutex::new(()),
@@ -169,6 +173,16 @@ pub fn web_client() -> reqwest::Client {
         .expect("http client")
 }
 
+pub fn web_client_with_dpi(dpi: Arc<crate::dpi_proxy::DpiProxy>) -> reqwest::Client {
+    reqwest::Client::builder()
+        .proxy(crate::dpi_proxy::reqwest_proxy(dpi))
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .build()
+        .expect("http client")
+}
+
 /// Starts the server on a thread of its own (once per process).
 pub fn start(config: Config) -> Result<Started, String> {
     if config.debug_log {
@@ -198,15 +212,28 @@ pub fn start(config: Config) -> Result<Started, String> {
 }
 
 async fn serve(config: Config, listener: std::net::TcpListener, port: u16) {
+    for dir in [&config.user_data, &config.downloads] {
+        let _ = std::fs::create_dir_all(dir);
+    }
     let local = local_client();
-    let web = web_client();
+    let dpi = crate::dpi_proxy::DpiProxy::load(&config.user_data);
+    crate::dpi_proxy::register_global(dpi.clone());
+    let dpi_port = match dpi.sync_listener().await {
+        Ok(p) => p,
+        Err(err) => {
+            log::warn!("[dpi] failed to start on boot: {err}");
+            0
+        }
+    };
+    let web = web_client_with_dpi(dpi.clone());
     let bridge = Bridge::new(config.bridge.clone(), local.clone(), config.token.clone());
     let secret = crate::secret::decode_key(&config.secret_key);
     let app = Arc::new(App {
         port,
         bridge: bridge.clone(),
         events: broadcast::channel(1024).0,
-        streams: StreamProxy::new(crate::stream::client()),
+        streams: StreamProxy::new(crate::stream::client_with_dpi(dpi.clone())),
+        dpi,
         web,
         soc: tokio::sync::OnceCell::new(),
         storage_lock: Mutex::new(()),
@@ -214,8 +241,13 @@ async fn serve(config: Config, listener: std::net::TcpListener, port: u16) {
         ipc: crate::ipc::State::default(),
         config,
     });
-    for dir in [&app.config.user_data, &app.config.downloads] {
-        let _ = std::fs::create_dir_all(dir);
+    {
+        let weak = Arc::downgrade(&app);
+        app.dpi.set_change_listener(Arc::new(move |status| {
+            if let Some(app) = weak.upgrade() {
+                app.send("dpi:changed", &status);
+            }
+        }));
     }
     let listener = match tokio::net::TcpListener::from_std(listener) {
         Ok(listener) => listener,
@@ -227,7 +259,7 @@ async fn serve(config: Config, listener: std::net::TcpListener, port: u16) {
     };
     log::info!("App HTTP server listening on http://127.0.0.1:{port}");
     if app.config.announce {
-        bridge.send("/ready", serde_json::json!({ "port": port, "url": format!("http://127.0.0.1:{port}/index.html") }));
+        bridge.send("/ready", serde_json::json!({ "port": port, "url": format!("http://127.0.0.1:{port}/index.html"), "dpiProxyPort": dpi_port }));
     }
     crate::ipc::subtitles::clean_later(app.clone());
     crate::ipc::downloads::start(&app);

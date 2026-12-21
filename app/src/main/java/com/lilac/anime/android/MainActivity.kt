@@ -431,15 +431,22 @@ class MainActivity : AppCompatActivity() {
             override val hiddenWebViews: HiddenWebViewManager
                 get() = this@MainActivity.hiddenWebViews
 
-            override fun onServerReady(port: Int, url: String) {
-                DebugLog.i(TAG) { "app server ready on port $port, ${SystemClock.elapsedRealtime() - createdAt} ms after onCreate" }
+            override fun onServerReady(port: Int, url: String, dpiProxyPort: Int) {
+                DebugLog.i(TAG) { "app server ready on port $port (dpiPort=$dpiProxyPort), ${SystemClock.elapsedRealtime() - createdAt} ms after onCreate" }
                 runOnUiThread {
-                    val cm = CookieManager.getInstance()
-                    cm.setCookie("http://127.0.0.1:$port", "${LocalAuth.COOKIE}=${LocalAuth.token}; Path=/; HttpOnly; SameSite=Strict") {
-                        cm.flush()
-                        nativePlayer.attachWebView(mainWebView, port)
-                        mainWebView.loadUrl(url)
-                        castManager.init()
+                    val loadPage = {
+                        val cm = CookieManager.getInstance()
+                        cm.setCookie("http://127.0.0.1:$port", "${LocalAuth.COOKIE}=${LocalAuth.token}; Path=/; HttpOnly; SameSite=Strict") {
+                            cm.flush()
+                            nativePlayer.attachWebView(mainWebView, port)
+                            mainWebView.loadUrl(url)
+                            castManager.init()
+                        }
+                    }
+                    if (dpiProxyPort > 0) {
+                        WebViewProxyManager.updateAsync(true, dpiProxyPort) { _, _ -> loadPage() }
+                    } else {
+                        loadPage()
                     }
                 }
             }

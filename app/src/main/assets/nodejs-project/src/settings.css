@@ -107,3 +107,4 @@ body.light .status-badge.ready{color:#1f9e45}
 .android-settings .blog-setting-add #settingsBlogUrl{flex:2 1 0 !important}
 @media (max-width:560px){.blog-setting-add{flex-wrap:wrap !important}.android-settings .blog-setting-add #settingsBlogName{flex:1 1 100% !important}.blog-setting-edit{flex-wrap:wrap}.blog-setting-fields{flex-basis:100%;grid-template-columns:1fr}.blog-setting-edit .blog-setting-buttons{margin-left:auto}}
 .settings-pane-note{margin:-8px 0 14px;color:var(--muted);font-size:13px;line-height:1.5}
+#dpiProxyState.dpi-notice{color:#d9a441}

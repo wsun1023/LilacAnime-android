@@ -1776,6 +1776,61 @@ function renderTmdbState(value,message){$('#tmdbKey').value=value?.key||'';$('#t
 window.lilac.tmdbKey().then(value=>renderTmdbState(value)).catch(()=>{});
 window.lilac.desktopSettings().then(value=>{$('#trayMode').checked=value.trayEnabled}).catch(()=>{});
 $('#trayMode').onchange=async event=>{const input=event.target;input.disabled=true;try{input.checked=(await window.lilac.setTrayMode(input.checked)).trayEnabled}catch(error){input.checked=!input.checked;toast(`트레이 설정을 바꾸지 못했습니다: ${ipcMessage(error)}`)}finally{input.disabled=false}};
+// DPI 우회 (로컬 프록시): Android WebView + Rust 백엔드 전역 토글.
+function renderDpiState(value,testMessage){
+  const enabled=Boolean(value?.enabled),active=Boolean(value?.active&&value?.port>0),mode=value?.mode==='split'?'split':'tlsrec',doh=value?.doh!==false;
+  const toggle=$('#dpiBypassEnabled'),details=$('#dpiBypassDetails'),dohRow=$('#dpiDohRow'),dohInput=$('#dpiBypassDoh'),badge=$('#dpiProxyBadge'),note=$('#dpiProxyState');
+  if(!toggle)return;
+  toggle.checked=enabled;if(dohInput)dohInput.checked=doh;
+  if(details)details.classList.toggle('hidden',!enabled);
+  if(dohRow)dohRow.classList.toggle('hidden',!enabled);
+  $$('#dpiModeChoices button').forEach(btn=>{const on=btn.dataset.value===mode;btn.classList.toggle('selected',on);btn.setAttribute('aria-pressed',String(on))});
+  if(badge){badge.textContent=active?'실행 중':'꺼짐';badge.classList.toggle('ready',active)}
+  if(note){
+    const fallback=active&&value?.fallbackNotice?String(value.fallbackNotice):'';
+    note.classList.toggle('dpi-notice',Boolean(fallback));
+    if(testMessage){note.textContent=testMessage}
+    else if(fallback){note.textContent=fallback}
+    else if(active){
+      const modeLabel=mode==='split'?'TCP 청크 분할':'TLS 레코드 분할';
+      note.textContent=`${modeLabel} 방식으로 실행 중입니다.`;
+    }else if(enabled){
+      note.textContent='로컬 프록시를 시작하지 못했습니다. 다시 켜 보세요.';
+    }else{
+      note.textContent='차단 우회 로컬 프록시가 꺼져 있습니다.';
+    }
+  }
+}
+let dpiBusy=false;
+async function updateDpiSettings(patch,revertFn){
+  if(dpiBusy||!window.lilac.setDpiSettings)return;
+  dpiBusy=true;
+  const controls=[$('#dpiBypassEnabled'),$('#dpiBypassDoh'),$('#dpiProxyTest'),...$$('#dpiModeChoices button')].filter(Boolean);
+  controls.forEach(el=>{el.disabled=true});
+  try{renderDpiState(await window.lilac.setDpiSettings(patch))}
+  catch(error){if(revertFn)revertFn();toast(`DPI 우회 설정을 바꾸지 못했습니다: ${ipcMessage(error)}`)}
+  finally{controls.forEach(el=>{el.disabled=false});dpiBusy=false}
+}
+if(window.lilac.dpiStatus){window.lilac.dpiStatus().then(value=>renderDpiState(value)).catch(()=>{})}
+if(window.lilac.onDpiChanged){window.lilac.onDpiChanged(value=>{renderDpiState(value);if(value?.fallbackNotice)toast(value.fallbackNotice)})}
+if($('#dpiBypassEnabled'))$('#dpiBypassEnabled').onchange=e=>{const on=e.target.checked;updateDpiSettings({enabled:on},()=>{e.target.checked=!on})};
+if($('#dpiBypassDoh'))$('#dpiBypassDoh').onchange=e=>{const on=e.target.checked;updateDpiSettings({doh:on},()=>{e.target.checked=!on})};
+$$('#dpiModeChoices button').forEach(btn=>{btn.onclick=()=>updateDpiSettings({mode:btn.dataset.value})});
+if($('#dpiProxyTest'))$('#dpiProxyTest').onclick=async e=>{
+  const btn=e.currentTarget;btn.disabled=true;
+  if($('#dpiProxyState')){$('#dpiProxyState').classList.remove('dpi-notice');$('#dpiProxyState').textContent='로컬 프록시로 연결을 확인하는 중…'}
+  try{
+    const res=await window.lilac.testDpiProxy();
+    const cur=await window.lilac.dpiStatus();
+    if(res?.ok){
+      const msg=cur?.fallbackNotice
+        ?`${cur.fallbackNotice} (연결 확인됨 · ${res.elapsedMs}ms)`
+        :`연결 성공 · HTTP ${res.status} (${res.elapsedMs}ms, ${res.viaProxy?'DPI 프록시 경유':'직접 연결'})`;
+      renderDpiState(cur,msg);
+    }else{renderDpiState(cur,`연결 실패 (${res?.elapsedMs||0}ms): ${res?.error||'알 수 없는 오류'}`)}
+  }catch(error){toast(`연결 테스트 실패: ${ipcMessage(error)}`)}
+  finally{btn.disabled=false}
+};
 // Progress of the catalog Korean title indexes (main process).
 function renderCatalogIndex(value){
   if(!value?.sources)return;const step={catalog:'목록 받는 중',wikidata:'Wikidata 확인 중',waiting:'TMDB 대기 중',tmdb:'TMDB로 찾는 중',error:'목록을 받지 못했어요. 30분마다 다시 시도해요'};

@@ -83,7 +83,13 @@ impl ApiErr {
 /// Requests to the APIs wait as long as an answer takes (the shared client gives up on a 30 s silence).
 pub fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| reqwest::Client::builder().no_proxy().connect_timeout(Duration::from_secs(15)).build().expect("http client"))
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .proxy(crate::dpi_proxy::global_reqwest_proxy())
+            .connect_timeout(Duration::from_secs(15))
+            .build()
+            .expect("http client")
+    })
 }
 
 fn now() -> f64 {
