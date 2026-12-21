@@ -1263,6 +1263,27 @@ fn naver_linked_title(subject: &str, page_title: &str) -> String {
     js_trim(&format!("{subject} {page_title}")).to_string()
 }
 
+/// The value of a JS '…' literal's body (`\"` → `"`, `\\` → `\`); `\uXXXX` is kept, JSON reads it the same.
+fn js_single_quoted(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('u') => out.push_str("\\u"),
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
 async fn naver_post(app: &App, blog_id: &str, log_no: &str) -> Result<Post, String> {
     static FILES_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"aPostFiles\[\d+\] = JSON\.parse\('(.*?)'\.replace").unwrap());
     static TITLE_TAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\u{feff}]*:[\s\u{feff}]*네이버[\s\u{feff}]*블로그[\s\u{feff}]*$").unwrap());
@@ -1271,7 +1292,7 @@ async fn naver_post(app: &App, blog_id: &str, log_no: &str) -> Result<Post, Stri
     let esc = |v: &str| v.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
     let mut links_html = String::new();
     for cap in FILES_RE.captures_iter(&page) {
-        let cleaned = cap[1].replace("\\'", "");
+        let cleaned = js_single_quoted(&cap[1]).replace("\\'", "");
         if let Ok(arr) = serde_json::from_str::<Vec<Value>>(&cleaned) {
             for file in arr {
                 let u = s(file.get("encodedAttachFileUrl"));
@@ -2461,6 +2482,15 @@ mod tests {
         let sel = Selector::parse("a").unwrap();
         let titles: Vec<String> = doc.select(&sel).map(|a| tistory_search_title(&a)).collect();
         assert_eq!(titles, vec!["명탐정 코난- 척안의 잔상 자막", "작품 12화"]);
+    }
+
+    #[test]
+    fn naver_attached_files_literal_is_unescaped() {
+        let body = r#"[{\"encodedAttachFileName\": \"[SubsPlease] Romelia Senki - 11 (1080p).ass\",\"encodedAttachFileUrl\": \"https:\/\/download.blog.naver.com\/open\/x\/a.ass\"},{\"encodedAttachFileName\": \"고 it\\\'s.zip\"}]"#;
+        let files: Vec<Value> = serde_json::from_str(&js_single_quoted(body).replace("\\'", "")).unwrap();
+        assert_eq!(s(files[0].get("encodedAttachFileName")), "[SubsPlease] Romelia Senki - 11 (1080p).ass");
+        assert_eq!(s(files[0].get("encodedAttachFileUrl")), "https://download.blog.naver.com/open/x/a.ass");
+        assert_eq!(s(files[1].get("encodedAttachFileName")), "고 its.zip");
     }
 
     #[test]
