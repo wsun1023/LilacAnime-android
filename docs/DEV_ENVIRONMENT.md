@@ -66,6 +66,7 @@ Gradle의 `buildRust` 태스크가 `preBuild` 전에 `cargo ndk -t arm64-v8a -P 
 | `app/src/main/assets/hexagon/` | Hexagon NPU용 ggml HTP 라이브러리(v73~v85) |
 | `whisper-src/` | whisper.cpp 1.9.6 + ggml b12952 헤더(Whisper JNI를 CMake로 빌드) |
 | `app/src/main/assets/nodejs-project/` | WebView 화면(HTML/JS/CSS) |
+| `rust/vendor/rquickjs-sys/` | 만화·소설 확장을 실행하는 QuickJS 바인딩 0.15.0. Android용 바인딩을 미리 만들어 넣어 `libclang` 없이 빌드됩니다(`rust/Cargo.toml`의 `[patch.crates-io]`). rquickjs를 올릴 때는 이 폴더도 같은 버전으로 바꿔야 합니다 |
 
 Maven에서 받는 것: `litertlm-android:0.19.1`(LiteRT 내장), `litert-npu-runtime-qualcomm`·`-mediatek`·`-google-tensor` 2.3.2(NPU 디스패치), AndroidX, Cast SDK 등. 첫 빌드에 인터넷이 필요합니다.
 

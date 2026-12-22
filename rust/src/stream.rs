@@ -144,7 +144,7 @@ fn public_v4(ip: &Ipv4Addr) -> bool {
 
 /// A URL whose host the proxy must not reach without resolving it: an IP literal that is not public, or localhost.
 /// Names are checked as they resolve (PublicResolver).
-fn blocked_host(url: &url::Url) -> bool {
+pub(crate) fn blocked_host(url: &url::Url) -> bool {
     match url.host() {
         Some(url::Host::Ipv4(ip)) => !public_v4(&ip),
         Some(url::Host::Ipv6(ip)) => !public_ip(&IpAddr::V6(ip)),
@@ -170,7 +170,7 @@ pub fn is_lan(url: &str) -> bool {
 
 /// DNS for the proxy: only public addresses, so a name (or a redirect to one) cannot lead it into the LAN or back to
 /// this phone, even if its records change between a check and the connection.
-struct PublicResolver;
+pub(crate) struct PublicResolver;
 
 impl reqwest::dns::Resolve for PublicResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {

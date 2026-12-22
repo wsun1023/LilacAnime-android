@@ -11,6 +11,10 @@
 //! signed-in user's favourite mark, list status and score (0-100, scoreRaw: whatever score format the account uses)
 //! for the work, read and changed. anilist:set-favourite follows the app's 찜: favourite on 찜, off when it is taken
 //! away; AniList only toggles, so the mark is read first and left alone when it already is so.
+//!
+//! 만화·소설 ask the same with {mediaType: "MANGA", mediaId} (light novels are MANGA to AniList too): chapters in place
+//! of episodes. Their AniList id is the one the user picked (anilist:search-manga), as their sources' titles and
+//! languages make a guess unsafe.
 
 use super::{js_number, js_string, json_number, text, truthy, Answer};
 use crate::ipc::meta::clients::now_ms;
@@ -30,6 +34,7 @@ const MY_ENTRY_QUERY: &str = "query($id:Int){Media(id:$id,type:ANIME){id isFavou
 const FAVOURITE_MUTATION: &str = "mutation($id:Int){ToggleFavourite(animeId:$id){anime{pageInfo{total}}}}";
 const SAVE_ENTRY_MUTATION: &str = "mutation($id:Int,$status:MediaListStatus,$score:Int){SaveMediaListEntry(mediaId:$id,status:$status,scoreRaw:$score){id}}";
 const DELETE_ENTRY_MUTATION: &str = "mutation($id:Int){DeleteMediaListEntry(id:$id){deleted}}";
+const MANGA_SEARCH_QUERY: &str = "query($search:String){Page(perPage:12){media(search:$search,type:MANGA,sort:SEARCH_MATCH){id format status chapters startDate{year} title{romaji english native} coverImage{medium} siteUrl}}}";
 const LIST_STATUSES: [&str; 6] = ["PLANNING", "CURRENT", "COMPLETED", "PAUSED", "DROPPED", "REPEATING"];
 const MAX_PENDING: usize = 100;
 
@@ -51,9 +56,44 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
             Ok(status(app).await)
         }
         "anilist:sync-episode" => sync_episode(app, arg).await,
+        "anilist:search-manga" => search_manga(app, &arg.map(text).unwrap_or_default()).await,
         "anilist:entry" | "anilist:favourite" | "anilist:set-favourite" | "anilist:save-entry" | "anilist:delete-entry" => my_entry(app, channel, arg).await,
         _ => return None,
     })
+}
+
+/// Whether a request is about a manga or novel.
+fn is_manga(request: &Map<String, Value>) -> bool {
+    request.get("mediaType").and_then(Value::as_str) == Some("MANGA")
+}
+
+/// One of the queries above, asked of a manga when it is one.
+fn typed(query: &str, manga: bool) -> String {
+    if !manga {
+        return query.to_string();
+    }
+    query.replace("type:ANIME", "type:MANGA").replace(" episodes ", " chapters ").replace("ToggleFavourite(animeId:$id){anime{", "ToggleFavourite(mangaId:$id){manga{")
+}
+
+/// anilist:search-manga: the works a title may be, for the user to pick the one a source's work is.
+async fn search_manga(app: &Arc<App>, query: &str) -> Answer {
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(json!([]));
+    }
+    let data = crate::ipc::meta::anilist(app, MANGA_SEARCH_QUERY, json!({ "search": query })).await.map_err(|e| e.message)?;
+    let list = data.pointer("/Page/media").and_then(Value::as_array).cloned().unwrap_or_default();
+    Ok(json!(list
+        .iter()
+        .map(|m| {
+            let title = |name: &str| m.pointer(&format!("/title/{name}")).map(text).unwrap_or_default();
+            let names = [title("romaji"), title("english"), title("native")];
+            json!({
+                "id": m["id"], "format": m["format"], "status": m["status"], "chapters": m["chapters"], "year": m.pointer("/startDate/year"),
+                "title": names.iter().find(|n| !n.is_empty()), "native": names[2], "cover": m.pointer("/coverImage/medium"), "url": m["siteUrl"],
+            })
+        })
+        .collect::<Vec<_>>()))
 }
 
 // ------------------------------------------------------------------------------------------------------------ files
@@ -266,8 +306,8 @@ fn entry_change(request: &Map<String, Value>) -> Result<Map<String, Value>, Stri
 }
 
 /// The user's side of the work: {connected, mediaId, isFavourite, episodes, entry: {id, status, progress, score} | null}.
-async fn read_entry(app: &App, token: &str, id: f64) -> Result<Value, GqlError> {
-    let data = gql(app, token, MY_ENTRY_QUERY, json!({ "id": json_number(id) })).await?;
+async fn read_entry(app: &App, token: &str, id: f64, manga: bool) -> Result<Value, GqlError> {
+    let data = gql(app, token, &typed(MY_ENTRY_QUERY, manga), json!({ "id": json_number(id) })).await?;
     let media = data.get("Media").cloned().unwrap_or(Value::Null);
     let entry = media.get("mediaListEntry").filter(|e| truthy(e)).map(|e| {
         json!({
@@ -281,7 +321,7 @@ async fn read_entry(app: &App, token: &str, id: f64) -> Result<Value, GqlError> 
         "connected": true,
         "mediaId": json_number(id),
         "isFavourite": media.get("isFavourite").is_some_and(truthy),
-        "episodes": media.get("episodes").cloned().unwrap_or(Value::Null),
+        "episodes": media.get(if manga { "chapters" } else { "episodes" }).cloned().unwrap_or(Value::Null),
         "entry": entry.unwrap_or(Value::Null),
     }))
 }
@@ -306,8 +346,11 @@ async fn my_entry(app: &Arc<App>, channel: &str, request: Option<&Value>) -> Ans
         return Ok(json!({ "connected": false }));
     }
     let given = js_number(request.get("mediaId"));
+    let manga = is_manga(&request);
     let id = if given.is_finite() && given > 0.0 {
         given.floor()
+    } else if manga {
+        return Err("AniList 작품을 먼저 골라 주세요.".into());
     } else {
         let anime = request.get("anime").and_then(Value::as_object).cloned().unwrap_or_default();
         match media_id(app, &anime).await.map_err(user_error)? {
@@ -317,15 +360,15 @@ async fn my_entry(app: &Arc<App>, channel: &str, request: Option<&Value>) -> Ans
     };
     match channel {
         "anilist:favourite" => {
-            gql(app, &token, FAVOURITE_MUTATION, json!({ "id": json_number(id) })).await.map_err(user_error)?;
+            gql(app, &token, &typed(FAVOURITE_MUTATION, manga), json!({ "id": json_number(id) })).await.map_err(user_error)?;
         }
         "anilist:set-favourite" => {
-            let current = read_entry(app, &token, id).await.map_err(user_error)?;
+            let current = read_entry(app, &token, id, manga).await.map_err(user_error)?;
             if current["isFavourite"] == json!(request.get("favourite").is_some_and(truthy)) {
                 return Ok(json!({ "changed": false, "mine": current }));
             }
-            gql(app, &token, FAVOURITE_MUTATION, json!({ "id": json_number(id) })).await.map_err(user_error)?;
-            return Ok(json!({ "changed": true, "mine": read_entry(app, &token, id).await.map_err(user_error)? }));
+            gql(app, &token, &typed(FAVOURITE_MUTATION, manga), json!({ "id": json_number(id) })).await.map_err(user_error)?;
+            return Ok(json!({ "changed": true, "mine": read_entry(app, &token, id, manga).await.map_err(user_error)? }));
         }
         "anilist:save-entry" => {
             let mut variables = entry_change(&request)?;
@@ -333,13 +376,13 @@ async fn my_entry(app: &Arc<App>, channel: &str, request: Option<&Value>) -> Ans
             gql(app, &token, SAVE_ENTRY_MUTATION, Value::Object(variables)).await.map_err(user_error)?;
         }
         "anilist:delete-entry" => {
-            let current = read_entry(app, &token, id).await.map_err(user_error)?;
+            let current = read_entry(app, &token, id, manga).await.map_err(user_error)?;
             let Some(entry_id) = current.pointer("/entry/id").filter(|v| truthy(v)).cloned() else { return Ok(current) };
             gql(app, &token, DELETE_ENTRY_MUTATION, json!({ "id": entry_id })).await.map_err(user_error)?;
         }
         _ => {}
     }
-    read_entry(app, &token, id).await.map_err(user_error)
+    read_entry(app, &token, id, manga).await.map_err(user_error)
 }
 
 /// The work's AniList id: given, else by its MAL id, else the looser lookup shared with the subtitle sites.
@@ -358,13 +401,13 @@ async fn media_id(app: &Arc<App>, anime: &Map<String, Value>) -> Result<Option<f
 }
 
 /// The episode on the user's list entry for the work (see decide).
-async fn sync_media(app: &App, token: &str, id: f64, episode: f64) -> Result<Value, GqlError> {
-    let data = gql(app, token, ENTRY_QUERY, json!({ "id": json_number(id) })).await?;
+async fn sync_media(app: &App, token: &str, id: f64, episode: f64, manga: bool) -> Result<Value, GqlError> {
+    let data = gql(app, token, &typed(ENTRY_QUERY, manga), json!({ "id": json_number(id) })).await?;
     let media = data.get("Media").cloned().unwrap_or(Value::Null);
     let entry = media.get("mediaListEntry").filter(|e| truthy(e));
     let progress = entry.map_or(0.0, |e| js_number(e.get("progress")).max(0.0));
     let status = entry.and_then(|e| e.get("status")).map(text).unwrap_or_default();
-    let total = js_number(media.get("episodes"));
+    let total = js_number(media.get(if manga { "chapters" } else { "episodes" }));
     match decide(progress, &status, episode, if total.is_finite() { total } else { 0.0 }) {
         Err(reason) => Ok(json!({ "skipped": reason, "progress": json_number(progress), "status": status })),
         Ok((progress, status)) => {
@@ -394,9 +437,11 @@ async fn sync_episode(app: &Arc<App>, request: Option<&Value>) -> Answer {
         return Ok(json!({ "skipped": "no-episode" }));
     }
     let anime = request.get("anime").and_then(Value::as_object).cloned().unwrap_or_default();
-    let result = match media_id(app, &anime).await {
+    let manga = is_manga(&request);
+    let found = if manga { Ok(Some(js_number(request.get("mediaId"))).filter(|n| n.is_finite() && *n > 0.0)) } else { media_id(app, &anime).await };
+    let result = match found {
         Ok(None) => return Ok(json!({ "skipped": "not-on-anilist" })),
-        Ok(Some(id)) => sync_media(app, &token, id, episode).await.map_err(|e| (e, Some(id))),
+        Ok(Some(id)) => sync_media(app, &token, id, episode, manga).await.map_err(|e| (e, Some(id))),
         Err(error) => Err((error, None)),
     };
     match result {
@@ -405,7 +450,11 @@ async fn sync_episode(app: &Arc<App>, request: Option<&Value>) -> Answer {
             Ok(answer)
         }
         Err((error, id)) if error.transient() => {
-            queue(app, json!({ "mediaId": id.map_or(Value::Null, json_number), "anime": slim(&anime), "episode": json_number(episode), "time": json_number(now_ms()) })).await;
+            let mut item = json!({ "mediaId": id.map_or(Value::Null, json_number), "anime": slim(&anime), "episode": json_number(episode), "time": json_number(now_ms()) });
+            if manga {
+                item["mediaType"] = json!("MANGA");
+            }
+            queue(app, item).await;
             Ok(json!({ "queued": true, "message": error.message }))
         }
         Err((error, _)) => Err(error.message),
@@ -484,7 +533,7 @@ async fn flush(app: &Arc<App>) {
         let id = if given.is_finite() && given > 0.0 { Ok(Some(given)) } else { media_id(app, &anime).await };
         let sent = match id {
             Ok(None) => Ok(()),
-            Ok(Some(id)) => sync_media(app, &token, id, js_number(item.get("episode"))).await.map(|_| ()),
+            Ok(Some(id)) => sync_media(app, &token, id, js_number(item.get("episode")), item.as_object().is_some_and(is_manga)).await.map(|_| ()),
             Err(error) => Err(error),
         };
         if let Err(error) = sent {
@@ -519,6 +568,15 @@ mod tests {
         assert_eq!(decide(2.0, "REPEATING", 3.0, 12.0), Ok((3.0, "REPEATING")));
         assert_eq!(decide(0.0, "PLANNING", 1.0, 0.0), Ok((1.0, "CURRENT")));
         assert_eq!(decide(0.0, "PAUSED", 30.0, 24.0), Ok((24.0, "COMPLETED")));
+    }
+
+    #[test]
+    fn queries_of_a_manga() {
+        assert_eq!(typed(ENTRY_QUERY, false), ENTRY_QUERY);
+        assert_eq!(typed(ENTRY_QUERY, true), "query($id:Int){Media(id:$id,type:MANGA){id chapters mediaListEntry{id progress status}}}");
+        assert!(typed(MY_ENTRY_QUERY, true).contains("isFavourite chapters mediaListEntry"));
+        assert_eq!(typed(FAVOURITE_MUTATION, true), "mutation($id:Int){ToggleFavourite(mangaId:$id){manga{pageInfo{total}}}}");
+        assert!(is_manga(json!({ "mediaType": "MANGA" }).as_object().unwrap()) && !is_manga(json!({ "mediaType": "ANIME" }).as_object().unwrap()) && !is_manga(&Map::new()));
     }
 
     #[test]

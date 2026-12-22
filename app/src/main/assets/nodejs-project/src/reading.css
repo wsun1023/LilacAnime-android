@@ -1,0 +1,235 @@
+/* 만화·소설: the 애니 | 만화 | 소설 switch, #readView, #readDetail, 설정 > 확장 (reading.js) and the two readers. */
+.media-switch{display:flex;width:max-content;max-width:100%;gap:2px;margin:0 0 14px;padding:3px;border:1px solid var(--line);border-radius:999px;background:var(--panel)}
+.media-switch button{min-width:64px;min-height:36px;padding:0 16px;border:0;border-radius:999px;background:transparent;color:var(--muted);font:inherit;font-size:14px;font-weight:700;cursor:pointer}
+.media-switch button.selected{background:var(--lilac);color:#1c1b1f}
+body.light .media-switch button.selected{color:#fff}
+#homeView{position:relative}
+#homeView>.media-switch{position:absolute;z-index:6;top:calc(var(--ott-head) + 14px);left:var(--ott-gutter);border-color:#ffffff30;background:#141414b3;backdrop-filter:blur(10px)}
+#homeView>.media-switch button:not(.selected){color:#ffffffd9}
+/* The notice over the picture goes under the switch. */
+#homeView .source-notice{top:calc(var(--ott-head) + 66px)!important}
+
+.read-icon{display:inline-grid;place-items:center}
+.read-icon svg,.reader svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#readView .library-tabs button{border-radius:0;margin-bottom:-1px}
+.read-note{margin:10px 0;color:var(--muted);font-size:14px;line-height:1.6}
+.danger-text{color:#e5757f!important}
+.read-section{margin:0 0 28px;min-width:0}
+.read-section-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 10px}
+.read-section-head h2{margin:0;font-size:18px}
+.read-rail{display:flex;gap:12px;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;padding-bottom:4px}
+.read-rail::-webkit-scrollbar{display:none}
+.read-rail>.read-card{flex:none;width:clamp(108px,12vw,156px)}
+.read-rail>:is(.read-error,.read-note){flex:1}
+.read-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(clamp(100px,11vw,156px),1fr));gap:18px 12px}
+.read-card{position:relative;display:block;min-width:0;padding:0;border:0;background:none;color:var(--text);font:inherit;text-align:left;cursor:pointer}
+.read-card b{display:-webkit-box;margin:8px 1px 2px;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;font-size:13.5px;font-weight:600;line-height:1.4}
+.read-card small{display:block;overflow:hidden;margin:0 1px;color:var(--muted);font-size:12px;text-overflow:ellipsis;white-space:nowrap}
+.read-card:focus-visible{outline:2px solid var(--lilac);outline-offset:4px;border-radius:var(--ott-radius)}
+.read-cover{position:relative;display:grid;place-items:center;aspect-ratio:2/3;overflow:hidden;border-radius:var(--ott-radius);background:var(--panel2)}
+.read-cover span{padding:10px;color:var(--muted);font-size:12px;line-height:1.4;text-align:center;overflow-wrap:anywhere}
+.read-cover img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0}
+.read-cover img.shown{opacity:1}
+.read-cover:has(img.shown) span{visibility:hidden}
+.read-badge{position:absolute;top:6px;right:6px;display:grid;place-items:center;width:24px;height:24px;border-radius:50%;background:#000a;color:var(--rose);font-size:13px;font-style:normal}
+.read-skeleton .read-cover{animation:read-pulse 1.4s ease-in-out infinite}
+@keyframes read-pulse{50%{opacity:.5}}
+@media(prefers-reduced-motion:reduce){.read-skeleton .read-cover{animation:none}}
+.read-error{padding:14px 0}
+.read-error p{margin:0 0 10px;color:var(--muted);font-size:14px;line-height:1.55;overflow-wrap:anywhere}
+.read-error-actions{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.read-error-actions button,.read-foot button{min-height:42px;padding:0 16px}
+.read-empty{max-width:520px;margin:0 auto;padding:48px 8px;text-align:center}
+.read-empty h2{margin:0 0 8px;font-size:20px}
+.read-empty p{margin:0 0 18px;color:var(--muted);line-height:1.6}
+.read-empty .read-error-actions{justify-content:center}
+.read-foot{margin:0 0 16px}
+.read-status{min-height:8px}
+#readView .load-more{display:block;min-height:44px;margin:20px auto;padding:0 24px}
+#readView [hidden],.read-sheet [hidden],.reader [hidden]{display:none!important}
+
+.read-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 14px}
+.read-tools>.ghost{min-height:38px;padding:0 14px}
+#readView select,#readDetail select,.read-sheet select,.ext-filters select,.ext-filters input,.read-filters input,.read-sheet input:not([type=checkbox]),.reader-sheet select{min-width:0;max-width:100%;min-height:42px;padding:0 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);color:var(--text);font:inherit;font-size:14px}
+.read-source{flex:1 1 180px}
+.read-search{display:flex;gap:8px;margin:0 0 20px}
+.read-search input{flex:1;min-width:0;min-height:46px;padding:0 14px;border:1px solid var(--line);border-radius:10px;background:var(--panel2);color:var(--text);font:inherit;font-size:16px}
+.read-search button{min-height:46px;padding:0 18px}
+.read-filter-panel{margin:0 0 18px;padding:14px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+.read-filters{display:grid;gap:12px}
+.read-filters label{display:grid;gap:6px;color:var(--muted);font-size:13px}
+.read-filters summary{padding:8px 0;cursor:pointer;font-weight:600}
+.read-filters hr{width:100%;border:0;border-top:1px solid var(--line)}
+.read-sort{display:flex;align-items:end;gap:8px}
+.read-sort label{flex:1}
+.read-tags{display:flex;flex-wrap:wrap;gap:6px}
+.read-tag{min-height:36px;padding:0 12px;border:1px solid var(--line);border-radius:999px;background:transparent;color:var(--text);font:inherit;font-size:13px;cursor:pointer}
+.read-tag[data-state=in]{border-color:var(--lilac);background:color-mix(in srgb,var(--lilac) 26%,transparent)}
+.read-tag[data-state=out]{border-color:#e5757f;text-decoration:line-through}
+
+.read-list{display:grid;gap:8px}
+.read-row{display:flex;align-items:center;gap:8px;padding:8px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+.read-row-main{display:flex;flex:1;align-items:center;gap:12px;min-width:0;padding:0;border:0;background:none;color:var(--text);font:inherit;text-align:left;cursor:pointer}
+.read-row.read-row-main{padding:12px;border:1px solid var(--line);background:var(--panel2)}
+.read-row.read-row-main[aria-pressed=true]{border-color:var(--lilac)}
+.read-row .read-cover{flex:none;width:46px}
+.read-row-main>span{display:grid;gap:3px;min-width:0}
+.read-row-main b{overflow:hidden;font-size:14.5px;text-overflow:ellipsis;white-space:nowrap}
+.read-row-main small{overflow:hidden;color:var(--muted);font-size:12px;text-overflow:ellipsis;white-space:nowrap}
+.read-row>.text-btn{min-height:44px;padding:0 10px}
+.read-download-group{border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:0 12px}
+.read-download-group summary{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:52px;cursor:pointer;list-style:none}
+.read-download-group summary b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.read-download-group summary small{flex:none;color:var(--muted)}
+.read-download{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;padding:8px 0;border-top:1px solid var(--line);font-size:14px}
+.read-download span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.read-download small{grid-row:2;color:var(--muted);overflow-wrap:anywhere}
+.read-download button{grid-column:2;grid-row:1/3;min-height:40px;padding:0 10px}
+
+/* 작품 화면 */
+dialog.read-detail{width:min(860px,96vw);max-width:none;height:min(92dvh,1000px);max-height:none;padding:0;overflow:hidden;border:0;border-radius:12px;background:var(--ott-surface);color:var(--text)}
+.read-detail .dialog-close{position:absolute;z-index:3;top:10px;right:10px;display:grid;place-items:center;width:42px;height:42px;padding:0;border:0;border-radius:50%;background:color-mix(in srgb,var(--panel2) 88%,transparent);color:var(--text)}
+.read-detail-body{height:100%;padding:28px 24px 40px;overflow-y:auto;overscroll-behavior:contain}
+.read-hero{display:grid;grid-template-columns:minmax(96px,170px) minmax(0,1fr);align-items:end;gap:18px;margin:0 0 14px}
+.read-hero h1{margin:0 44px 6px 0;font-size:clamp(20px,4vw,30px);line-height:1.3;overflow-wrap:anywhere}
+.read-hero p{margin:0 0 12px;color:var(--muted);font-size:13.5px;line-height:1.5}
+.read-actions{display:flex;flex-wrap:wrap;gap:8px}
+.read-actions button{min-height:44px;padding:0 16px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.read-more-actions{margin:0 0 10px}
+.read-more-actions button{padding:0 10px 0 0}
+.read-stale{margin:0 0 12px;padding:10px 14px;border:1px solid var(--line);border-radius:10px;background:var(--panel2)}
+.read-stale p{margin:0;font-size:13.5px}
+.read-genres{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
+.read-genres span{padding:4px 10px;border-radius:999px;background:var(--panel2);color:var(--muted);font-size:12.5px}
+.read-description{margin:0 0 20px}
+.read-description summary{padding:8px 0;cursor:pointer;font-weight:600}
+.read-description p{margin:0;color:var(--muted);font-size:14px;line-height:1.7;white-space:pre-line;overflow-wrap:anywhere}
+.read-chapters{display:grid;gap:4px}
+.read-chapter{display:grid;gap:3px;min-height:52px;align-content:center;padding:8px 12px;border:1px solid transparent;border-radius:8px;background:var(--panel2);color:var(--text);font:inherit;text-align:left;cursor:pointer}
+.read-chapter span{overflow:hidden;font-size:14.5px;text-overflow:ellipsis;white-space:nowrap}
+.read-chapter small{color:var(--muted);font-size:12px}
+.read-chapter.done span{color:var(--muted)}
+.read-chapter[aria-pressed=true]{border-color:var(--lilac);background:color-mix(in srgb,var(--lilac) 20%,var(--panel2))}
+.read-picked{position:sticky;z-index:2;top:-28px;display:flex;flex-wrap:wrap;align-items:center;gap:2px;margin:0 0 8px;padding:6px 10px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+.read-picked span{margin-right:auto;font-size:13.5px;font-weight:700}
+.read-picked button{min-height:42px;padding:0 8px}
+.read-tail{height:1px}
+.read-toast{position:fixed;z-index:20;left:50%;bottom:calc(28px + env(safe-area-inset-bottom,0px));width:max-content;max-width:calc(100vw - 40px);padding:12px 18px;transform:translateX(-50%);border-radius:8px;background:#312d33;color:#fff;font-size:14px;line-height:1.45;box-shadow:0 6px 20px #0005;pointer-events:none}
+dialog.read-sheet{width:min(520px,94vw);max-height:86dvh;padding:20px;overflow-y:auto;border:1px solid var(--line);border-radius:14px;background:var(--panel);color:var(--text)}
+.read-sheet h2{margin:0 0 14px;font-size:18px}
+.read-prefs{display:grid;gap:14px}
+.read-pref{display:flex;align-items:center;justify-content:space-between;gap:14px}
+.read-pref.column{flex-direction:column;align-items:stretch;gap:8px}
+.read-pref span{display:grid;gap:3px;min-width:0}
+.read-pref small{color:var(--muted);font-size:12.5px;line-height:1.5;overflow-wrap:anywhere}
+
+/* 설정 > 확장 */
+#extensionSettings .setting-block{display:block}
+#extensionSettings .setting-block>b{display:block;margin:0 0 10px}
+.ext-row{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line)}
+.ext-row>span:not(.ext-icon){display:grid;flex:1;gap:3px;min-width:0}
+.ext-row b,.ext-row small{overflow-wrap:anywhere}
+.ext-row small{color:var(--muted);font-size:12.5px}
+.ext-row>button{flex:none;min-height:42px;padding:0 10px}
+.ext-row.unsupported{opacity:.55}
+.ext-row.unsupported>small{flex:none;max-width:40%}
+.ext-icon{display:grid;flex:none;place-items:center;width:36px;height:36px;border-radius:9px;background:color-mix(in srgb,var(--lilac) 28%,var(--panel2));font-weight:800}
+.ext-filters{display:flex;flex-wrap:wrap;gap:8px}
+.ext-filters input{flex:1 1 100%}
+.ext-filters select{flex:1}
+.ext-nsfw{display:flex;align-items:center;gap:6px;min-height:42px;color:var(--muted);font-size:13.5px}
+.ext-list>.ghost{width:100%;min-height:44px}
+
+/* 리더 */
+dialog.reader{position:fixed;inset:0!important;width:100vw;max-width:none;height:100dvh;max-height:none;margin:0;padding:0;overflow:hidden;border:0;border-radius:0!important;background:#000!important;color:#f0edf6;transform:none!important;box-shadow:none!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+dialog.reader::before,dialog.reader::after{content:none!important}
+.reader-bar{position:absolute;z-index:3;left:0;right:0;display:flex;align-items:center;gap:8px;background:#161518f2;color:#f0edf6;transition:transform .2s,visibility .2s}
+.reader-top{top:0;padding:calc(6px + max(var(--lilac-status-top,0px),env(safe-area-inset-top,0px))) 8px 6px;transform:translateY(-100%);visibility:hidden}
+.reader-bottom{bottom:0;padding:8px 10px calc(8px + env(safe-area-inset-bottom,0px));transform:translateY(100%);visibility:hidden}
+.reader.bars .reader-bar{transform:none;visibility:visible}
+.reader-icon{display:grid;flex:none;place-items:center;width:46px;height:46px;padding:0;border:0;border-radius:50%;background:none;color:inherit}
+.reader-title{display:grid;flex:1;gap:2px;min-width:0}
+.reader-title b,.reader-title small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.reader-title b{font-size:15px}
+.reader-title small{opacity:.7;font-size:12.5px}
+.reader-step{flex:none;min-height:44px;padding:0 10px;border:0;border-radius:8px;background:none;color:inherit;font:inherit;font-size:13.5px;font-weight:600}
+.reader-step:disabled{opacity:.35}
+.reader-seek{display:grid;flex:1;gap:2px;min-width:0;text-align:center}
+.reader input[type=range]{width:100%;height:28px;margin:0;accent-color:#c8a2c8}
+.reader-count{font-size:12.5px;font-variant-numeric:tabular-nums;opacity:.8}
+.reader-note{padding:20px;opacity:.7;text-align:center}
+.reader .read-error{display:grid;place-items:center;align-content:center;min-height:100%;padding:24px;text-align:center}
+.reader .ghost{border-color:#ffffff40;color:inherit}
+.reader-sheet{position:absolute;z-index:4;right:0;bottom:0;left:0;max-height:70%;padding:18px 18px calc(18px + env(safe-area-inset-bottom,0px));overflow-y:auto;border-radius:16px 16px 0 0;background:#1e1c21;color:#f0edf6;box-shadow:0 -12px 40px #0008;--panel2:#2b282f;--text:#f0edf6;--line:#48434d}
+.reader-sheet>b{display:block;margin:14px 0 8px;font-size:13.5px}
+.reader-sheet>b:first-child{margin-top:0}
+.reader-sheet>select{width:100%}
+.reader-choices{display:flex;flex-wrap:wrap;gap:6px}
+.reader-choices button{flex:1 1 0;min-width:max-content;min-height:42px;padding:6px 12px;border:1px solid #ffffff2e;border-radius:10px;background:none;color:inherit;font:inherit;font-size:13.5px;font-weight:600}
+.reader-choices button small{display:block;margin-top:2px;font-size:11.5px;font-weight:400;opacity:.7}
+.reader-choices button.selected{border-color:#c8a2c8;background:#c8a2c838}
+.reader-check,.reader-range{display:flex;align-items:center;gap:12px;min-height:44px;font-size:14px}
+.reader-check{justify-content:space-between;margin-top:8px}
+.reader-range span{flex:none;width:68px}
+.reader-range output{flex:none;width:32px;text-align:right;font-variant-numeric:tabular-nums}
+@media(min-width:700px){.reader-sheet{right:16px;bottom:16px;left:auto;width:400px;border-radius:16px}}
+
+.manga-stage{position:absolute;inset:0;overflow:hidden;outline:0;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.manga-stage.webtoon{overflow:auto;overscroll-behavior:contain;touch-action:pan-x pan-y;scrollbar-width:none}
+.manga-stage.webtoon::-webkit-scrollbar{display:none}
+.manga-roll{width:100%}
+.webtoon .manga-page{position:relative;width:100%;max-width:min(100%,900px);margin:0 auto;aspect-ratio:var(--shape,.7)}
+.webtoon.zoomed .manga-page{max-width:none}
+.webtoon.gaps .manga-page{margin-bottom:12px}
+.manga-page img{display:block;width:100%;height:100%;-webkit-user-drag:none}
+.manga-page.waiting::before{content:"";position:absolute;top:50%;left:50%;width:30px;height:30px;margin:-15px;border:3px solid #ffffff30;border-top-color:#c8a2c8;border-radius:50%;animation:manga-spin .9s linear infinite}
+@keyframes manga-spin{to{transform:rotate(1turn)}}
+:is(.ltr,.rtl)>:is(.manga-page,.manga-end){position:absolute;inset:0;display:grid;place-items:center;overflow:hidden;transition:transform .22s ease-out}
+.manga-stage:is(.ltr,.rtl){touch-action:none}
+:is(.ltr,.rtl) .manga-page img{width:auto;max-width:100%;height:auto;max-height:100%;min-height:0;object-fit:contain}
+.manga-end{display:grid;place-items:center;align-content:center;gap:12px;min-height:60vh;padding:24px;text-align:center}
+.manga-end p{margin:0}
+.manga-end button,.novel-end button{min-height:46px;max-width:100%;padding:0 18px}
+.manga-failed{position:absolute;inset:0;display:grid;place-items:center;align-content:center;gap:8px;font-size:14px}
+.manga-failed button{min-height:42px;padding:0 16px}
+
+.novel-reader[data-theme]{background:var(--paper)!important;color:var(--ink)}
+.novel-reader[data-theme=light]{--paper:#fbfafc;--ink:#26232a}
+.novel-reader[data-theme=sepia]{--paper:#f3e9d6;--ink:#46382a}
+.novel-reader[data-theme=dark]{--paper:#19181b;--ink:#d5d1da}
+.novel-reader[data-theme=amoled]{--paper:#000;--ink:#b9b5be}
+.novel-stage{position:absolute;inset:0;overflow-y:auto;overscroll-behavior:contain;outline:0;font-family:Pretendard,"Noto Sans KR",sans-serif;scrollbar-width:none}
+.novel-stage::-webkit-scrollbar{display:none}
+.novel-text{box-sizing:border-box;max-width:820px;margin:0 auto;padding:calc(66px + max(var(--lilac-status-top,0px),env(safe-area-inset-top,0px))) var(--novel-margin) 60px;font-size:var(--novel-size);line-height:var(--novel-line);overflow-wrap:anywhere;word-break:keep-all;-webkit-user-select:text;user-select:text}
+.novel-text :is(p,h1,h2,h3,h4,h5,h6,pre,ul,ol,blockquote){margin:0 0 var(--novel-gap)}
+.novel-text :is(h1,h2,h3){font-size:1.3em;line-height:1.5}
+.novel-text pre{white-space:pre-wrap;font:inherit}
+.novel-text blockquote{padding-left:1em;border-left:3px solid color-mix(in srgb,currentColor 30%,transparent)}
+.novel-text img{display:block;max-width:100%;max-height:85dvh;margin:0 auto}
+.novel-text .novel-tr{display:none}
+.novel-text[data-view=translated] .has-tr{display:none}
+.novel-text:is([data-view=translated],[data-view=both]) .novel-tr{display:block}
+.novel-text[data-view=both] .has-tr{margin-bottom:.2em;font-size:.86em;opacity:.62}
+.novel-end{display:grid;justify-items:center;gap:12px;padding:40px 0 30px;text-align:center;break-inside:avoid}
+.novel-end p{margin:0}
+.novel-stage.paged{overflow:hidden;touch-action:none}
+.paged .novel-text{max-width:none;height:100%;margin:0;padding-bottom:36px;column-fill:auto;transition:transform .2s ease-out}
+.paged .novel-text img{max-height:70dvh}
+.novel-bottom{flex-direction:column;align-items:stretch}
+.novel-steps{display:flex;align-items:center;gap:8px}
+.novel-work{position:absolute;z-index:3;left:50%;bottom:calc(20px + env(safe-area-inset-bottom,0px));padding:8px 14px;transform:translateX(-50%);border-radius:999px;background:#161518f2;color:#f0edf6;font-size:13px;pointer-events:none}
+.reader.bars .novel-work{bottom:calc(136px + env(safe-area-inset-bottom,0px))}
+@media(prefers-reduced-motion:reduce){.reader-bar,.paged .novel-text,:is(.ltr,.rtl)>:is(.manga-page,.manga-end){transition:none}}
+
+@media(max-width:860px){
+  dialog.read-detail{width:100vw;height:calc(100dvh - var(--lilac-status-top,0px));margin:0;border-radius:0!important}
+  .read-detail-body{padding:18px 16px 32px}
+  .read-picked{top:-18px}
+  .read-hero{grid-template-columns:104px minmax(0,1fr);gap:14px}
+  .read-hero .read-actions .primary{flex:1 1 100%}
+}
+
+/* On the phone (android-mobile.css): the home's picture goes up under the status bar, the switch does not. */
+html.android #homeView>.media-switch{top:calc(12px + var(--ott-head,0px) + var(--status-top,0px))}
+html.android body #homeView .source-notice{top:calc(66px + var(--ott-head,0px) + var(--status-top,0px))!important}
+html.android dialog.reader[open]{top:0!important}

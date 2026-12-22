@@ -263,6 +263,7 @@ async fn serve(config: Config, listener: std::net::TcpListener, port: u16) {
     }
     crate::ipc::subtitles::clean_later(app.clone());
     crate::ipc::downloads::start(&app);
+    crate::read::start(&app);
     crate::ipc::update::start(&app);
     let router = axum::Router::new().fallback(handle).with_state(app);
     if let Err(error) = axum::serve(listener, router).await {
@@ -458,6 +459,7 @@ async fn handle(State(app): State<Arc<App>>, request: Request) -> Response<Body>
             }
             return serve_file(&headers, &file).await;
         }
+        "/__lilac_media" => return crate::read::media_proxy::serve(&app, &headers, &query).await,
         "/__lilac_stream" => return app.streams.handle(&method, &headers, &query, app.port).await,
         "/__lilac_ech" => return ech_proxy(&app, &headers, &query).await,
         "/" | "/index.html" => return index_html(&app).await,
@@ -733,6 +735,7 @@ async fn device(app: &App, raw: &[u8]) -> Response<Body> {
         "brightness" => "/window/brightness",
         "volume" => "/window/volume",
         "keep-screen-on" => "/window/keep-screen-on",
+        "reader" => "/window/reader",
         _ => {
             return Response::builder()
                 .status(StatusCode::BAD_REQUEST)

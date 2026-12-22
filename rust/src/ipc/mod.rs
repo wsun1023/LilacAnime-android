@@ -8,7 +8,7 @@
 pub mod anilist_auth;
 pub mod downloads;
 pub mod dpi;
-mod files;
+pub(crate) mod files;
 mod fontlib;
 mod jikan;
 pub mod meta;
@@ -62,6 +62,10 @@ pub struct State {
     pub subfind: subfind::State,
     /// Chromecast 전송: the LAN gateway while casting.
     pub cast: crate::cast_gateway::CastState,
+    /// 만화·소설 확장: their engines, cookies and settings.
+    pub ext: crate::ext::State,
+    /// 만화·소설: what is read, its pictures, downloads and translations.
+    pub read: crate::read::State,
 }
 
 pub type Answer = Result<Value, String>;
@@ -93,6 +97,12 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
     }
     if channel.starts_with("localai:") || matches!(channel, "gemini:get" | "gemini:set" | "translation:default-rules" | "subtitle:translate" | "subtitle:prepare" | "subtitle:cancel" | "subtitle:jump") {
         return translate::call(app, channel, args).await;
+    }
+    if channel.starts_with("read:") {
+        return crate::read::call(app, channel, args).await;
+    }
+    if channel.starts_with("ext:") {
+        return crate::ext::call(app, channel, args).await;
     }
     if channel.starts_with("update:") {
         return update::call(app, channel, args).await;

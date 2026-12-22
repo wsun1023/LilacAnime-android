@@ -29,6 +29,10 @@ class NativeBridgeServer private constructor() {
         fun onOpenExternal(url: String)
         fun onOpenPath(path: String)
         fun onFullscreen(enabled: Boolean)
+        /** 만화·소설 리더: 화면을 돌리지 않고 시스템 바만 숨긴다. */
+        fun onReader(enabled: Boolean)
+        /** 확장의 사이트를 화면에 띄워 사용자가 직접 인증하게 하고, 그 사이트의 쿠키를 준다. */
+        fun onVerify(url: String, userAgent: String): JSONObject
         fun onTheme(light: Boolean)
         fun onBrightness(value: Float?): Float
         fun onVolume(value: Float?): Float
@@ -321,6 +325,12 @@ class NativeBridgeServer private constructor() {
                     delegate?.onFullscreen(body.optBoolean("enabled", false))
                     JSONObject().put("ok", true)
                 }
+                "/window/reader" -> {
+                    delegate?.onReader(body.optBoolean("enabled", false))
+                    JSONObject().put("ok", true)
+                }
+                "/webview/verify" -> delegate?.onVerify(body.optString("url"), body.optString("userAgent"))
+                    ?: JSONObject().put("error", "앱이 준비되지 않았어요.")
                 "/window/theme" -> {
                     delegate?.onTheme(body.optBoolean("light", false))
                     JSONObject().put("ok", true)

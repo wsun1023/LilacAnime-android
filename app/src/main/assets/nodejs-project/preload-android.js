@@ -261,6 +261,46 @@
     updateNotes: () => invoke('update:notes'),
     openExternal: (url) => invoke('open:external', url),
     saveScreenshot: (request) => invoke('player:screenshot', request),
+    // 만화·소설 (rust/src/read, rust/src/ext). A work is {ext, url, title, coverUrl, media}; a file's ext is "local".
+    extRepos: () => invoke('ext:repos'),
+    extRepoAdd: (url) => invoke('ext:repo-add', url),
+    extRepoRemove: (url) => invoke('ext:repo-remove', url),
+    extRepoRefresh: (url) => invoke('ext:repo-refresh', url || ''),
+    extCatalog: () => invoke('ext:catalog'),
+    extInstalled: () => invoke('ext:installed'),
+    extInstall: (id, repo) => invoke('ext:install', id, repo || ''),
+    extUninstall: (id) => invoke('ext:uninstall', id),
+    extToggle: (id, on) => invoke('ext:toggle', id, Boolean(on)),
+    extPrefs: (id) => invoke('ext:prefs-get', id),
+    setExtPref: (id, key, value) => invoke('ext:prefs-set', id, key, value),
+    extVerify: (url) => invoke('ext:verify', url),
+    readPopular: (ext, page, filters) => invoke('read:popular', ext, page, filters || null),
+    readLatest: (ext, page, filters) => invoke('read:latest', ext, page, filters || null),
+    readSearch: (ext, query, page, filters) => invoke('read:search', ext, query, page, filters || null),
+    readFilters: (ext) => invoke('read:filters', ext),
+    readDetail: (work) => invoke('read:detail', work),
+    readPages: (work, chapter) => invoke('read:pages', work, chapter),
+    readChapter: (work, chapter, name) => invoke('read:chapter', work, chapter, name || ''),
+    readImport: () => invoke('read:local-import'),
+    readLocalRemove: (id) => invoke('read:local-remove', id),
+    readLibrary: () => invoke('read:library'),
+    readHistory: () => invoke('read:history'),
+    readHistoryRemove: (id) => invoke('read:history-remove', id),
+    readFavorite: (work, on) => invoke('read:favorite', work, Boolean(on)),
+    readProgress: (work, at) => invoke('read:progress', work, at),
+    readMark: (work, chapters, done) => invoke('read:mark', work, chapters, Boolean(done)),
+    readAnilistLink: (work, id) => invoke('read:anilist-link', work, id || null),
+    readDownloads: () => invoke('read:download-list'),
+    readDownload: (work, chapters) => invoke('read:download-start', work, chapters),
+    readDownloadCancel: (id, chapters) => invoke('read:download-cancel', id, chapters || []),
+    readDownloadDelete: (id, chapters) => invoke('read:download-delete', id, chapters || []),
+    onReadDownload: (callback) => addListener('read:download-progress', callback),
+    readTranslate: (work, chapter, name, options) => invoke('read:translate-start', work, chapter, name || '', options || {}),
+    readTranslateCancel: (work, chapter) => invoke('read:translate-cancel', work, chapter),
+    readTranslation: (work, chapter) => invoke('read:translate-get', work, chapter),
+    readTranslateClear: (work, chapter) => invoke('read:translate-clear', work, chapter || ''),
+    onReadTranslate: (callback) => addListener('read:translate-progress', callback),
+    anilistSearchManga: (query) => invoke('anilist:search-manga', query),
     syncStatus: () => invoke('device-sync:status'),
     syncConnect: (server, password) => invoke('device-sync:connect', server, password),
     syncDisconnect: () => invoke('device-sync:disconnect'),
@@ -286,12 +326,16 @@
     resetBrightness: () => window.__lilacDevice.call('brightness', { value: -1 }),
     getVolume: () => window.__lilacDevice.call('volume', {}),
     setVolume: (value) => window.__lilacDevice.call('volume', { value }),
+    setReader: (enabled) => window.__lilacDevice.call('reader', { enabled: Boolean(enabled) }),
     setKeepScreenOn: (enabled) => window.__lilacDevice.call('keep-screen-on', { enabled: Boolean(enabled) })
   };
 
   window.__lilacAndroidBack = function () {
     const dialogs = document.querySelectorAll('dialog[open]');
     if (dialogs.length) {
+      // A reader's own settings sheet closes before the reader does.
+      const sheet = dialogs[dialogs.length - 1].querySelector('.reader-sheet:not([hidden])');
+      if (sheet) { sheet.hidden = true; return true; }
       dialogs[dialogs.length - 1].close();
       return true;
     }
@@ -319,7 +363,10 @@
       }
     }
     if (typeof window.closeSettingsDetail === 'function' && window.closeSettingsDetail()) return true;
+    // 만화·소설: their other pages go back to their home; from there, as on 애니's home, out of the app.
+    if (window.LilacReading?.back()) return true;
     const activeView = document.querySelector('.view.active');
+    if (activeView?.id === 'readView') return false;
     if (activeView && activeView.id !== 'homeView') {
       const homeNav = document.querySelector('.nav[data-view="home"]');
       if (homeNav) {

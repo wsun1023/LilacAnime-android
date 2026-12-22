@@ -24,6 +24,16 @@ const HYDROGEN_PROMPT_VERSION: &str = "prompt-hydrogen-1";
 const FLASH_38_PROMPT_VERSION: &str = "prompt-flash38-1";
 const LOCAL_PROMPT_VERSION: &str = "local-4";
 const CANCELED: &str = "번역을 취소했습니다.";
+/// A novel's paragraphs (read/translate.rs) in place of the subtitle rules.
+const NOVEL_RULES: &str = "- Translate the novel's paragraphs into natural literary Korean: narration in the plain past form (-었다), dialogue in the speech level (반말 or 존댓말) the speakers' relationship calls for.
+- Keep every sentence and its nuance: do not summarize, shorten, explain or add anything.
+- Spell names, places and terms the same way throughout, transliterated into Hangul the Korean way; never leave kana, Chinese characters or romanized names in the text.
+- Keep quotation marks, ellipses and line breaks as the paragraph has them. A chapter heading stays a heading.";
+
+/// Whether the text is a novel's rather than a subtitle's.
+pub(super) fn is_novel(context: &Value) -> bool {
+    context.get("kind").and_then(Value::as_str) == Some("novel")
+}
 
 /// The user's 번역 프롬프트: `custom` in place of the app's rules, `extra` after them.
 #[derive(Clone, Default)]
@@ -78,17 +88,33 @@ struct Job {
     result: tokio::sync::watch::Receiver<Option<Result<Value, String>>>,
 }
 
+/// A run's news to the one who asked: the player's event, or a novel's ("read:…"), which its reader hears its own way.
+fn tell(app: &App, id: &Value, fields: &Map<String, Value>) {
+    if let Some(novel) = id.as_str().and_then(|i| i.strip_prefix("read:")) {
+        return crate::read::translate::progress(app, novel, fields);
+    }
+    let mut out = Map::new();
+    out.insert("id".into(), id.clone());
+    out.extend(fields.clone());
+    app.send("translate:progress", &Value::Object(out));
+}
+
+/// A translated file's lines: [(the start of its cue in seconds, its text)].
+pub(crate) fn cue_lines(file: &Path) -> Vec<(f64, String)> {
+    parse_vtt(&std::fs::read_to_string(file).unwrap_or_default()).iter().map(|c| (seconds(&c.timing), plain(&c.text))).collect()
+}
+
+/// A text as a cue that reads back as the same (cue_lines).
+pub(crate) fn cue_text(text: &str) -> String {
+    escape_cue(text)
+}
+
 impl Job {
     fn emit(&self, app: &App, value: Value) {
         let listeners = self.listeners.lock().clone();
         for listener in listeners {
-            if let Some(id) = &listener.event {
-                let mut out = Map::new();
-                out.insert("id".into(), id.clone());
-                if let Value::Object(fields) = &value {
-                    out.extend(fields.clone());
-                }
-                app.send("translate:progress", &Value::Object(out));
+            if let (Some(id), Value::Object(fields)) = (&listener.event, &value) {
+                tell(app, id, fields);
             }
         }
     }
@@ -485,8 +511,13 @@ async fn translate_once(app: &Arc<App>, o: Options, job: &Arc<Job>) -> Result<Va
         crate::ipc::subfile::ass_to_vtt(app, &ass);
     }
     let source = String::from_utf8_lossy(&std::fs::read(&o.file).map_err(|e| e.to_string())?).into_owned();
-    let rules = Rules { extra: js_string(settings.get("promptExtra")), custom: js_string(settings.get("promptRules")) };
-    let drop_captions = settings.get("dropCaptions") == Some(&json!(true));
+    let novel = is_novel(&o.context);
+    let mut rules = Rules { extra: js_string(settings.get("promptExtra")), custom: js_string(settings.get("promptRules")) };
+    if novel && rules.custom.is_empty() {
+        rules.custom = NOVEL_RULES.into();
+    }
+    // (A novel has no captions; what stands in brackets is its text.)
+    let drop_captions = !novel && settings.get("dropCaptions") == Some(&json!(true));
     let hash_of = |name: &str| {
         let rules_part = if name != "deepl" && (!rules.extra.is_empty() || !rules.custom.is_empty()) { format!("+rules:{}", json!([rules.extra, rules.custom])) } else { String::new() };
         sha1_hex(format!("{}\n{}{}{rules_part}\n{source}", model_of(name), version(name), if drop_captions { "+drop-captions-1" } else { "" }).as_bytes())[..20].to_string()
@@ -902,10 +933,7 @@ pub async fn translate_with_kind(app: &Arc<App>, mut o: Options, id: Option<f64>
     job.listeners.lock().push(listener.clone());
     let done = job.control.done.lock().as_ref().map(|f| f()).unwrap_or_default();
     if !done.is_empty() && listener.event.is_some() {
-        let mut out = Map::new();
-        out.insert("id".into(), listener.event.clone().unwrap_or(Value::Null));
-        out.insert("lines".into(), Value::Array(done));
-        app.send("translate:progress", &Value::Object(out));
+        tell(app, listener.event.as_ref().unwrap_or(&Value::Null), &Map::from_iter([("lines".to_string(), Value::Array(done))]));
     }
     if joined && playing != 0.0 && !playing.is_nan() {
         if let Some(jump) = job.control.jump.lock().as_ref() {
@@ -969,7 +997,7 @@ fn jump(app: &App, id: Option<f64>, seconds: f64) {
     }
 }
 
-fn cancel(app: &App, id: Option<f64>) {
+pub(crate) fn cancel(app: &App, id: Option<f64>) {
     let mut matched = false;
     let jobs: Vec<Arc<Job>> = state(app).running.lock().values().cloned().collect();
     for job in jobs {

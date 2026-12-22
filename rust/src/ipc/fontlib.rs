@@ -290,7 +290,7 @@ impl Library {
                 let names = self.names(lib);
                 let label = self.labels.get(lib).and_then(Value::as_str).filter(|l| !l.is_empty()).map(str::to_string);
                 let name = label.or_else(|| names.first().cloned()).unwrap_or_else(|| lib.clone());
-                Some(json!({ "id": lib, "name": name, "names": names, "size": size }))
+                Some(json!({ "id": lib, "name": name, "names": names, "size": size, "url": file_url(&self.dir.join(lib).to_string_lossy()) }))
             })
             .collect();
         fonts.sort_by_key(|f| f["name"].as_str().unwrap_or("").to_lowercase());

@@ -32,6 +32,7 @@ unicode-normalization = "0.1"
 regex = "1"
 indexmap = "2"
 scraper = "0.29.0"
+ego-tree = "0.11"
 flate2 = "1.1.11"
 encoding_rs = "0.8"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -46,6 +47,14 @@ http-body-util = "0.1"
 parking_lot = "0.12"
 sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["bzip2", "ppmd"] }
 rar-rs = "0.19"
+rquickjs = { version = "0.15", default-features = false, features = ["std"] }
+ammonia = "4.2"
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
+roxmltree = "0.21"
+aes = "0.9"
+cbc = { version = "0.2", features = ["alloc"] }
+md-5 = "0.11"
+sha2 = "0.11"
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.14"
@@ -61,3 +70,10 @@ codegen-units = 1
 # Unwind in release so IPC/scraper panics are caught by catch_unwind instead of aborting the Android app & Cast stream.
 panic = "unwind"
 strip = true
+
+# rquickjs-sys ships no bindings for aarch64-linux-android, and its `bindgen` feature would make every PC and CI that
+# builds the app need libclang. vendor/rquickjs-sys is version 0.15.0 as published, less the files no target of ours
+# uses, plus src/bindings/aarch64-linux-android.rs: a copy of aarch64-unknown-linux-gnu.rs (the glibc and musl ones are
+# identical, i.e. they depend only on the LP64 ABI, which Android's arm64 shares).
+[patch.crates-io]
+rquickjs-sys = { path = "vendor/rquickjs-sys" }

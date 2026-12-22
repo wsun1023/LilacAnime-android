@@ -211,9 +211,10 @@ pub(crate) fn system(context: &Value, rules: &Rules, wrapped: bool, kind: super:
     let original = field(context, "originalTitle");
     let genres: Vec<String> = context.get("genres").and_then(Value::as_array).map(|g| g.iter().map(|x| js_string(Some(x))).collect()).unwrap_or_default();
     let synopsis = field(context, "synopsis");
+    let novel = super::run::is_novel(context);
     let mut parts: Vec<String> = vec![
-        "You are an experienced Korean subtitle translator for anime, working to the standard of a good Korean fansub team.".into(),
-        if title.is_empty() && original.is_empty() { String::new() } else { format!("Anime: {}", [title, original].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" / ")) },
+        if novel { "You are an experienced translator of web novels and light novels into Korean, working to the standard of a published translation." } else { "You are an experienced Korean subtitle translator for anime, working to the standard of a good Korean fansub team." }.into(),
+        if title.is_empty() && original.is_empty() { String::new() } else { format!("{}: {}", if novel { "Novel" } else { "Anime" }, [title, original].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" / ")) },
         if genres.is_empty() { String::new() } else { format!("Genres: {}", genres.join(", ")) },
         if synopsis.is_empty() { String::new() } else { format!("Story: {synopsis}") },
         if characters.is_empty() { String::new() } else { format!("Main characters (original / romanized → Korean spelling, gender). Use these spellings every time; family name first, and a given name used alone is the last part:\n{}", characters.iter().map(line).collect::<Vec<_>>().join("\n")) },
@@ -230,6 +231,12 @@ pub(crate) fn system(context: &Value, rules: &Rules, wrapped: bool, kind: super:
             kind.rules().to_string()
         },
     ];
+    if novel {
+        // The lines are paragraphs, in the order they are read.
+        for part in &mut parts[..11] {
+            *part = part.replace("one subtitle line each, in playback order. The source is usually Japanese, sometimes English.", "one paragraph each, in reading order. The source is a novel in English, Japanese, Chinese or another language.").replace("t = the Korean subtitle", "t = the Korean paragraph").replace("A sentence can run over several lines: translate it so the lines read naturally one after another, but keep each part on its own line.", "The paragraphs follow one another: translate each with the ones around it in mind.");
+        }
+    }
     if !rules.extra.is_empty() {
         parts.extend([String::new(), "ADDITIONAL RULES FROM THE USER (follow these first where they differ from the rules above)".into(), rules.extra.clone()]);
     }
@@ -657,11 +664,12 @@ pub async fn translate_cloud<'a>(app: &App, job: CloudJob<'a>) -> Result<(), Api
     let take = || {
         let mut s = state.lock();
         let pool: Vec<&Line> = if s.rush { s.sent.iter().filter(|i| !done(**i)).map(|i| by_i[i]).collect() } else { s.left.iter().map(|i| by_i[i]).collect() };
-        let most = if s.small > 0 { cloud.lines } else { cloud.lines.min(40) };
+        // A novel's lines are whole paragraphs: fewer at once, so a request does not run long.
+        let (most, chars) = if super::run::is_novel(context) { (cloud.lines.min(25), cloud.chars.min(3500)) } else { (if s.small > 0 { cloud.lines } else { cloud.lines.min(40) }, cloud.chars) };
         let (mut group, mut size) = (Vec::new(), 0usize);
         for line in order(pool) {
             let length = line.text.encode_utf16().count();
-            if !group.is_empty() && (group.len() >= most || size + length > cloud.chars) {
+            if !group.is_empty() && (group.len() >= most || size + length > chars) {
                 break;
             }
             group.push(line);
@@ -1002,6 +1010,8 @@ mod tests {
         assert!(super::system(&context, &rules, false, PromptKind::Hydrogen).contains(HYDROGEN_TRANSLATION_RULES.trim()));
         assert!(super::system(&context, &rules, false, PromptKind::Flash38).contains(FLASH_38_TRANSLATION_RULES.trim()));
         assert!(super::system(&context, &rules, true, PromptKind::Default).contains(TRANSLATION_RULES));
+        let novel = super::system(&serde_json::json!({ "kind": "novel", "title": "책" }), &Rules { custom: "규칙".into(), ..Default::default() }, true, PromptKind::Default);
+        assert!(novel.contains("Novel: 책") && novel.contains("one paragraph each") && novel.contains("규칙") && !novel.to_lowercase().contains("subtitle"), "{novel}");
         let custom = Rules { custom: "내 규칙".into(), ..Rules::default() };
         let prompt = super::system(&context, &custom, false, PromptKind::Hydrogen);
         assert!(prompt.contains("내 규칙") && !prompt.contains("[화자·관계·말투 고정]"));

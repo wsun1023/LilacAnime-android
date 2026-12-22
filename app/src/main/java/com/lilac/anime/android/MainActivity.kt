@@ -397,6 +397,10 @@ class MainActivity : AppCompatActivity() {
             if (isPlayerFullscreen) {
                 view.setPadding(0, 0, 0, 0)
                 statusBarTopPx = 0
+            } else if (isReaderOpen) {
+                // The pages fill the screen; the reader's own bars keep clear of the cutout (--lilac-status-top).
+                view.setPadding(0, 0, 0, insets.getInsets(WindowInsetsCompat.Type.ime()).bottom)
+                statusBarTopPx = insets.getInsets(WindowInsetsCompat.Type.displayCutout()).top
             } else {
                 val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
                 val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
@@ -477,6 +481,10 @@ class MainActivity : AppCompatActivity() {
             override fun onFullscreen(enabled: Boolean) {
                 runOnUiThread { applyFullscreen(enabled) }
             }
+            override fun onReader(enabled: Boolean) {
+                runOnUiThread { applyReader(enabled) }
+            }
+            override fun onVerify(url: String, userAgent: String): JSONObject = VerifyWebView.run(this@MainActivity, url, userAgent)
             override fun onTheme(light: Boolean) {
                 runOnUiThread { applyTheme(light) }
             }
@@ -671,6 +679,8 @@ class MainActivity : AppCompatActivity() {
     /** elapsedRealtime at onCreate, for the debug log's startup timings. */
     private var createdAt = 0L
     private var isPlayerFullscreen = false
+    /** The manga / novel reader is open: no system bars, the screen turns as the device does. */
+    private var isReaderOpen = false
     /** The theme's background (applyTheme); in the player's fullscreen the window is black instead. */
     private var themeBackground = DARK_BACKGROUND
     private var isVideoKeepScreenOn = false
@@ -744,6 +754,20 @@ class MainActivity : AppCompatActivity() {
         // The padding follows the fullscreen state at once (the insets listener reads isPlayerFullscreen).
         if (::rootLayout.isInitialized) ViewCompat.requestApplyInsets(rootLayout)
         syncKeepScreenOn()
+    }
+
+    private fun applyReader(enabled: Boolean) {
+        DebugLog.d(TAG) { "reader: $enabled" }
+        isReaderOpen = enabled
+        if (isPlayerFullscreen) return
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        if (enabled) {
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+        if (::rootLayout.isInitialized) ViewCompat.requestApplyInsets(rootLayout)
     }
 
     private fun applyTheme(light: Boolean) {
