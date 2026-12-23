@@ -171,6 +171,32 @@ async fn engine(app: &Arc<App>, code: &str) -> runtime::Worker {
     runtime::spawn(app, source, Arc::default()).unwrap()
 }
 
+/// Sources that call Mangayomi's bridge themselves, under its functions (sendMessage is not defined, v0.0.23).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_may_call_send_message_itself() {
+    let (app, _dir) = app("send-message");
+    let site = site(&app, |_, asked| Reply::html(&format!("{}|{}|{}", asked.method, asked.body, asked.headers.to_ascii_lowercase().contains("x-own: 1")))).await;
+    let run = |code: String| {
+        let app = app.clone();
+        async move { ask(&engine(&app, &code).await, "detail", json!([""]), runtime::CALL_TIME).await }
+    };
+    let http = |channel: &str, rest: &str| format!("const r = JSON.parse(await sendMessage('{channel}', JSON.stringify([null, null, '{site}/a', {{ 'X-Own': 1 }}{rest}]))); return [r.statusCode, r.body];");
+    assert_eq!(run(http("http_get", "")).await.unwrap(), json!([200, "GET||true"]));
+    assert_eq!(run(http("http_post", ", { q: 'a b' }")).await.unwrap(), json!([200, "POST|q=a+b|true"]));
+    // What answers at once does so here too, with no promise between.
+    let sync = "const send = (name, ...args) => sendMessage(name, JSON.stringify(args)); send('log', 'x'); send('setString', 'k', 'v');
+        return [send('getString', 'k', ''), send('getString', 'none', 'd'), send('get', 'k'), send('decryptAESCryptoJS', send('encryptAESCryptoJS', '글', 'p'), 'p'), send('parseDates', ['2024-02-03'], 'yyyy-MM-dd', 'en')[0] === parseDates(['2024-02-03'], 'yyyy-MM-dd', 'en')[0]];";
+    assert_eq!(run(sync.into()).await.unwrap(), json!(["v", "d", "v", "글", true]));
+    // The WebView is the app's: here it is reached, and says it is not there. A private address is still refused.
+    let web = |url: &str| format!("return await sendMessage('evaluateJavascriptViaWebview', JSON.stringify(['{url}', {{}}, ['1']]));");
+    assert!(run(web(&site)).await.unwrap_err().unwrap().contains("앱에서만"));
+    assert!(run(web("http://192.168.0.1/")).await.unwrap_err().unwrap().contains("사설 네트워크"));
+    for name in ["nothing", "constructor", "__proto__"] {
+        let error = run(format!("return sendMessage('{name}', '[]')")).await.unwrap_err().unwrap();
+        assert!(error.contains("지원하지 않아요"), "{name}: {error}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_engine_that_goes_over_its_limits_is_stopped_and_made_again() {
     let (app, _dir) = app("limits");

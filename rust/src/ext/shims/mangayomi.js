@@ -116,6 +116,29 @@
     jsonStringify: async fn => JSON.stringify(await fn()),
   });
 
+  // Mangayomi's own classes and functions are written over sendMessage(channel, JSON of the arguments), and some sources
+  // call it themselves. The channels answer with what is above and nothing more; requests and books answer as JSON text.
+  const { evaluateJavascriptViaWebview, parseEpub, parseEpubChapter } = global, preferences = new SharedPreferences();
+  const channels = {
+    log: message => { global.console.log(message); return null; },
+    get: key => preferences.get(key),
+    getString: (key, fallback) => preferences.getString(key, fallback),
+    setString: (key, value) => preferences.setString(key, value),
+    evaluateJavascriptViaWebview: (url, headers, scripts, time) => evaluateJavascriptViaWebview(url, headers, scripts, time ?? 30),
+    // The first argument is the name of the book, which the answer does not depend on.
+    parseEpub: async (_, url, headers) => JSON.stringify(await parseEpub('', url, headers)),
+    parseEpubChapter: (_, url, headers, chapter) => parseEpubChapter('', url, headers, chapter),
+  };
+  for (const name of ['cryptoHandler', 'encryptAESCryptoJS', 'decryptAESCryptoJS', 'decryptAESGCM', 'deobfuscateJsPassword', 'unpackJs', 'unpackJsAndCombine', 'parseDates']) channels[name] = global[name];
+  for (const method of ['head', 'get', 'post', 'put', 'delete', 'patch']) {
+    channels[`http_${method}`] = async (_, options, url, headers, body) => JSON.stringify(await new Client(options)._send(method.toUpperCase(), url, headers, body));
+  }
+  global.sendMessage = (channel, message) => {
+    if (!Object.hasOwn(channels, channel)) throw new Error(`sendMessage: ${channel} 채널은 지원하지 않아요`);
+    const args = typeof message === 'string' ? JSON.parse(message) : message;
+    return channels[channel](...(Array.isArray(args) ? args : []));
+  };
+
   const has = name => typeof global.__extension[name] === 'function' && global.__extension[name] !== MProvider.prototype[name];
   const quiet = (fn, fallback) => { try { return fn() ?? fallback; } catch { return fallback; } };
   Object.defineProperty(global, '__adapter', { value: Object.freeze({
