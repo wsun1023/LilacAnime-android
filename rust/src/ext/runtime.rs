@@ -1,5 +1,5 @@
 //! Where an extension's JavaScript runs: a QuickJS engine of its own, on a thread of its own, with nothing but what
-//! `host_call` and `host_start` answer. It has 64 MB, a 4 MB stack and 30 seconds a call; one that goes over any of
+//! `host_call` and `host_start` answer. It has 64 MB, a 4 MB stack and 45 seconds a call; one that goes over any of
 //! these is thrown away whole and begins anew with the next call. An engine left alone for five minutes ends.
 //!
 //! JavaScript waits for the network through `__start(name, args)`: the request runs on the server's tokio runtime, and
@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 pub const MEMORY_LIMIT: usize = 64 * 1024 * 1024;
 pub const STACK_LIMIT: usize = 4 * 1024 * 1024;
-pub const CALL_TIME: Duration = Duration::from_secs(30);
+pub const CALL_TIME: Duration = Duration::from_secs(45);
 pub const IDLE: Duration = Duration::from_secs(5 * 60);
 /// Requests one extension has on the way at once; the others wait their turn.
 const PARALLEL: usize = 8;

@@ -51,12 +51,11 @@
   };
 
   // ---- pictures ----------------------------------------------------------------------------------------------------
-  // The app's server has six connections to this page in all: pictures take three at most, so the rest goes on working
-  // while a slow site keeps them waiting.
+  // The app's server has six connections to this page in all: pictures take four at most (leaving SSE and IPC free).
   const queue = [];
   let busy = 0;
   const pump = () => {
-    while (busy < 3 && queue.length) {
+    while (busy < 4 && queue.length) {
       let best = 0;
       for (let i = 1; i < queue.length; i++) if (queue[i].rank() < queue[best].rank()) best = i;
       const job = queue.splice(best, 1)[0];
@@ -527,18 +526,45 @@
   let current = null, picked = null, newest = saved('readChapterOrder') !== 'old';
   dialog.addEventListener('close', () => { turn('detail'); current = null; picked = null; if (view.classList.contains('active') && (page === 'home' || page === 'library')) route(page); });
 
-  const openDetail = async work => {
+  const openDetail = async (work, force = false) => {
     const mine = turn('detail');
+    const req = { ext: work.ext, url: work.url, title: work.title, coverUrl: work.coverUrl, media: work.media };
     picked = null;
-    content.replaceChildren(h('div', { class: 'read-hero' }, cover(work.cover, work.title), h('div', {}, h('h1', {}, work.title || ''), h('p', { class: 'read-note' }, '작품 정보를 불러오는 중…'))));
-    if (!dialog.open) dialog.showModal();
-    content.scrollTop = 0;
+    if (!force || !current || current.url !== work.url || current.ext !== work.ext) {
+      content.replaceChildren(h('div', { class: 'read-hero' }, cover(work.cover, work.title), h('div', {}, h('h1', {}, work.title || ''), h('p', { class: 'read-note' }, '작품 정보를 불러오는 중…'))));
+      if (!dialog.open) dialog.showModal();
+      content.scrollTop = 0;
+    } else {
+      current.refreshing = true;
+      paintDetail();
+    }
     try {
-      const detail = await api.readDetail({ ext: work.ext, url: work.url, title: work.title, coverUrl: work.coverUrl, media: work.media });
+      const detail = await api.readDetail(req, force ? 'fresh' : 'cached');
       if (!mine()) return;
       current = detail;
       paintDetail();
-    } catch (error) { if (mine()) content.replaceChildren(h('div', { class: 'read-hero' }, cover(work.cover, work.title), h('div', {}, h('h1', {}, work.title || ''))), errorBox(error, () => openDetail(work))); }
+      if (detail.refreshing) {
+        api.readDetail(req, 'fresh').then(fresh => {
+          if (!mine()) return;
+          const same = current && current.chapters.length === fresh.chapters.length
+            && current.chapters[0]?.url === fresh.chapters[0]?.url
+            && current.chapters.at(-1)?.url === fresh.chapters.at(-1)?.url
+            && current.title === fresh.title && current.status === fresh.status && !current.stale && !fresh.stale;
+          current = fresh;
+          if (same) {
+            const btn = content.querySelector('.read-refresh-btn');
+            if (btn) { btn.disabled = false; btn.textContent = '새로고침'; }
+          } else {
+            paintDetail();
+          }
+        }).catch(() => {
+          if (!mine() || !current) return;
+          current.refreshing = false;
+          const btn = content.querySelector('.read-refresh-btn');
+          if (btn) { btn.disabled = false; btn.textContent = '새로고침'; }
+        });
+      }
+    } catch (error) { if (mine()) content.replaceChildren(h('div', { class: 'read-hero' }, cover(work.cover, work.title), h('div', {}, h('h1', {}, work.title || ''))), errorBox(error, () => openDetail(work, true))); }
   };
   const chapterRow = chapter => {
     const at = chapter.progress, novel = current.media === 'novel';
@@ -584,7 +610,7 @@
     const scroll = content.scrollTop;
     content.replaceChildren(
       h('div', { class: 'read-hero' }, cover(d.cover, d.title), h('div', {}, h('h1', {}, d.title), h('p', {}, [d.author, d.artist && d.artist !== d.author ? d.artist : '', STATUS[d.status], d.source].filter(Boolean).join(' · ')), h('div', { class: 'read-actions' }, read, heart))),
-      d.stale ? h('div', { class: 'read-stale' }, h('p', {}, '소스에 연결하지 못해 저장해 둔 정보를 보여 줘요.'), errorBox(d.stale, () => openDetail(d))) : '',
+      d.stale ? h('div', { class: 'read-stale' }, h('p', {}, '소스에 연결하지 못해 저장해 둔 정보를 보여 줘요.'), errorBox(d.stale, () => openDetail(d, true))) : '',
       h('div', { class: 'read-actions read-more-actions' },
         d.link ? h('button', { type: 'button', class: 'text-btn', onclick: () => api.openExternal(d.link) }, '원본 보기') : null,
         h('button', { type: 'button', class: 'text-btn', onclick: () => linkAniList() }, d.anilistId ? 'AniList 연결됨' : 'AniList 연결'),
@@ -592,6 +618,7 @@
       d.genres?.length ? h('div', { class: 'read-genres' }, ...d.genres.map(g => h('span', {}, g))) : '',
       d.description ? h('details', { class: 'read-description', open: d.description.length < 160 }, h('summary', {}, '줄거리'), h('p', {}, plain(d.description))) : '',
       h('div', { class: 'read-section-head' }, h('h2', {}, `회차 ${d.chapters.length}`), h('span', {},
+        local ? null : h('button', { type: 'button', class: 'text-btn read-refresh-btn', disabled: Boolean(d.refreshing), onclick: () => openDetail(d, true) }, d.refreshing ? '확인 중…' : '새로고침'),
         h('button', { type: 'button', class: 'text-btn', onclick: () => { newest = !newest; save('readChapterOrder', newest ? 'new' : 'old'); paintDetail(); } }, newest ? '최신순' : '처음순'),
         h('button', { type: 'button', class: 'text-btn', onclick: () => { picked = picked ? null : new Set(); paintDetail(); } }, '선택'))),
       ...(pickedBar ? [pickedBar] : []), list);

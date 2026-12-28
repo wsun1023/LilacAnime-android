@@ -150,7 +150,13 @@
     pages: url => global.__extension.getPageList(url),
     async chapter(name, url) {
       const html = await global.__extension.getHtmlContent(name, url);
-      return has('cleanHtmlContent') ? global.__extension.cleanHtmlContent(html) : html;
+      if (!has('cleanHtmlContent')) return html;
+      try {
+        const cleaned = await global.__extension.cleanHtmlContent(html);
+        return typeof cleaned === 'string' && cleaned.trim() ? cleaned : html;
+      } catch {
+        return html;
+      }
     },
     filters: () => quiet(() => global.__extension.getFilterList(), []),
     settings: () => settings().map(item => ({ ...item, current: host('prefGet', String(item.key)) ?? defaultOf(item) })),

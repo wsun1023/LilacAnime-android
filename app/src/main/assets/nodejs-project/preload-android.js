@@ -278,7 +278,7 @@
     readLatest: (ext, page, filters) => invoke('read:latest', ext, page, filters || null),
     readSearch: (ext, query, page, filters) => invoke('read:search', ext, query, page, filters || null),
     readFilters: (ext) => invoke('read:filters', ext),
-    readDetail: (work) => invoke('read:detail', work),
+    readDetail: (work, mode) => mode ? invoke('read:detail', work, mode) : invoke('read:detail', work),
     readPages: (work, chapter) => invoke('read:pages', work, chapter),
     readChapter: (work, chapter, name) => invoke('read:chapter', work, chapter, name || ''),
     readImport: () => invoke('read:local-import'),

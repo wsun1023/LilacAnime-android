@@ -6,7 +6,7 @@
 
 use super::clients::{now_ms, ApiError};
 use super::titles::{community_season, compare_key, has_hangul, js_len, js_trim, nfkc, simple_title, title_season};
-use super::{anilist, list, named_season, read_cache, tmdb_key, tmdb_pick_with, tmdb_with, user_agent, write_cache};
+use super::{anilist, list, named_season, plain_season_name, read_cache, season_by_date, season_by_number, title_subtitle, tmdb_key, tmdb_pick_with, tmdb_with, user_agent, write_cache};
 use crate::ipc::sites::{kept, or, parse_date, Keep};
 use crate::ipc::{js_number, js_number_format, js_string, json_number, text, truthy, Answer};
 use crate::server::App;
@@ -183,31 +183,105 @@ fn sibling_title(main: Option<&String>, other: &str) -> bool {
     shared >= 2 && a.iter().any(|w| !found(w, &b)) && b.iter().any(|w| !found(w, &a))
 }
 
-/// tmdbSeasonTitle: a named later season's Korean name ('' when the title names none).
-async fn tmdb_season_title(app: &App, id: &Value, original: &str, background: bool) -> Result<String, ApiError> {
-    static PREFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^시즌[\s\u{feff}]*[0-9]+[\s\u{feff}]*[:：]?[\s\u{feff}]*").unwrap());
-    static SUBTITLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\u{feff}]*[~〜～][^~〜～]*[~〜～][\s\u{feff}]*").unwrap());
-    let key = tmdb_key(app);
-    let path = format!("/tv/{}", js_string(Some(id)));
-    let en = tmdb_with(app, &path, &[("language", "en-US")], &key, background).await?;
-    let Some(season) = named_season(Some(&en), original) else { return Ok(String::new()) };
-    let ko = tmdb_with(app, &path, &[("language", "ko-KR")], &key, background).await?;
-    let wanted = season.get("season_number");
-    let name = list(ko.get("seasons")).iter().find(|item| super::same_value(item.get("season_number"), wanted)).and_then(|item| item.get("name")).filter(|v| truthy(v)).map(text).unwrap_or_default();
-    let name = js_trim(&PREFIX.replacen(&name, 1, "")).to_string();
-    if !hangul_pair(&name) {
-        return Ok(String::new());
-    }
-    let series = js_trim(&ko.get("name").filter(|v| truthy(v)).map(text).unwrap_or_default()).to_string();
-    let simple = simple_title(&series);
-    let first = simple.split(' ').next().unwrap_or("");
-    Ok(if !first.is_empty() && simple_title(&name).contains(first) { name } else { format!("{} {name}", js_trim(&SUBTITLE.replace_all(&series, " "))) })
+fn has_japanese(text: &str) -> bool {
+    text.chars().any(|c| ('\u{3040}'..='\u{30ff}').contains(&c) || ('\u{4e00}'..='\u{9fff}').contains(&c))
 }
 
-/// tmdbKoreanTitles: a work's Korean names on TMDB (its season's first), its Korean alternative titles unless light.
-pub async fn tmdb_korean_titles(app: &App, titles: &[Option<&Value>], light: bool, background: bool) -> Result<Vec<String>, ApiError> {
+fn has_subtitle_or_sequel(title: &str) -> bool {
+    static HINT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:[\s\u{feff}]*[:：][\s\u{feff}]+|[\s\u{feff}]+[-–—][\s\u{feff}]+|[~〜～]|(?-u:\b)arc(?-u:\b)|-hen(?-u:\b)|[編篇])").unwrap());
+    HINT.is_match(title) || title_season(title).is_some_and(|s| s > 1)
+}
+
+fn format_tmdb_season_name(series: &str, season_raw: &str) -> String {
+    static PREFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^시즌[\s\u{feff}]*[0-9]+[\s\u{feff}]*[:：\-–—·]?[\s\u{feff}]*").unwrap());
+    static SUBTITLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\u{feff}]*[~〜～][^~〜～]*[~〜～][\s\u{feff}]*").unwrap());
+    static NUM_LEAD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:[0-9]|시즌|파트|제[\s\u{feff}]*[0-9])").unwrap());
+    if plain_season_name(season_raw) {
+        return String::new();
+    }
+    let name = js_trim(&PREFIX.replacen(js_trim(season_raw), 1, "")).to_string();
+    if !hangul_pair(&name) {
+        return String::new();
+    }
+    let series = js_trim(series);
+    let simple = simple_title(series);
+    let first = simple.split(' ').next().unwrap_or("");
+    if !first.is_empty() && simple_title(&name).contains(first) {
+        return name;
+    }
+    let cleaned = SUBTITLE.replace_all(series, " ");
+    let base = js_trim(&cleaned);
+    if base.is_empty() {
+        return name;
+    }
+    if base.contains(':') || base.contains('：') || NUM_LEAD.is_match(&name) {
+        format!("{base} {name}")
+    } else {
+        format!("{base}: {name}")
+    }
+}
+
+/// tmdbSeasonTitle: finds the matching TMDB season across English names, Japanese names, air_date, or season number.
+/// Returns `(korean_season_title, matched_season_number)`.
+async fn tmdb_season_title(app: &App, id: &Value, titles: &[String], start_ms: Option<f64>, background: bool) -> Result<(String, Option<u32>), ApiError> {
+    let key = tmdb_key(app);
+    let path = format!("/tv/{}", js_string(Some(id)));
+    let (en, ko) = tokio::join!(
+        tmdb_with(app, &path, &[("language", "en-US")], &key, background),
+        tmdb_with(app, &path, &[("language", "ko-KR")], &key, background),
+    );
+    let (en, ko) = (en?, ko?);
+    let mut season_num: Option<u32> = titles
+        .iter()
+        .find_map(|t| named_season(Some(&en), t))
+        .and_then(|s| s.get("season_number"))
+        .map(|n| js_number(Some(n)) as u32)
+        .filter(|&n| n >= 1);
+    if season_num.is_none() && titles.iter().any(|t| has_japanese(t)) {
+        if let Ok(ja) = tmdb_with(app, &path, &[("language", "ja-JP")], &key, background).await {
+            season_num = titles
+                .iter()
+                .filter(|t| has_japanese(t))
+                .find_map(|t| named_season(Some(&ja), t))
+                .and_then(|s| s.get("season_number"))
+                .map(|n| js_number(Some(n)) as u32)
+                .filter(|&n| n >= 1);
+        }
+    }
+    if season_num.is_none() {
+        if let Some(start) = start_ms.filter(|s| s.is_finite()) {
+            season_num = season_by_date(Some(&ko), start)
+                .or_else(|| season_by_date(Some(&en), start))
+                .and_then(|s| s.get("season_number"))
+                .map(|n| js_number(Some(n)) as u32)
+                .filter(|&n| n >= 1);
+        }
+    }
+    if season_num.is_none() {
+        if let Some(s) = titles.iter().find_map(|t| title_season(t)).filter(|&s| s > 1) {
+            if season_by_number(Some(&ko), s).is_some() {
+                season_num = Some(s);
+            }
+        }
+    }
+    let Some(num) = season_num else { return Ok((String::new(), None)) };
+    let ko_season = season_by_number(Some(&ko), num);
+    let raw_name = ko_season.and_then(|item| item.get("name")).filter(|v| truthy(v)).map(text).unwrap_or_default();
+    let series = ko.get("name").filter(|v| truthy(v)).map(text).unwrap_or_default();
+    Ok((format_tmdb_season_name(&series, &raw_name), Some(num)))
+}
+
+struct TmdbLookup {
+    titles: Vec<String>,
+    matched_season_name: bool,
+    season_number: Option<u32>,
+}
+
+async fn tmdb_korean_lookup(app: &App, titles: &[Option<&Value>], start_ms: Option<f64>, light: bool, background: bool) -> Result<TmdbLookup, ApiError> {
     let mut found: Vec<String> = Vec::new();
-    let first_title = titles.first().copied().flatten().filter(|v| !v.is_null()).map(|v| js_string(Some(v))).unwrap_or_default();
+    let mut matched_season_name = false;
+    let mut season_number = None;
+    let all_titles: Vec<String> = titles.iter().copied().flatten().filter(|v| !v.is_null()).map(|v| js_trim(&js_string(Some(v))).to_string()).filter(|t| !t.is_empty()).collect();
     let key = tmdb_key(app);
     for query in super::titles::tmdb_queries(titles) {
         for kind in ["tv", "movie"] {
@@ -216,12 +290,21 @@ pub async fn tmdb_korean_titles(app: &App, titles: &[Option<&Value>], light: boo
                 let name = js_trim(name).to_string();
                 if hangul_pair(&name) && !found.contains(&name) && !sibling_title(found.first(), &name) {
                     found.push(name);
+                    true
+                } else {
+                    false
                 }
             };
             if let Some(pick) = &pick {
                 if kind == "tv" {
-                    let season = tmdb_season_title(app, pick.get("id").unwrap_or(&Value::Null), &first_title, background).await.unwrap_or_default();
-                    add(&mut found, &season);
+                    if let Ok((season, num)) = tmdb_season_title(app, pick.get("id").unwrap_or(&Value::Null), &all_titles, start_ms, background).await {
+                        if num.is_some() {
+                            season_number = num;
+                        }
+                        if !season.is_empty() && add(&mut found, &season) {
+                            matched_season_name = true;
+                        }
+                    }
                 }
                 let name = or(&[pick.get("name"), pick.get("title")]).map(text).unwrap_or_default();
                 if has_hangul(&name) {
@@ -239,11 +322,16 @@ pub async fn tmdb_korean_titles(app: &App, titles: &[Option<&Value>], light: boo
                 }
             }
             if !found.is_empty() {
-                return Ok(found);
+                return Ok(TmdbLookup { titles: found, matched_season_name, season_number });
             }
         }
     }
-    Ok(found)
+    Ok(TmdbLookup { titles: found, matched_season_name, season_number })
+}
+
+/// tmdbKoreanTitles: a work's Korean names on TMDB (its season's first), its Korean alternative titles unless light.
+pub async fn tmdb_korean_titles(app: &App, titles: &[Option<&Value>], light: bool, background: bool) -> Result<Vec<String>, ApiError> {
+    Ok(tmdb_korean_lookup(app, titles, None, light, background).await?.titles)
 }
 
 /// anilistMedia: the AniList entry of a title (or of the work's AniList id): an exact title match, else a TV series.
@@ -554,6 +642,8 @@ pub async fn anissia_korean_title(app: &Arc<App>, anime: &Map<String, Value>, ti
         });
         list.first().map(|e| e.subject.clone()).unwrap_or_default()
     };
+    let exact: Vec<Entry> = pool.iter().filter(|i| japanese_key(&i.original) == key).cloned().collect();
+    let pool = if exact.is_empty() { pool } else { exact };
     let same: Vec<Entry> = pool.iter().filter(|i| season_of(i) == season).cloned().collect();
     if !same.is_empty() {
         return Ok(nearest(same));
@@ -567,18 +657,90 @@ pub async fn anissia_korean_title(app: &Arc<App>, anime: &Map<String, Value>, ti
 
 // ------------------------------------------------------------------------------------------------- display titles
 
-/// displayKoreanTitle: TMDB (with a key), Anissia, AniList's synonyms, then Wikidata. `unanswered`: AniList did not
-/// answer, so "no Korean name" is not known yet.
+/// Whether `candidate` is a more specific Korean title (e.g. "도쿄 리벤저스: 삼천전쟁편") than a bare TMDB series name ("도쿄 리벤저스").
+fn more_specific_korean(candidate: &str, tmdb_series: &str) -> bool {
+    let cand = clean_korean_title(candidate);
+    if !hangul_pair(&cand) {
+        return false;
+    }
+    if tmdb_series.is_empty() {
+        return true;
+    }
+    let cand_key = compare_key(&cand);
+    let base_key = compare_key(tmdb_series);
+    if cand_key == base_key || js_len(&cand_key) <= js_len(&base_key) {
+        return false;
+    }
+    let base_simple = simple_title(tmdb_series);
+    let cand_simple = simple_title(&cand);
+    let first = base_simple.split(' ').next().unwrap_or("");
+    cand_key.starts_with(&base_key) || (!first.is_empty() && cand_simple.contains(first))
+}
+
+fn start_ms_of(anime: &Map<String, Value>) -> Option<f64> {
+    let aired = anime.get("aired").filter(|v| truthy(v)).map(text).unwrap_or_default();
+    if let Some(ms) = parse_date(aired.split(' ').next().unwrap_or("")).filter(|m| *m != 0.0) {
+        return Some(ms);
+    }
+    let started = anime.get("started_on").filter(|v| truthy(v)).map(text).unwrap_or_default();
+    parse_date(&started).filter(|m| *m != 0.0)
+}
+
+/// displayKoreanTitle: TMDB (with a key), Anissia, AniList's synonyms, then Wikidata. When TMDB only finds the bare
+/// series name for a subtitled or sequel work, Anissia / AniList / TMDB date-matched season are checked so arc
+/// subtitles like "도쿄 리벤저스: 삼천전쟁편" are not lost.
 async fn display_korean_title(app: &Arc<App>, title: &str, anime: &Map<String, Value>, unanswered: &mut bool) -> String {
     let title_value = json!(title);
-    if !tmdb_key(app).is_empty() {
-        if let Some(found) = tmdb_korean_titles(app, &[Some(&title_value)], true, false).await.unwrap_or_default().into_iter().find(|n| has_hangul(n)) {
-            return found;
+    let title_refs: Vec<Option<&Value>> = [Some(&title_value), anime.get("title_english"), anime.get("romaji"), anime.get("title_japanese")].into_iter().collect();
+    let initial_start = start_ms_of(anime);
+    let subtitled = has_subtitle_or_sequel(title)
+        || anime.get("title_english").map(text).is_some_and(|t| has_subtitle_or_sequel(&t))
+        || anime.get("romaji").map(text).is_some_and(|t| has_subtitle_or_sequel(&t))
+        || anime.get("title_japanese").map(text).is_some_and(|t| has_subtitle_or_sequel(&t));
+    let mut tmdb_fallback = String::new();
+    let mut tmdb_season_num: Option<u32> = None;
+    let has_tmdb = !tmdb_key(app).is_empty();
+    if has_tmdb {
+        if let Ok(res) = tmdb_korean_lookup(app, &title_refs, initial_start, true, false).await {
+            if let Some(found) = res.titles.into_iter().find(|n| has_hangul(n)) {
+                if res.matched_season_name || (!subtitled && res.season_number.is_none_or(|n| n <= 1)) {
+                    return found;
+                }
+                tmdb_fallback = found;
+                tmdb_season_num = res.season_number;
+            }
         }
     }
-    if anime.get("title_japanese").is_some_and(truthy) || matches!(anime.get("provider").and_then(Value::as_str), Some("reanime" | "miruro")) {
+    let mut extra_native = String::new();
+    let mut extra_start = initial_start;
+    if anime.get("title_japanese").is_some_and(truthy)
+        || anime.get("anilistId").is_some_and(truthy)
+        || matches!(anime.get("provider").and_then(Value::as_str), Some("reanime" | "miruro"))
+    {
+        let (native, start, _) = native_info(app, anime).await;
+        if !native.is_empty() {
+            extra_native = native;
+        }
+        if extra_start.is_none() && start.is_finite() {
+            extra_start = Some(start);
+        }
+        // If we just learned the Japanese title or air_date, retry TMDB season matching (cached /tv/{id}).
+        if has_tmdb && !tmdb_fallback.is_empty() && (!extra_native.is_empty() || extra_start.is_some()) {
+            let nat_val = (!extra_native.is_empty()).then(|| json!(extra_native));
+            let refs = [Some(&title_value), anime.get("title_english"), anime.get("romaji"), anime.get("title_japanese"), nat_val.as_ref()];
+            if let Ok(res) = tmdb_korean_lookup(app, &refs, extra_start, true, false).await {
+                if res.matched_season_name {
+                    if let Some(found) = res.titles.into_iter().find(|n| has_hangul(n)) {
+                        return found;
+                    }
+                }
+                if res.season_number.is_some() {
+                    tmdb_season_num = res.season_number;
+                }
+            }
+        }
         let found = anissia_korean_title(app, anime, title).await.unwrap_or_default();
-        if !found.is_empty() {
+        if !found.is_empty() && (tmdb_fallback.is_empty() || more_specific_korean(&found, &tmdb_fallback)) {
             return found;
         }
     }
@@ -589,9 +751,20 @@ async fn display_korean_title(app: &Arc<App>, title: &str, anime: &Map<String, V
             None
         }
     };
-    let synonyms = list(media.as_ref().and_then(|m| m.get("synonyms"))).iter().map(|v| clean_korean_title(&text(v))).find(|v| hangul_pair(v));
+    let synonyms = list(media.as_ref().and_then(|m| m.get("synonyms")))
+        .iter()
+        .map(|v| clean_korean_title(&text(v)))
+        .find(|v| hangul_pair(v) && (tmdb_fallback.is_empty() || more_specific_korean(v, &tmdb_fallback)));
     if let Some(found) = synonyms {
         return found;
+    }
+    if !tmdb_fallback.is_empty() {
+        if let Some(n) = tmdb_season_num.filter(|&n| n > 1) {
+            if !has_season_mark(&tmdb_fallback) {
+                return format!("{tmdb_fallback} {n}기");
+            }
+        }
+        return tmdb_fallback;
     }
     let id = |own: Option<&Value>, found: Option<&Value>| {
         let n = js_number(own);
@@ -648,10 +821,19 @@ pub async fn resolve(app: &Arc<App>, anime: &Map<String, Value>) -> Value {
     let field = |c: &Option<Value>, k: &str| c.as_ref().and_then(|c| c.get(k)).filter(|v| truthy(v)).cloned();
     if let Some(c) = &cached {
         let src = c.get("src").filter(|v| truthy(v)).map(text);
-        let stale = !has_hangul(&title) && ((!tmdb_key(app).is_empty() && src.as_deref().is_none_or(|s| s == "wikidata")) || (!c.get("ko").is_some_and(truthy) && !c.get("anissia").is_some_and(truthy)));
+        let ko_cached = field(&cached, "ko").map(|v| text(&v)).unwrap_or_default();
+        let old_subtitled = js_number(c.get("v")) < 2.0
+            && has_subtitle_or_sequel(&title)
+            && !ko_cached.is_empty()
+            && title_subtitle(&ko_cached).is_empty()
+            && !ko_cached.ends_with('편')
+            && !has_season_mark(&ko_cached);
+        let stale = !has_hangul(&title)
+            && (old_subtitled
+                || (!tmdb_key(app).is_empty() && src.as_deref().is_none_or(|s| s == "wikidata"))
+                || (!c.get("ko").is_some_and(truthy) && !c.get("anissia").is_some_and(truthy)));
         if !stale && now_ms() - js_number(c.get("time")) < TTL {
-            let ko = field(&cached, "ko").map(|v| text(&v)).unwrap_or_default();
-            return json!({ "key": key, "ko": with_season(&ko, Some(&title_value), anime.get("type")), "en": field(&cached, "en").unwrap_or(json!("")) });
+            return json!({ "key": key, "ko": with_season(&ko_cached, Some(&title_value), anime.get("type")), "en": field(&cached, "en").unwrap_or(json!("")) });
         }
     }
     let mut unanswered = false;
@@ -661,7 +843,7 @@ pub async fn resolve(app: &Arc<App>, anime: &Map<String, Value>) -> Value {
     let en = if truthy(&en) { en } else { field(&cached, "en").unwrap_or(json!("")) };
     if truthy(&ko) || !unanswered {
         with_store(app, |s| {
-            s.insert(key.clone(), json!({ "ko": ko, "en": en, "src": "lookup", "anissia": true, "time": json_number(now_ms()) }));
+            s.insert(key.clone(), json!({ "ko": ko, "en": en, "src": "lookup", "anissia": true, "v": 2, "time": json_number(now_ms()) }));
         });
         save_soon(app);
     }
@@ -824,5 +1006,44 @@ mod tests {
         assert_eq!(japanese_key("薬屋のひとりごと 第3期"), "薬屋のひとりごと");
         assert!(sibling_title(Some(&"청춘 돼지는 바니걸 선배의 꿈을 꾸지 않는다".to_string()), "청춘 돼지는 산타클로스의 꿈을 꾸지 않는다"));
         assert!(!sibling_title(Some(&"외톨이 THE ROCK!".to_string()), "봇치 더 록!"));
+    }
+
+    #[test]
+    fn tmdb_season_matching_and_formatting() {
+        let series_en = json!({
+            "seasons": [
+                { "season_number": 0, "name": "Specials", "air_date": "2021-04-01" },
+                { "season_number": 1, "name": "Season 1", "air_date": "2021-04-11" },
+                { "season_number": 2, "name": "Season 2: Christmas Showdown Arc", "air_date": "2023-01-08" },
+                { "season_number": 3, "name": "Tenjiku Arc", "air_date": "2023-10-04" },
+                { "season_number": 4, "name": "Three Titans Arc", "air_date": "2026-04-07" }
+            ]
+        });
+        let series_ja = json!({
+            "seasons": [
+                { "season_number": 1, "name": "シーズン1", "air_date": "2021-04-11" },
+                { "season_number": 3, "name": "天竺編", "air_date": "2023-10-04" },
+                { "season_number": 4, "name": "三天戦争編", "air_date": "2026-04-07" }
+            ]
+        });
+        let num = |v: Option<&Value>| v.and_then(|s| s.get("season_number")).and_then(Value::as_u64);
+        assert_eq!(num(named_season(Some(&series_en), "Tokyo Revengers: Christmas Showdown")), Some(2));
+        assert_eq!(num(named_season(Some(&series_en), "Tokyo Revengers: Tenjiku Arc")), Some(3));
+        assert_eq!(num(named_season(Some(&series_en), "Tokyo Revengers: War of the Three Titans Arc")), Some(4));
+        // Short CJK arc names (3~5 chars) match cleanly.
+        assert_eq!(num(named_season(Some(&series_ja), "東京リベンジャーズ 天竺編")), Some(3));
+        assert_eq!(num(named_season(Some(&series_ja), "東京リベンジャーズ 三天戦争編")), Some(4));
+        // Air date fallback matches Season 4 even when season names differ completely.
+        let s4_start = parse_date("2026-04-10").unwrap();
+        assert_eq!(num(season_by_date(Some(&series_en), s4_start)), Some(4));
+
+        assert_eq!(format_tmdb_season_name("도쿄 리벤저스", "시즌 4: 삼천전쟁편"), "도쿄 리벤저스: 삼천전쟁편");
+        assert_eq!(format_tmdb_season_name("도쿄 리벤저스", "삼천전쟁편"), "도쿄 리벤저스: 삼천전쟁편");
+        assert_eq!(format_tmdb_season_name("도쿄 리벤저스", "도쿄 리벤저스: 삼천전쟁편"), "도쿄 리벤저스: 삼천전쟁편");
+        assert_eq!(format_tmdb_season_name("도쿄 리벤저스", "시즌 4"), "");
+
+        assert!(more_specific_korean("도쿄 리벤저스: 삼천전쟁편", "도쿄 리벤저스"));
+        assert!(!more_specific_korean("도쿄 리벤저스", "도쿄 리벤저스"));
+        assert!(!more_specific_korean("완전 다른 애니: 부제", "도쿄 리벤저스"));
     }
 }

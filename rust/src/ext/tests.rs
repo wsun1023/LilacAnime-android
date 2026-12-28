@@ -315,3 +315,159 @@ async fn repositories_installing_and_updating() {
     assert_eq!(ask("ext:repo-remove", vec![json!(index)]).await.unwrap(), json!([]));
     assert_eq!(ask("ext:catalog", vec![]).await.unwrap(), json!([]));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn htmlparser2_handles_large_chapters_and_edge_cases_fast() {
+    let (app, _dir) = app("htmlparser2-perf");
+    let mut big = String::with_capacity(320_000);
+    big.push_str("<!DOCTYPE html><html><body><script>var a = '</p><div id=\"text\">fake</div>';</script>");
+    big.push_str("<div id=\"text\" data-x=it's data-expr=\"a > b\">");
+    for i in 0..4000 {
+        big.push_str(&format!("<p class=\"line\">문단 {i} &mdash; don&#8217;t stop &amp; go&nbsp;caf&eacute;</p>"));
+    }
+    big.push_str("</div></body></html>");
+    let broken = "<div title=\"unclosed><div id='text'><p>복구된 본문</p></div>";
+    let (big_body, broken_body) = (Arc::new(big), Arc::new(broken.to_string()));
+    let site = site(&app, move |path, _| match path {
+        "/big" => Reply::html(&big_body),
+        "/broken" => Reply::html(&broken_body),
+        "/cf" => Reply::status(403).with("server", "cloudflare").with("content-type", "text/html"),
+        "/cf-html" => Reply::html("<html><head><title>Just a moment...</title></head><body>/cdn-cgi/challenge-platform/</body></html>"),
+        _ => Reply::status(404),
+    })
+    .await;
+    // Also verify Response::challenged() on 403 Cloudflare HTML without cf-mitigated.
+    let cf_resp = http::Response {
+        status: 403,
+        url: format!("{site}/cf-html"),
+        headers: vec![("server".into(), "cloudflare".into())],
+        body: b"<html><head><title>Just a moment...</title></head><body>/cdn-cgi/challenge-platform/</body></html>".to_vec(),
+        redirected: false,
+    };
+    assert!(cf_resp.challenged());
+    let plain_403 = http::Response { status: 403, url: String::new(), headers: vec![("server".into(), "nginx".into())], body: b"Forbidden".to_vec(), redirected: false };
+    assert!(!plain_403.challenged());
+
+    let code = format!(
+        r##"
+        const {{ Parser }} = require("htmlparser2");
+        const {{ fetchText }} = require("@libs/fetch");
+        const {{ localStorage, sessionStorage }} = require("@libs/storage");
+        exports.default = {{
+          id: "perf", name: "성능", site: "{site}/", version: "1.0.0",
+          async popularNovels() {{ return []; }},
+          async searchNovels() {{ return []; }},
+          async parseNovel(path) {{ return {{ path, name: "n", totalPages: "2", chapters: [{{ name: "1화", path: "c/1" }}] }}; }},
+          async parsePage(path, page) {{ return {{ chapters: page === "2" ? [{{ name: "2화", path: "c/2" }}] : [] }}; }},
+          async parseChapter(path) {{
+            localStorage.set("k", "v");
+            sessionStorage.set("s", 1);
+            if (localStorage.get("k") !== "v" || sessionStorage.get("s") !== 1) throw new Error("storage failed");
+            const html = await fetchText("{site}" + path);
+            let out = "", inside = 0, depth = 0, count = 0;
+            const parser = new Parser({{
+              onopentag(name, a) {{
+                if (a.id === "text") {{ inside = 1; depth = 1; }}
+                else if (inside) {{
+                  if (name === "div") depth++;
+                  if (name === "p") {{ out += "<p>"; count++; }}
+                }}
+              }},
+              ontext(t) {{ if (inside) out += t; }},
+              onclosetag(name) {{
+                if (!inside) return;
+                if (name === "div") {{ depth--; if (depth <= 0) inside = 0; }}
+                else if (name === "p") out += "</p>";
+              }},
+            }});
+            // Feed in chunks to exercise streaming boundaries too.
+            const step = 17_000;
+            for (let i = 0; i < html.length; i += step) parser.write(html.slice(i, i + step));
+            parser.end();
+            return count + ":" + out.slice(0, 120);
+          }},
+        }};
+        "##
+    );
+    put(&app, "ln:perf", &format!("{site}/"), "novel", &code);
+
+    let started = Instant::now();
+    let res = chapter(&app, "ln:perf", "1화", "/big").await.unwrap();
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(4), "4000-paragraph htmlparser2 chapter took {elapsed:?}");
+    assert!(res.starts_with("4000:<p>문단 0 — don’t stop & go\u{00a0}café</p>"), "{res}");
+
+    let recovered = chapter(&app, "ln:perf", "2화", "/broken").await.unwrap();
+    assert_eq!(recovered, "1:<p>복구된 본문</p>");
+
+    // String totalPages ("2") triggers parsePage for page 2.
+    let d = detail(&app, "ln:perf", "n/1").await.unwrap();
+    assert_eq!(d["chapters"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lnreader_fetch_text_reports_cloudflare_and_mangayomi_clean_html_falls_back() {
+    let (app, _dir) = app("cf-and-clean");
+    let site = site(&app, |path, _| match path {
+        "/cf" => Reply::status(403).with("server", "cloudflare").with("cf-ray", "abc").with("content-type", "text/html").with("cf-mitigated", "challenge"),
+        "/novel" => Reply::html("<p>소설 본문입니다.</p>"),
+        _ => Reply::status(404),
+    })
+    .await;
+
+    let ln_code = format!(
+        r##"
+        const {{ fetchText }} = require("@libs/fetch");
+        exports.default = {{
+          id: "cf", name: "cf", site: "{site}/", version: "1.0.0",
+          async popularNovels() {{ return []; }},
+          async parseChapter(path) {{ return await fetchText("{site}" + path); }},
+        }};
+        "##
+    );
+    put(&app, "ln:cf", &format!("{site}/"), "novel", &ln_code);
+    let err = chapter(&app, "ln:cf", "1화", "/cf").await.unwrap_err();
+    assert!(err.contains(http::CHALLENGE), "expected CLOUDFLARE_CHALLENGE, got: {err}");
+
+    let my_code = format!(
+        r##"
+        class DefaultExtension extends MProvider {{
+          async getHtmlContent(name, url) {{ return (await new Client().get("{site}" + url)).body; }}
+          async cleanHtmlContent(html) {{ throw new Error("clean failed"); }}
+        }}
+        "##
+    );
+    put(&app, "my:clean", &site, "novel", &my_code);
+    let body = chapter(&app, "my:clean", "1화", "/novel").await.unwrap();
+    assert_eq!(body, "<p>소설 본문입니다.</p>");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lnreader_chapter_pages_load_in_parallel_batches() {
+    let (app, _dir) = app("ln-parallel-parts");
+    let site = site(&app, |path, asked| match path {
+        "/novel" => Reply::html("ok"),
+        "/page" => Reply::bytes("application/json", json!([{ "name": format!("{}화", asked.query), "path": format!("c/{}", asked.query) }]).to_string().as_bytes()).after(250),
+        _ => Reply::status(404),
+    })
+    .await;
+    let code = format!(
+        r##"
+        const {{ fetchText }} = require("@libs/fetch");
+        exports.default = {{
+          id: "par", name: "병렬", site: "{site}/", version: "1.0.0",
+          async popularNovels() {{ return []; }},
+          async parseNovel(path) {{ return {{ path, name: "병렬 소설", totalPages: 6, chapters: [{{ name: "1화", path: "c/1" }}] }}; }},
+          async parsePage(path, page) {{ return {{ chapters: JSON.parse(await fetchText("{site}/page?" + page)) }}; }},
+        }};
+        "##
+    );
+    put(&app, "ln:par", &format!("{site}/"), "novel", &code);
+    let started = Instant::now();
+    let d = detail(&app, "ln:par", "novel").await.unwrap();
+    let elapsed = started.elapsed();
+    let names: Vec<&str> = d["chapters"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["6화", "5화", "4화", "3화", "2화", "1화"]);
+    // 5 pages × 250ms sequentially would be >= 1250ms; one parallel batch of 5 finishes in ~250-500ms.
+    assert!(elapsed < Duration::from_millis(950), "expected parallel parsePage batch, took {elapsed:?}");
+}

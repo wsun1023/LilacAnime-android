@@ -212,29 +212,135 @@ pub(crate) async fn tmdb_pick_with(app: &App, query: &str, kind: &str, backgroun
     Ok(Some(found.unwrap_or(pick).clone()))
 }
 
-/// /^(?:season\s*\d+|specials)$/i
-fn plain_season_name(name: &str) -> bool {
-    let lower = name.to_lowercase();
-    if lower == "specials" {
+/// /^(?:season\s*\d+|specials|시즌\s*\d+|シーズン\s*\d+|第\s*\d+\s*期)$/i
+pub(crate) fn plain_season_name(name: &str) -> bool {
+    let trimmed = js_trim(name);
+    let lower = trimmed.to_lowercase();
+    if lower == "specials" || trimmed == "스페셜" || trimmed == "특별편" {
         return true;
     }
-    let Some(rest) = lower.strip_prefix("season") else { return false };
-    let digits = rest.trim_start_matches(titles::js_space);
-    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+    for prefix in ["season", "시즌", "シーズン"] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            let digits = rest.trim_start_matches(titles::js_space);
+            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
-/// The season of a TMDB series a title names (its longest named season contained in the title).
+fn has_cjk(text: &str) -> bool {
+    text.chars().any(|c| titles::is_hangul(c) || ('\u{3040}'..='\u{30ff}').contains(&c) || ('\u{4e00}'..='\u{9fff}').contains(&c))
+}
+
+/// Strips leading "Season N:" / "시즌 N:" / "シーズン N:" / "Part N:" and optional trailing "Arc"/"편"/"編".
+fn season_core(name: &str) -> String {
+    static LEAD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^(?:(?:season|part|cour|시즌|シーズン)[\s\u{feff}]*[0-9]+|第[\s\u{feff}]*[0-9]+[\s\u{feff}]*期|[0-9]+[\s\u{feff}]*기)[\s\u{feff}]*[:：\-–—·]?[\s\u{feff}]*").unwrap()
+    });
+    static TRAIL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)(?:[\s\u{feff}]+(?:arc|chapter|saga)|(?:-[\s\u{feff}]*)?hen|[편編篇])$").unwrap()
+    });
+    let stripped = LEAD.replacen(js_trim(name), 1, "");
+    js_trim(&TRAIL.replacen(js_trim(&stripped), 1, "")).to_string()
+}
+
+/// Subtitle portion of a title after ":", " - ", or "~" (empty when none).
+pub(crate) fn title_subtitle(title: &str) -> String {
+    static SEP: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"[\s\u{feff}]*[:：][\s\u{feff}]+|[\s\u{feff}]+[-–—][\s\u{feff}]+|[\s\u{feff}]*[~〜～][\s\u{feff}]*").unwrap()
+    });
+    match SEP.find(title) {
+        Some(m) => js_trim(&title[m.end()..]).to_string(),
+        None => String::new(),
+    }
+}
+
+fn season_words(text: &str) -> Vec<String> {
+    const STOP: [&str; 16] = ["the", "of", "and", "for", "with", "from", "into", "arc", "part", "season", "cour", "hen", "episode", "chapter", "saga", "movie"];
+    let mut out = Vec::new();
+    for word in titles::simple_title(text).split(' ') {
+        if js_len(word) >= 3 && !STOP.contains(&word) && !out.iter().any(|w| w == word) {
+            out.push(word.to_string());
+        }
+    }
+    out
+}
+
+/// The season of a TMDB series a title names (by name containment, stripped arc core, or subtitle word overlap).
 pub(crate) fn named_season<'a>(series: Option<&'a Value>, title: &str) -> Option<&'a Value> {
     let key = compare_key(title);
-    let mut seasons: Vec<&Value> = list(series.and_then(|s| s.get("seasons")))
-        .iter()
-        .filter(|item| {
-            let name_key = compare_key_of(item.get("name"));
-            !plain_season_name(&item.get("name").map(text).unwrap_or_default()) && js_len(&name_key) >= 6 && key.contains(&name_key)
-        })
-        .collect();
-    seasons.sort_by_key(|item| std::cmp::Reverse(js_len(&compare_key_of(item.get("name")))));
-    seasons.first().copied()
+    if key.is_empty() {
+        return None;
+    }
+    let sub = title_subtitle(title);
+    let sub_core = if sub.is_empty() { String::new() } else { compare_key(&season_core(&sub)) };
+    let sub_words = season_words(if sub.is_empty() { title } else { &sub });
+    let mut best: Option<(usize, &'a Value)> = None;
+    for item in list(series.and_then(|s| s.get("seasons"))) {
+        if js_number(item.get("season_number")) <= 0.0 {
+            continue;
+        }
+        let raw_name = item.get("name").map(text).unwrap_or_default();
+        if raw_name.is_empty() || plain_season_name(&raw_name) {
+            continue;
+        }
+        let name_key = compare_key(&raw_name);
+        let core_text = season_core(&raw_name);
+        let core_key = compare_key(&core_text);
+        let min_len = if has_cjk(&core_key) { 2 } else { 5 };
+        let mut score = 0usize;
+        if js_len(&name_key) >= min_len && key.contains(&name_key) {
+            score = score.max(1000 + js_len(&name_key));
+        }
+        if js_len(&core_key) >= min_len && key.contains(&core_key) {
+            score = score.max(800 + js_len(&core_key));
+        }
+        if !sub_core.is_empty() && js_len(&sub_core) >= min_len && (core_key.contains(&sub_core) || sub_core.contains(&core_key)) {
+            score = score.max(700 + js_len(&core_key).min(js_len(&sub_core)));
+        }
+        if score == 0 && !sub_words.is_empty() {
+            let s_words = season_words(&core_text);
+            let shared = s_words.iter().filter(|w| sub_words.iter().any(|t| t == *w)).count();
+            let smaller = s_words.len().min(sub_words.len());
+            if shared >= 2 && smaller > 0 && shared * 10 >= smaller * 6 {
+                score = 400 + shared * 20;
+            }
+        }
+        if score > 0 && best.is_none_or(|(best_score, _)| score > best_score) {
+            best = Some((score, item));
+        }
+    }
+    best.map(|(_, item)| item)
+}
+
+/// The season (season_number >= 1) whose air_date is closest to `start_ms` within ±45 days.
+pub(crate) fn season_by_date<'a>(series: Option<&'a Value>, start_ms: f64) -> Option<&'a Value> {
+    if !start_ms.is_finite() {
+        return None;
+    }
+    let mut best: Option<(f64, &'a Value)> = None;
+    for item in list(series.and_then(|s| s.get("seasons"))) {
+        if js_number(item.get("season_number")) < 1.0 {
+            continue;
+        }
+        let air = item.get("air_date").map(text).unwrap_or_default();
+        let Some(air_ms) = crate::ipc::sites::parse_date(&air) else { continue };
+        let diff = (air_ms - start_ms).abs();
+        if diff <= 45.0 * DAY && best.is_none_or(|(d, _)| diff < d) {
+            best = Some((diff, item));
+        }
+    }
+    best.map(|(_, item)| item)
+}
+
+/// The season with the given `season_number` (>= 1).
+pub(crate) fn season_by_number<'a>(series: Option<&'a Value>, number: u32) -> Option<&'a Value> {
+    if number < 1 {
+        return None;
+    }
+    list(series.and_then(|s| s.get("seasons"))).iter().find(|item| js_number(item.get("season_number")) == f64::from(number))
 }
 
 // ------------------------------------------------------------------------------------------------------ disk caches

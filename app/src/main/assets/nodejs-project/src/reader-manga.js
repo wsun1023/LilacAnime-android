@@ -7,7 +7,7 @@
   const kit = window.LilacReading, api = window.lilac;
   if (!kit) return;
   const { h, icon, notify, message, errorBox, loadPicture } = kit;
-  const AHEAD = 4, MAX_ZOOM = 4;
+  const MAX_ZOOM = 4;
   const MODES = [['webtoon', '웹툰', '세로로 이어 보기'], ['ltr', '왼쪽 → 오른쪽', '한 쪽씩'], ['rtl', '오른쪽 → 왼쪽', '일본 만화처럼']];
   const saved = (name, other) => { try { return localStorage.getItem(name) ?? other; } catch { return other; } };
   const save = (name, value) => { try { localStorage.setItem(name, value); } catch { } };
@@ -28,7 +28,10 @@
 
   let ctx = null, chapter = null, pages = [], slots = [], mode = 'webtoon', at = 0, asked = 0, saving = 0, refreshed = 0, ended = false;
   let zoom = 1, panX = 0, panY = 0;
+  const prefetched = new Map();
   const strip = () => mode === 'webtoon';
+  const behind = () => (strip() ? 4 : 3);
+  const ahead = () => (strip() ? 8 : 5);
   const bars = on => { root.classList.toggle('bars', on); if (!on) sheet.hidden = true; };
 
   // ---- chapters ----------------------------------------------------------------------------------------------------
@@ -55,7 +58,9 @@
     after.disabled = !near(1);
     stage.replaceChildren(h('p', { class: 'reader-note' }, '불러오는 중…'));
     try {
-      const answer = await api.readPages(ctx.work, which.url);
+      const cached = prefetched.get(which.url);
+      prefetched.delete(which.url);
+      const answer = (cached ? await cached : null) || await api.readPages(ctx.work, which.url);
       if (mine !== asked) return;
       pages = answer.pages || [];
       if (!pages.length) throw new Error('이 회차에는 그림이 없어요.');
@@ -98,9 +103,20 @@
     paint();
   };
   let endSlide = null;
+  const warmNext = () => {
+    if (!slots.length || !ctx) return;
+    const next = near(1);
+    if (!next || prefetched.has(next.url)) return;
+    const remaining = slots.length - 1 - at;
+    if (remaining > 5 && (at + 1) / slots.length < 0.7) return;
+    const work = ctx.work, url = next.url;
+    prefetched.set(url, api.readPages(work, url).catch(() => { prefetched.delete(url); return null; }));
+  };
   const around = () => {
-    for (const slot of slots) if (Math.abs(slot.index - at) > AHEAD) { slot.drop?.(); slot.drop = null; }
-    for (let i = Math.max(0, at - AHEAD); i <= Math.min(slots.length - 1, at + AHEAD); i++) if (!slots[i].drop) fetchPage(slots[i]);
+    const low = Math.max(0, at - behind()), high = Math.min(slots.length - 1, at + ahead());
+    for (const slot of slots) if (slot.index < low || slot.index > high) { slot.drop?.(); slot.drop = null; }
+    for (let i = low; i <= high; i++) if (!slots[i].drop) fetchPage(slots[i]);
+    warmNext();
   };
   const fetchPage = slot => {
     const img = h('img', { alt: `${slot.index + 1}쪽`, draggable: false, decoding: 'async' });
@@ -119,7 +135,7 @@
         slot.el.classList.remove('waiting');
         shape = clamp(img.naturalHeight / img.naturalWidth, .2, 20);
         if (!slot.ratio) { slot.ratio = shape; slot.el.style.setProperty('--shape', String(1 / shape)); }
-        if (slot.index > at && slot.index <= at + 2) img.decode?.().catch(() => { });
+        if (slot.index > at && slot.index <= at + 3) img.decode?.().catch(() => { });
       },
     });
   };
@@ -330,6 +346,7 @@
     flush();
     clearTimeout(tapTimer);
     clear();
+    prefetched.clear();
     stage.replaceChildren();
     sheet.hidden = true;
     fingers.clear();

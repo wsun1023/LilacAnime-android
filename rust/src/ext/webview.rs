@@ -16,15 +16,17 @@ pub async fn evaluate(app: &Arc<App>, options: &Value) -> Result<Value, String> 
     if !app.bridge.present() {
         return Err("이 기능은 앱에서만 쓸 수 있어요.".into());
     }
-    let seconds = options.get("time").and_then(Value::as_f64).unwrap_or(30.0).clamp(1.0, 30.0);
+    let seconds = options.get("time").and_then(Value::as_f64).unwrap_or(25.0).clamp(1.0, 25.0);
     let until = Instant::now() + Duration::from_secs_f64(seconds);
     let header = |name: &str| options.get("headers").and_then(Value::as_object).and_then(|h| h.iter().find(|(k, _)| k.eq_ignore_ascii_case(name))).map(|(_, v)| crate::ipc::text(v)).unwrap_or_default();
     let agent = Some(header("user-agent")).filter(|a| !a.is_empty()).unwrap_or_else(|| super::http::USER_AGENT.into());
     let page = Page::open(app, "persist:lilac-extension", 960, 640, &agent).await;
     page.load(url.as_str(), &header("referer"), &agent, "");
     let scripts: Vec<String> = options.get("scripts").and_then(Value::as_array).map(|s| s.iter().map(crate::ipc::text).collect()).unwrap_or_default();
+    let uses_handler = scripts.iter().any(|s| s.contains("callHandler") || s.contains("setResponse"));
     let ready = "document.readyState!=='loading'&&location.href!=='about:blank'";
     let mut started = false;
+    let mut direct: Option<String> = None;
     while Instant::now() < until {
         tokio::time::sleep(Duration::from_millis(250)).await;
         // A page that led itself into this phone or its network is not read.
@@ -40,7 +42,14 @@ pub async fn evaluate(app: &Arc<App>, options: &Value) -> Result<Value, String> 
             }
             let _ = page.eval_in("", "window.flutter_inappwebview={callHandler:(name,value)=>{if(name==='setResponse')window.__lilacAnswer={value}}};0").await;
             for script in &scripts {
-                let _ = page.eval_in("", &format!("{script}\n;0")).await;
+                if let Ok(val) = page.eval_in("", script).await {
+                    if !val.is_null() {
+                        let text = crate::ipc::js_string(Some(&val));
+                        if !text.is_empty() {
+                            direct = Some(text);
+                        }
+                    }
+                }
             }
             started = true;
         }
@@ -49,8 +58,13 @@ pub async fn evaluate(app: &Arc<App>, options: &Value) -> Result<Value, String> 
                 return Ok(json!(crate::ipc::js_string(Some(answer.get("value").unwrap_or(&Value::Null)))));
             }
         }
+        if !uses_handler {
+            if let Some(value) = direct.take() {
+                return Ok(json!(value));
+            }
+        }
     }
-    Ok(json!(""))
+    Ok(json!(direct.unwrap_or_default()))
 }
 
 /// ext:verify: the site opened in a window of its own for the person to pass its check; its cookies are then used, with

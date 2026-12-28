@@ -172,12 +172,13 @@
   };
   // A body as the text that is sent, and the content type it brings when the headers name none.
   const bodyText = (body, headers) => {
-    const key = Object.keys(headers).find(k => k.toLowerCase() === 'content-type'), type = key ? headers[key].toLowerCase() : '';
+    let key = Object.keys(headers).find(k => k.toLowerCase() === 'content-type');
+    const type = key ? headers[key].toLowerCase() : '';
     const form = pairs => { if (!key) headers['content-type'] = 'application/x-www-form-urlencoded; charset=UTF-8'; return new URLSearchParams(pairs).toString(); };
     if (body === undefined || body === null) return null;
     if (typeof body === 'string') return body;
     if (body instanceof URLSearchParams) { if (!key) headers['content-type'] = 'application/x-www-form-urlencoded; charset=UTF-8'; return body.toString(); }
-    if (body instanceof FormData) { if (type.startsWith('multipart/')) delete headers[key]; return form(body._data); }
+    if (body instanceof FormData) { if (type.startsWith('multipart/')) { delete headers[key]; key = undefined; } return form(body._data); }
     if (typeof body !== 'object') return String(body);
     if (type.includes('application/json')) return JSON.stringify(body);
     return form(Object.keys(body).map(k => [k, typeof body[k] === 'object' ? JSON.stringify(body[k]) : body[k]]));

@@ -49,6 +49,12 @@ async fn a_manga_from_its_page_to_reading_offline() {
     let work = json!({ "ext": "my:7", "url": "/w/1" });
     let about = ask(&app, "read:detail", json!([work])).await.unwrap();
     assert_eq!((about["title"].as_str(), about["media"].as_str(), about["favorite"].as_bool(), about["link"].as_str()), (Some("만화"), Some("manga"), Some(false), Some(format!("{site}/w/1").as_str())));
+    assert_eq!(about["refreshing"], false);
+    // Cached mode returns immediately from RAM without touching the network while fresh.
+    open.store(false, std::sync::atomic::Ordering::Relaxed);
+    let cached = ask(&app, "read:detail", json!([work, "cached"])).await.unwrap();
+    assert_eq!((cached["title"].as_str(), cached["refreshing"].as_bool(), cached["stale"].is_null()), (Some("만화"), Some(false), true));
+    open.store(true, std::sync::atomic::Ordering::Relaxed);
     assert_eq!(status(&app, about["cover"].as_str().unwrap()).await, 200);
     let pages = ask(&app, "read:pages", json!([work, "/c/1"])).await.unwrap();
     assert_eq!((pages["pages"].as_array().unwrap().len(), pages["downloaded"].as_bool()), (3, Some(false)));

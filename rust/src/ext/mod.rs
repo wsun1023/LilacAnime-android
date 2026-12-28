@@ -28,7 +28,9 @@ const CODE_LIMIT: usize = 4 * 1024 * 1024;
 /// The pages of chapters asked of one LNReader work.
 const PART_LIMIT: u64 = 50;
 /// The extensions running at once.
-const RUNNING: usize = 3;
+const RUNNING: usize = 6;
+/// Pages of LNReader chapters fetched in parallel per batch.
+const PART_BATCH: usize = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -356,18 +358,46 @@ pub async fn detail(app: &Arc<App>, id: &str, url: &str) -> Result<Value, String
         return Ok(mangayomi::detail(&value, url, &site));
     }
     let mut chapters = lnreader::chapters(&value["chapters"]);
-    let total = value["totalPages"].as_u64();
+    let total = value["totalPages"].as_u64().or_else(|| value["totalPages"].as_str().and_then(|s| s.trim().parse().ok()));
     if chapters.is_empty() || total.is_some_and(|n| n > 1) {
-        let last = total.unwrap_or(PART_LIMIT).min(PART_LIMIT);
         let mut seen: std::collections::HashSet<String> = chapters.iter().map(|c| text(&c["url"])).collect();
-        for number in (if chapters.is_empty() { 1 } else { 2 })..=last {
-            // A page of chapters that does not come leaves those before it.
-            let Ok(part) = run(app, id, "part", json!([url, number.to_string()])).await else { break };
-            let more: Vec<Value> = lnreader::chapters(&part["chapters"]).into_iter().filter(|c| seen.insert(text(&c["url"]))).collect();
-            if more.is_empty() {
+        let mut start = if chapters.is_empty() { 1 } else { 2 };
+        let last = total.unwrap_or(PART_LIMIT).min(PART_LIMIT);
+        // When totalPages is unknown and page 1 wasn't returned, probe page 1 alone first so plugins without parsePage stop immediately.
+        if total.is_none() && start == 1 {
+            if let Ok(part) = run(app, id, "part", json!([url, "1"])).await {
+                let more: Vec<Value> = lnreader::chapters(&part["chapters"]).into_iter().filter(|c| seen.insert(text(&c["url"]))).collect();
+                if more.is_empty() {
+                    return Ok(lnreader::detail(&value, url, &site, chapters));
+                }
+                chapters.extend(more);
+                start = 2;
+            } else {
+                return Ok(lnreader::detail(&value, url, &site, chapters));
+            }
+        }
+        let page_nums: Vec<u64> = (start..=last).collect();
+        let step = if total.is_some() { PART_BATCH } else { 4 };
+        for chunk in page_nums.chunks(step) {
+            let pages: Vec<String> = chunk.iter().map(|n| n.to_string()).collect();
+            let Ok(parts) = run(app, id, "parts", json!([url, pages])).await else { break };
+            let Some(list) = parts.as_array() else { break };
+            let mut stopped = false;
+            for part in list {
+                if part.is_null() {
+                    stopped = true;
+                    break;
+                }
+                let more: Vec<Value> = lnreader::chapters(&part["chapters"]).into_iter().filter(|c| seen.insert(text(&c["url"]))).collect();
+                if more.is_empty() {
+                    stopped = true;
+                    break;
+                }
+                chapters.extend(more);
+            }
+            if stopped || list.len() < chunk.len() {
                 break;
             }
-            chapters.extend(more);
         }
     }
     Ok(lnreader::detail(&value, url, &site, chapters))

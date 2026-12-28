@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// Pages of a chapter fetched at once.
-const PARALLEL: usize = 3;
+const PARALLEL: usize = 5;
 const TRIES: u32 = 3;
 
 #[derive(Default)]

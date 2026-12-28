@@ -9,8 +9,11 @@ use futures_util::StreamExt;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use url::Url;
+
+/// How long a host whose direct connection failed (while Rust ECH reached it) goes to ECH first.
+const ECH_FIRST_FOR: Duration = Duration::from_secs(10 * 60);
 
 pub const TEXT_LIMIT: usize = 16 * 1024 * 1024;
 pub const IMAGE_LIMIT: usize = 32 * 1024 * 1024;
@@ -57,7 +60,21 @@ impl Response {
 
     /// Cloudflare asks for a person: nothing here tries to get past it.
     pub fn challenged(&self) -> bool {
-        matches!(self.status, 403 | 503) && self.header("cf-mitigated").is_some_and(|v| v.eq_ignore_ascii_case("challenge"))
+        if !matches!(self.status, 403 | 503) {
+            return false;
+        }
+        if self.header("cf-mitigated").is_some_and(|v| v.eq_ignore_ascii_case("challenge")) {
+            return true;
+        }
+        let is_cf = self.header("server").is_some_and(|v| v.to_ascii_lowercase().contains("cloudflare")) || self.header("cf-ray").is_some();
+        if !is_cf {
+            return false;
+        }
+        let head = String::from_utf8_lossy(&self.body[..self.body.len().min(16_384)]);
+        head.contains("cdn-cgi/challenge-platform")
+            || head.contains("_cf_chl_opt")
+            || head.contains("cf-browser-verification")
+            || head.contains("<title>Just a moment...</title>")
     }
 
     /// The body as text, in the encoding its header or its <meta> names (UTF-8 otherwise).
@@ -129,19 +146,46 @@ pub struct Verified {
 pub struct Net {
     client: std::sync::OnceLock<reqwest::Client>,
     pub verified: Mutex<HashMap<String, Verified>>,
+    ech_first: Mutex<HashMap<String, Instant>>,
     /// Tests only: the one local port their mock site listens on.
     #[cfg(test)]
     pub test_port: std::sync::atomic::AtomicU16,
 }
 
 impl Net {
+    fn ech_wanted(&self, host: &str) -> bool {
+        let now = Instant::now();
+        let mut map = self.ech_first.lock();
+        match map.get(host) {
+            Some(until) if *until > now => true,
+            Some(_) => {
+                map.remove(host);
+                false
+            }
+            None => false,
+        }
+    }
+
+    fn remember_ech(&self, host: &str) {
+        let now = Instant::now();
+        let mut map = self.ech_first.lock();
+        map.retain(|_, until| *until > now);
+        map.insert(host.to_string(), now + ECH_FIRST_FOR);
+    }
+
+    fn forget_ech(&self, host: &str) {
+        self.ech_first.lock().remove(host);
+    }
+
     fn client(&self, app: &App) -> reqwest::Client {
         self.client
             .get_or_init(|| {
                 reqwest::Client::builder()
                     .proxy(crate::dpi_proxy::reqwest_proxy(app.dpi.clone()))
-                    .connect_timeout(Duration::from_secs(15))
-                    .read_timeout(Duration::from_secs(25))
+                    .connect_timeout(Duration::from_secs(10))
+                    .read_timeout(Duration::from_secs(20))
+                    .pool_max_idle_per_host(12)
+                    .tcp_nodelay(true)
                     .redirect(reqwest::redirect::Policy::none())
                     .dns_resolver(Arc::new(PublicResolver))
                     .build()
@@ -230,17 +274,42 @@ pub async fn fetch(app: &App, jar: Option<&Jar>, request: Request) -> Result<Res
             sent.push(("user-agent".into(), USER_AGENT.into()));
         }
 
+        let ech_ok = |res: crate::ech::EchResponse, limit: usize, url_str: &str, hop: usize, jar: Option<&Jar>| -> Option<Response> {
+            if res.body.len() > limit {
+                return None;
+            }
+            let moved = res.url != url_str;
+            let headers: Vec<(String, String)> = res.headers.into_iter().map(|(k, v)| (k.to_ascii_lowercase(), v)).collect();
+            if let Some(jar) = jar {
+                let target_host = Url::parse(&res.url).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase)).unwrap_or_else(|| host.clone());
+                for (_, value) in headers.iter().filter(|(k, _)| k == "set-cookie") {
+                    jar.store(&target_host, value);
+                }
+            }
+            Some(Response { status: res.status, url: res.url, headers, body: res.body, redirected: moved || hop > 0 })
+        };
+
+        let mut tried_ech = false;
+        if url.scheme() == "https" && request.follow && net.ech_wanted(&host) {
+            tried_ech = true;
+            let refs: Vec<(&str, String)> = sent.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+            if let Some(res) = crate::ech::fetch(&client, &method, url.as_str(), &refs, body.as_deref()).await.and_then(|r| ech_ok(r, request.limit, url.as_str(), hop, jar)) {
+                return Ok(res);
+            }
+            net.forget_ech(&host);
+        }
+
         let answer = send(&client, &method, &url, &sent, body.as_deref(), request.limit).await;
         let answer = match answer {
             Ok(answer) => answer,
-            Err(Failed::Connect(error)) if url.scheme() == "https" => {
+            Err(Failed::Connect(error)) if url.scheme() == "https" && !tried_ech => {
                 let refs: Vec<(&str, String)> = sent.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-                match crate::ech::fetch(&client, &method, url.as_str(), &refs, body.as_deref()).await {
-                    Some(res) if res.body.len() <= request.limit => {
-                        let moved = res.url != url.as_str();
-                        return Ok(Response { status: res.status, url: res.url, headers: res.headers.into_iter().map(|(k, v)| (k.to_ascii_lowercase(), v)).collect(), body: res.body, redirected: moved || hop > 0 });
+                match crate::ech::fetch(&client, &method, url.as_str(), &refs, body.as_deref()).await.and_then(|r| ech_ok(r, request.limit, url.as_str(), hop, jar)) {
+                    Some(res) => {
+                        net.remember_ech(&host);
+                        return Ok(res);
                     }
-                    _ => return Err(format!("연결하지 못했어요 ({host}): {error}")),
+                    None => return Err(format!("연결하지 못했어요 ({host}): {error}")),
                 }
             }
             Err(Failed::Connect(error) | Failed::Other(error)) => return Err(format!("연결하지 못했어요 ({host}): {error}")),
@@ -291,7 +360,7 @@ async fn send(client: &reqwest::Client, method: &str, url: &Url, headers: &[(Str
     if let Some(body) = body {
         request = request.body(body.to_string());
     }
-    let response = request.send().await.map_err(|e| if e.is_connect() { Failed::Connect(reason(&e)) } else { Failed::Other(reason(&e)) })?;
+    let response = request.send().await.map_err(|e| if e.is_connect() || e.is_timeout() { Failed::Connect(reason(&e)) } else { Failed::Other(reason(&e)) })?;
     let status = response.status().as_u16();
     let headers: Vec<(String, String)> = response.headers().iter().map(|(k, v)| (k.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
     let too_large = || Failed::Other(format!("응답이 너무 커요 ({}MB 초과)", limit / 1024 / 1024));
@@ -380,5 +449,15 @@ mod tests {
         page.extend(korean);
         assert!(response("text/html", page).text().ends_with("한글"));
         assert_eq!(response("application/json", "한글".into()).text(), "한글");
+    }
+
+    #[test]
+    fn ech_first_is_remembered_and_forgotten() {
+        let net = Net::default();
+        assert!(!net.ech_wanted("cdn.example"));
+        net.remember_ech("cdn.example");
+        assert!(net.ech_wanted("cdn.example"));
+        net.forget_ech("cdn.example");
+        assert!(!net.ech_wanted("cdn.example"));
     }
 }

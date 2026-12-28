@@ -19,6 +19,11 @@ use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// How long a work's detail stays fresh in RAM before a background refresh is requested.
+const DETAIL_FRESH: Duration = Duration::from_secs(3 * 60);
+const DETAIL_CACHE_LIMIT: usize = 40;
 
 #[derive(Default)]
 pub struct State {
@@ -26,8 +31,8 @@ pub struct State {
     pub media: media_proxy::Table,
     pub downloads: download::State,
     pub translate: translate::State,
-    /// The last works opened, kept for the ones that are then read or put in the list.
-    details: Mutex<VecDeque<(String, Value)>>,
+    /// The last works opened (with fetch time), kept for fast reopening and offline fallback.
+    details: Mutex<VecDeque<(String, Value, Instant)>>,
     /// The last novel chapters opened: the translation reads the same text.
     chapters: Mutex<VecDeque<(String, Arc<ChapterText>)>>,
 }
@@ -77,13 +82,26 @@ fn recall<T: Clone>(list: &Mutex<VecDeque<(String, T)>>, id: &str) -> Option<T> 
     list.lock().iter().find(|(k, _)| k == id).map(|(_, v)| v.clone())
 }
 
+fn remember_detail(list: &Mutex<VecDeque<(String, Value, Instant)>>, id: &str, value: Value) {
+    let mut list = list.lock();
+    list.retain(|(k, _, _)| k != id);
+    list.push_back((id.to_string(), value, Instant::now()));
+    while list.len() > DETAIL_CACHE_LIMIT {
+        list.pop_front();
+    }
+}
+
+fn recall_detail(list: &Mutex<VecDeque<(String, Value, Instant)>>, id: &str) -> Option<(Value, Instant)> {
+    list.lock().iter().find(|(k, _, _)| k == id).map(|(_, v, at)| (v.clone(), *at))
+}
+
 fn detail_file(app: &App, id: &str) -> PathBuf {
     app.config.user_data.join("read-details").join(format!("{}.json", ext::file_name(id)))
 }
 
 /// A work of the list, or one read or downloaded, can be opened without its source: what it said last is kept.
 fn keep_detail(app: &App, id: &str) {
-    if let Some(detail) = recall(&app.ipc.read.details, id) {
+    if let Some((detail, _)) = recall_detail(&app.ipc.read.details, id) {
         let _ = ext::write_json(&detail_file(app, id), &detail);
     }
 }
@@ -128,10 +146,11 @@ async fn list(app: &Arc<App>, ext: &str, kind: &str, query: &str, page: &Value, 
     Ok(dress(app, ext, ext::page(app, ext, kind, query, number, filters).await?))
 }
 
-async fn detail(app: &Arc<App>, work: &Value) -> Answer {
+async fn detail(app: &Arc<App>, work: &Value, mode: &str) -> Answer {
     let r = Ref::of(work)?;
     let known = library::get(app, &r.id).unwrap_or(Value::Null);
     let mut stale = Value::Null;
+    let mut refreshing = false;
     let mut out = if r.local() {
         let file = local_file(app, &r.id)?;
         let chapters = blocking(move || local::chapters(&file)).await?;
@@ -139,27 +158,47 @@ async fn detail(app: &Arc<App>, work: &Value) -> Answer {
         chapters.reverse();
         json!({ "title": known["title"], "url": r.url, "author": known["author"], "artist": "", "description": known["description"], "genres": [], "status": "unknown", "media": known["media"], "chapters": chapters })
     } else {
-        match ext::detail(app, &r.ext, &r.url).await {
-            Ok(mut detail) => {
-                for name in ["title", "coverUrl"] {
-                    if text(&detail[name]).is_empty() {
-                        detail[name] = work[name].clone();
-                    }
-                }
-                detail["media"] = ext::info(app, &r.ext).map(|e| e["media"].clone()).unwrap_or_default();
-                remember(&app.ipc.read.details, &r.id, detail.clone(), 20);
-                if !known.is_null() {
-                    keep_detail(app, &r.id);
-                }
-                detail
-            }
-            Err(error) => {
+        let cached = if mode == "cached" {
+            if let Some((saved, at)) = recall_detail(&app.ipc.read.details, &r.id) {
+                refreshing = at.elapsed() >= DETAIL_FRESH;
+                Some(saved)
+            } else {
                 let kept = ext::read_json(&detail_file(app, &r.id));
-                if kept.is_null() {
-                    return Err(error);
+                if !kept.is_null() {
+                    refreshing = true;
+                    Some(kept)
+                } else {
+                    None
                 }
-                stale = json!(error);
-                kept
+            }
+        } else {
+            None
+        };
+        if let Some(saved) = cached {
+            saved
+        } else {
+            match ext::detail(app, &r.ext, &r.url).await {
+                Ok(mut detail) => {
+                    for name in ["title", "coverUrl"] {
+                        if text(&detail[name]).is_empty() {
+                            detail[name] = work[name].clone();
+                        }
+                    }
+                    detail["media"] = ext::info(app, &r.ext).map(|e| e["media"].clone()).unwrap_or_default();
+                    remember_detail(&app.ipc.read.details, &r.id, detail.clone());
+                    if !known.is_null() {
+                        keep_detail(app, &r.id);
+                    }
+                    detail
+                }
+                Err(error) => {
+                    let kept = recall_detail(&app.ipc.read.details, &r.id).map(|(v, _)| v).unwrap_or_else(|| ext::read_json(&detail_file(app, &r.id)));
+                    if kept.is_null() {
+                        return Err(error);
+                    }
+                    stale = json!(error);
+                    kept
+                }
             }
         }
     };
@@ -177,6 +216,7 @@ async fn detail(app: &Arc<App>, work: &Value) -> Answer {
     out["last"] = known["last"].clone();
     out["anilistId"] = known["anilistId"].clone();
     out["stale"] = stale;
+    out["refreshing"] = json!(refreshing);
     out["source"] = json!(if r.local() { "내 파일".to_string() } else { ext::info(app, &r.ext).map(|e| text(&e["name"])).unwrap_or_default() });
     // The page's own address on the source's site, for 원본 보기.
     out["link"] = json!(if r.local() { None } else { url::Url::parse(&r.url).ok().or_else(|| url::Url::parse(&ext::site(app, &r.ext)).ok()?.join(&r.url).ok()).filter(|u| matches!(u.scheme(), "http" | "https")).map(|u| u.to_string()) });
@@ -191,7 +231,10 @@ async fn pages(app: &Arc<App>, work: &Value, chapter: &str) -> Answer {
         let file = local_file(app, &r.id)?;
         let (from, chapter) = (file.clone(), chapter.to_string());
         let pages = blocking(move || local::chapter_pages(&from, &chapter)).await?;
-        return Ok(json!({ "pages": pages.into_iter().map(|entry| media.address(Source::Packed { file: file.clone(), entry })).collect::<Vec<_>>(), "downloaded": true }));
+        let keys: Vec<String> = pages.into_iter().map(|entry| media.put(Source::Packed { file: file.clone(), entry })).collect();
+        let addresses: Vec<String> = keys.iter().map(|k| format!("/__lilac_media?k={k}")).collect();
+        media.register_sequence(app, keys);
+        return Ok(json!({ "pages": addresses, "downloaded": true }));
     }
     if let Some(dir) = download::folder(app, &r.id, chapter) {
         let pages = download::pages(&dir);
@@ -200,7 +243,14 @@ async fn pages(app: &Arc<App>, work: &Value, chapter: &str) -> Answer {
         }
     }
     let pages = ext::pages(app, &r.ext, chapter).await?;
-    Ok(json!({ "pages": pages.into_iter().map(|(url, headers)| media.address(Source::Remote { ext: r.ext.clone(), url, headers })).collect::<Vec<_>>(), "downloaded": false }))
+    // Warm up image headers once before concurrent page fetches start so they don't stampede QuickJS.
+    if pages.iter().any(|(_, h)| h.is_empty()) {
+        let _ = ext::image_headers(app, &r.ext).await;
+    }
+    let keys: Vec<String> = pages.into_iter().map(|(url, headers)| media.put(Source::Remote { ext: r.ext.clone(), url, headers })).collect();
+    let addresses: Vec<String> = keys.iter().map(|k| format!("/__lilac_media?k={k}")).collect();
+    media.register_sequence(app, keys);
+    Ok(json!({ "pages": addresses, "downloaded": false }))
 }
 
 /// What a chapter's relative addresses are relative to.
@@ -333,7 +383,7 @@ fn strings(value: &Value) -> Vec<String> {
 
 /// What the page knows of a work, filled in with what was last heard of it.
 fn about(app: &App, r: &Ref, work: &Value) -> Value {
-    let mut about = recall(&app.ipc.read.details, &r.id).unwrap_or_else(|| ext::read_json(&detail_file(app, &r.id)));
+    let mut about = recall_detail(&app.ipc.read.details, &r.id).map(|(v, _)| v).unwrap_or_else(|| ext::read_json(&detail_file(app, &r.id)));
     if let Some(record) = library::get(app, &r.id).filter(|_| about.is_null()) {
         about = record;
     }
@@ -361,7 +411,7 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
         "read:latest" => list(app, &first, "latest", "", arg(1), arg(2)).await,
         "read:search" => list(app, &first, "search", &text(arg(1)), arg(2), arg(3)).await,
         "read:filters" => ext::filters(app, &first).await,
-        "read:detail" => detail(app, arg(0)).await,
+        "read:detail" => detail(app, arg(0), &text(arg(1))).await,
         "read:pages" => pages(app, arg(0), &text(arg(1))).await,
         "read:chapter" => match of() {
             Ok(r) => chapter_text(app, &r, &text(arg(1)), &text(arg(2))).await.map(|t| json!({ "html": t.text.html, "count": t.text.paragraphs.len(), "hash": t.hash, "downloaded": t.downloaded, "translation": translate::kept(app, &r.id, &text(arg(1))) })),
