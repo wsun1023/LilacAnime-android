@@ -1,13 +1,22 @@
-/* 만화·소설: the 애니 | 만화 | 소설 switch, #readView, #readDetail, 설정 > 확장 (reading.js) and the two readers. */
-.media-switch{display:flex;width:max-content;max-width:100%;gap:2px;margin:0 0 14px;padding:3px;border:1px solid var(--line);border-radius:999px;background:var(--panel)}
-.media-switch button{min-width:64px;min-height:36px;padding:0 16px;border:0;border-radius:999px;background:transparent;color:var(--muted);font:inherit;font-size:14px;font-weight:700;cursor:pointer}
-.media-switch button.selected{background:var(--lilac);color:#1c1b1f}
-body.light .media-switch button.selected{color:#fff}
-#homeView{position:relative}
-#homeView>.media-switch{position:absolute;z-index:6;top:calc(var(--ott-head) + 14px);left:var(--ott-gutter);border-color:#ffffff30;background:#141414b3;backdrop-filter:blur(10px)}
-#homeView>.media-switch button:not(.selected){color:#ffffffd9}
-/* The notice over the picture goes under the switch. */
-#homeView .source-notice{top:calc(var(--ott-head) + 66px)!important}
+/* 만화·소설: 홈 탭 길게 누르기 콘텐츠 전환 창, #readView, #readDetail, 설정 > 확장 (reading.js) and the two readers. */
+dialog.media-picker-dialog{width:min(360px,calc(100vw - 32px));max-width:none;padding:20px;border:1px solid var(--line);border-radius:18px;background:var(--panel);color:var(--text);box-shadow:0 20px 50px #0006}
+dialog.media-picker-dialog::backdrop{background:#0008;backdrop-filter:blur(6px)}
+.media-picker-head{margin:0 0 14px}
+.media-picker-head h2{margin:0 0 4px;font-size:18px;font-weight:700}
+.media-picker-head p{margin:0;color:var(--muted);font-size:13px;line-height:1.45}
+.media-picker-list{display:grid;gap:8px}
+.media-picker-option{display:flex;align-items:center;gap:12px;width:100%;min-height:60px;padding:10px 14px;border:1px solid var(--line);border-radius:14px;background:var(--panel2);color:var(--text);font:inherit;text-align:left;cursor:pointer;transition:border-color .15s,background-color .15s}
+.media-picker-option.selected{border-color:var(--lilac);background:color-mix(in srgb,var(--lilac) 18%,var(--panel2))}
+.media-picker-icon{display:grid;flex:none;place-items:center;width:40px;height:40px;border-radius:11px;background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--text)}
+.media-picker-option.selected .media-picker-icon{background:var(--lilac);color:#1c1b1f}
+body.light .media-picker-option.selected .media-picker-icon{color:#fff}
+.media-picker-copy{display:grid;flex:1;gap:2px;min-width:0}
+.media-picker-copy b{font-size:15px;font-weight:700}
+.media-picker-copy small{color:var(--muted);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.media-picker-check{display:grid;flex:none;place-items:center;width:24px;height:24px;color:var(--lilac);opacity:0}
+.media-picker-option.selected .media-picker-check{opacity:1}
+.media-picker-actions{display:flex;justify-content:flex-end;margin-top:14px}
+.media-picker-actions button{min-height:40px;padding:0 18px}
 
 .read-icon{display:inline-grid;place-items:center}
 .read-icon svg,.reader svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
@@ -229,7 +238,4 @@ dialog.reader::before,dialog.reader::after{content:none!important}
   .read-hero .read-actions .primary{flex:1 1 100%}
 }
 
-/* On the phone (android-mobile.css): the home's picture goes up under the status bar, the switch does not. */
-html.android #homeView>.media-switch{top:calc(12px + var(--ott-head,0px) + var(--status-top,0px))}
-html.android body #homeView .source-notice{top:calc(66px + var(--ott-head,0px) + var(--status-top,0px))!important}
 html.android dialog.reader[open]{top:0!important}

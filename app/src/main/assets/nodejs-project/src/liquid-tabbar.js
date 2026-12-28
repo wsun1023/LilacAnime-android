@@ -158,7 +158,9 @@
   if (typeof ResizeObserver === 'function') new ResizeObserver(() => relayout()).observe(nav);
 
   /* ---- 누르기·끌기 ---- */
-  let pid = null, glassPress = false, dragging = false, startX = 0, grabOffset = 0, swallowClick = false, swallowTimer = 0, hover = null;
+  let pid = null, glassPress = false, dragging = false, startX = 0, startY = 0, grabOffset = 0, swallowClick = false, swallowTimer = 0, hover = null, holdTimer = 0;
+  const HOME_HOLD_MS = 420;
+  const clearHold = () => { if (holdTimer) { clearTimeout(holdTimer); holdTimer = 0; } };
 
   function nearest(centerX) {
     let best = null, bestD = Infinity;
@@ -207,10 +209,12 @@
     if (!btn) return;
     swallowClick = false;
     clearTimeout(swallowTimer);
+    clearHold();
     pid = e.pointerId;
     glassPress = enabled();
     dragging = false;
     startX = e.clientX;
+    startY = e.clientY;
     if (glassPress) {
       // 누르는 순간 렌즈가 떠올라 누른 탭으로 간다.
       sidebar.classList.add('lg-pressing');
@@ -221,12 +225,26 @@
     } else {
       hover = btn;
     }
+    // 홈 탭을 꾹 누르면 애니·만화·소설 전환 창을 연다.
+    if (btn.dataset.view === 'home') {
+      holdTimer = setTimeout(() => {
+        holdTimer = 0;
+        if (pid == null || dragging || hover !== btn) return;
+        tick(15);
+        armSwallow();
+        release(false);
+        window.dispatchEvent(new CustomEvent('lilac-home-longpress'));
+      }, HOME_HOLD_MS);
+    }
   });
 
   addEventListener('pointermove', e => {
-    if (e.pointerId !== pid || !glassPress) return;
+    if (e.pointerId !== pid) return;
+    if (holdTimer && Math.hypot(e.clientX - startX, e.clientY - startY) >= 10) clearHold();
+    if (!glassPress) return;
     if (!dragging) {
       if (Math.abs(e.clientX - startX) < 6) return;
+      clearHold();
       dragging = true;
       try { nav.setPointerCapture(pid); } catch {}
       const x = navX(startX);
@@ -243,6 +261,7 @@
   }, true);
 
   function release(commit, ev) {
+    clearHold();
     if (pid == null) return;
     try { nav.releasePointerCapture(pid); } catch {}
     pid = null;

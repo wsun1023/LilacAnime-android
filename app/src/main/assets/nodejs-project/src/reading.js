@@ -127,8 +127,15 @@
   const view = document.getElementById('readView'), body = h('div', { class: 'read-body' });
   view.append(body);
 
-  // ---- 애니 | 만화 | 소설 -------------------------------------------------------------------------------------------
+  // ---- 애니 | 만화 | 소설 (홈 탭을 길게 눌러 전환) ------------------------------------------------------------------
+  const MEDIA_MODES = [
+    { value: 'anime', name: '애니', desc: '애니메이션 · 방영작 · 시청 기록', path: 'M4 5h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Zm6 3.5 5 2.5-5 2.5v-5ZM8 20h8' },
+    { value: 'manga', name: '만화', desc: '만화 · 웹툰 · CBZ/CBR', path: 'M4 5.5A1.5 1.5 0 0 1 5.5 4H11v16H5.5A1.5 1.5 0 0 1 4 18.5v-13ZM13 4h5.5A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5H13V4Z' },
+    { value: 'novel', name: '소설', desc: '웹소설 · 라이트노벨 · EPUB/TXT', path: 'M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5A2.5 2.5 0 0 0 4 22V5.5ZM4 19.5A2.5 2.5 0 0 1 6.5 17H20M8 8h8M8 12h6' },
+  ];
+  const MEDIA_LABELS = { anime: '애니', manga: '만화', novel: '소설' };
   const topSearch = document.getElementById('globalSearch'), searchHint = topSearch?.placeholder;
+  const homeNav = document.querySelector('.sidebar .nav[data-view="home"]');
   // A wide screen's search box is above every page: it searches the kind that is on.
   topSearch?.addEventListener('keydown', event => {
     if (event.key !== 'Enter' || event.isComposing || media === 'anime' || !topSearch.value.trim()) return;
@@ -137,39 +144,100 @@
     shownFor = '';
     route('search').then(() => body.querySelector('.read-search button')?.click());
   }, true);
-  const switches = [];
-  const makeSwitch = () => {
-    const row = h('div', { class: 'media-switch', role: 'radiogroup', ariaLabel: '콘텐츠 종류' });
-    for (const [value, name] of [['anime', '애니'], ['manga', '만화'], ['novel', '소설']]) row.append(h('button', { type: 'button', role: 'radio', dataset: { media: value }, onclick: () => choose(value) }, name));
-    switches.push(row);
-    return row;
-  };
-  const markSwitches = () => {
-    for (const row of switches) for (const button of row.children) {
-      const on = button.dataset.media === media;
-      button.classList.toggle('selected', on);
-      button.setAttribute('aria-checked', String(on));
-    }
+
+  let pickerDialog = null, pickerOpenedAt = 0;
+  const syncMediaUI = () => {
     document.body.dataset.media = media;
     if (topSearch) topSearch.placeholder = NAMES[media] ? `${NAMES[media]} 제목을 검색해 보세요` : searchHint;
+    if (homeNav) {
+      const label = `홈 · ${MEDIA_LABELS[media] || '애니'} (길게 눌러 전환)`;
+      homeNav.title = label;
+      homeNav.setAttribute('aria-label', label);
+    }
+    if (pickerDialog) {
+      pickerDialog.querySelectorAll('.media-picker-option').forEach(btn => {
+        const on = btn.dataset.media === media;
+        btn.classList.toggle('selected', on);
+        btn.setAttribute('aria-checked', String(on));
+      });
+    }
   };
   const choose = value => {
-    const from = media === 'anime' ? (document.querySelector('.view.active')?.id || 'homeView').replace(/View$/, '') : page;
+    const activeId = document.querySelector('.view.active')?.id || 'homeView';
+    const from = activeId === 'readView' ? page : activeId.replace(/View$/, '');
+    const same = media === value;
     media = value;
     save('mediaKind', value);
-    markSwitches();
+    syncMediaUI();
     const to = ['home', 'all', 'search', 'library'].includes(from) ? from : 'home';
+    if (same && ((value === 'anime' && activeId === `${to}View`) || (value !== 'anime' && activeId === 'readView' && page === to))) return;
     if (value === 'anime') switchView(to); else route(to);
   };
-  for (const id of ['homeView', 'allView', 'searchView', 'libraryView']) document.getElementById(id).prepend(makeSwitch());
-  view.prepend(makeSwitch());
+  const openMediaPicker = () => {
+    if (!pickerDialog) {
+      pickerDialog = h('dialog', { class: 'media-picker-dialog', ariaLabel: '콘텐츠 전환' },
+        h('div', { class: 'media-picker-head' },
+          h('h2', {}, '콘텐츠 전환'),
+          h('p', {}, '홈 탭을 길게 눌러 언제든 바꿀 수 있어요.')),
+        h('div', { class: 'media-picker-list', role: 'radiogroup', ariaLabel: '콘텐츠 종류' },
+          ...MEDIA_MODES.map(item => h('button', {
+            type: 'button',
+            role: 'radio',
+            class: 'media-picker-option',
+            dataset: { media: item.value },
+            onclick: () => { pickerDialog.close(); choose(item.value); },
+          },
+            h('span', { class: 'media-picker-icon', ariaHidden: 'true' }, icon(item.path)),
+            h('span', { class: 'media-picker-copy' }, h('b', {}, item.name), h('small', {}, item.desc)),
+            h('span', { class: 'media-picker-check', ariaHidden: 'true' }, icon('m5 12 5 5 9-9'))))),
+        h('div', { class: 'media-picker-actions' },
+          h('button', { type: 'button', class: 'ghost', onclick: () => pickerDialog.close() }, '닫기')));
+      pickerDialog.addEventListener('click', event => {
+        if (event.target === pickerDialog && performance.now() - pickerOpenedAt > 350) pickerDialog.close();
+      });
+      document.body.append(pickerDialog);
+    }
+    syncMediaUI();
+    if (!pickerDialog.open) {
+      pickerOpenedAt = performance.now();
+      pickerDialog.showModal();
+    }
+  };
+  window.addEventListener('lilac-home-longpress', openMediaPicker);
+  // Desktop / non-Android fallback: long-press or right-click on 홈 opens the same picker.
+  if (homeNav && !document.documentElement.classList.contains('android')) {
+    let holdTimer = 0, startX = 0, startY = 0, swallowNextClick = false;
+    const cancelHold = () => { if (holdTimer) { clearTimeout(holdTimer); holdTimer = 0; } };
+    homeNav.addEventListener('contextmenu', event => { event.preventDefault(); openMediaPicker(); });
+    homeNav.addEventListener('pointerdown', event => {
+      if (event.button > 0 || !event.isPrimary) return;
+      swallowNextClick = false;
+      startX = event.clientX; startY = event.clientY;
+      cancelHold();
+      holdTimer = setTimeout(() => { holdTimer = 0; swallowNextClick = true; openMediaPicker(); }, 420);
+    });
+    homeNav.addEventListener('pointermove', event => {
+      if (holdTimer && Math.hypot(event.clientX - startX, event.clientY - startY) >= 10) cancelHold();
+    });
+    homeNav.addEventListener('pointerup', cancelHold);
+    homeNav.addEventListener('pointercancel', cancelHold);
+    homeNav.addEventListener('pointerleave', cancelHold);
+    homeNav.addEventListener('click', event => {
+      if (!swallowNextClick) return;
+      swallowNextClick = false;
+      event.stopImmediatePropagation();
+      event.preventDefault();
+    }, true);
+  }
 
   const route = async name => {
-    const again = view.classList.contains('active') && page === name && shownFor === media;
+    const wasRead = view.classList.contains('active');
+    const again = wasRead && page === name && shownFor === media;
     page = name;
     switchView('read');
     document.querySelectorAll('.nav').forEach(nav => nav.classList.toggle('active', nav.dataset.view === name));
     if (again && name !== 'library' && name !== 'home') return;
+    if (wasRead && !again) { const main = document.querySelector('main'); if (main) main.scrollTop = 0; }
     shownFor = media;
     const mine = turn('route');
     if (!body.childElementCount) body.append(h('p', { class: 'read-note' }, '불러오는 중…'));
@@ -208,7 +276,7 @@
       const work = await api.readImport();
       if (!work) return;
       notify(`${work.title} 파일을 추가했어요.`);
-      if (work.media !== media) { media = work.media; save('mediaKind', media); markSwitches(); }
+      if (work.media !== media) { media = work.media; save('mediaKind', media); syncMediaUI(); }
       if (view.classList.contains('active')) route(page);
       openDetail(work);
     } catch (error) { notify(message(error)); } finally { if (button) button.disabled = false; }
@@ -217,42 +285,49 @@
     h('h2', {}, `${NAMES[media]}를 읽을 준비를 해 볼까요?`.replace('소설를', '소설을')),
     h('p', {}, media === 'novel' ? '가지고 있는 EPUB·TXT 파일을 열거나, 확장 저장소를 추가해 온라인 소스를 쓸 수 있어요.' : '가지고 있는 CBZ·CBR·CB7 파일을 열거나, 확장 저장소를 추가해 온라인 소스를 쓸 수 있어요.'),
     h('div', { class: 'read-error-actions' }, importButton(), h('button', { type: 'button', class: 'primary', onclick: openExtensions }, '확장 설정')));
-  const openExtensions = () => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); switchView('settings'); window.showSettingsPane?.('extensions'); };
+  const openExtensions = () => {
+    document.querySelectorAll('dialog[open]').forEach(d => d.close());
+    if (NAMES[media]) find.media = media;
+    switchView('settings');
+    window.showSettingsPane?.('extensions');
+    showExtensions();
+  };
 
   // ---- 홈 -----------------------------------------------------------------------------------------------------------
   const nearby = new IntersectionObserver(entries => {
     for (const entry of entries) if (entry.isIntersecting) { nearby.unobserve(entry.target); entry.target.load?.(); }
   }, { rootMargin: '400px' });
   const showHome = async () => {
-    const mine = turn('page');
+    const kind = media, mine = turn('page');
     const [history, library] = await Promise.all([api.readHistory().catch(() => []), api.readLibrary().catch(() => [])]);
-    if (!mine()) return;
-    const parts = [], read = history.filter(w => w.media === media && w.last), own = library.filter(w => w.media === media);
+    if (!mine() || media !== kind) return;
+    const parts = [], read = history.filter(w => w.media === kind && w.last), own = library.filter(w => w.media === kind);
     if (read.length) {
       const { section, list } = rail('이어서 읽기');
       list.append(...read.slice(0, 20).map(work => card(work, place(work))));
       parts.push(section);
     }
     if (own.length) {
-      const { section, list } = rail('보관함', h('button', { type: 'button', class: 'text-btn', onclick: () => route('library') }, '전체 보기 →'));
+      const { section, list } = rail(`${NAMES[kind]} 보관함`, h('button', { type: 'button', class: 'text-btn', onclick: () => route('library') }, '전체 보기 →'));
       list.append(...own.slice(0, 20).map(work => card(work, work.source)));
       parts.push(section);
     }
     for (const source of sources()) {
-      const { section, list } = rail(source.name, h('button', { type: 'button', class: 'text-btn', onclick: () => { save(`readSource:${media}`, source.id); shownFor = ''; route('all'); } }, '더 보기 →'));
+      const { section, list } = rail(source.name, h('button', { type: 'button', class: 'text-btn', onclick: () => { save(`readSource:${kind}`, source.id); shownFor = ''; route('all'); } }, '더 보기 →'));
       list.append(...skeletons(6));
       section.load = async () => {
         try {
           const found = await api.readPopular(source.id, 1);
-          list.replaceChildren(...found.items.slice(0, 24).map(work => card({ ...work, media })));
+          if (!mine()) return;
+          list.replaceChildren(...found.items.slice(0, 24).map(work => card({ ...work, media: kind })));
           if (!found.items.length) list.replaceChildren(h('p', { class: 'read-note' }, '보여 줄 작품이 없어요.'));
-        } catch (error) { list.replaceChildren(errorBox(error, () => { list.replaceChildren(...skeletons(6)); section.load(); })); }
+        } catch (error) { if (mine()) list.replaceChildren(errorBox(error, () => { list.replaceChildren(...skeletons(6)); section.load(); })); }
       };
       parts.push(section);
       nearby.observe(section);
     }
     if (!sources().length) parts.push(empty()); else parts.push(h('div', { class: 'read-foot' }, importButton()));
-    body.replaceChildren(h('div', { class: 'page-head' }, h('h1', {}, NAMES[media])), ...parts);
+    body.replaceChildren(h('div', { class: 'page-head' }, h('h1', {}, NAMES[kind])), ...parts);
   };
 
   // ---- a source's filters: both kinds of extension, as one form ----------------------------------------------------
@@ -309,10 +384,11 @@
   // ---- 전체: one source's works --------------------------------------------------------------------------------------
   const sourceSelect = (id, change) => h('select', { ariaLabel: '소스', class: 'read-source', onchange: event => change(event.target.value) }, ...sources().map(s => h('option', { value: s.id, selected: s.id === id }, `${s.name}${s.lang ? ` (${s.lang})` : ''}`)));
   const showBrowse = () => {
+    const kind = media;
     turn('page');
-    if (!sources().length) return void body.replaceChildren(h('div', { class: 'page-head' }, h('h1', {}, `전체 ${NAMES[media]}`)), empty());
-    const kept = saved(`readSource:${media}`), source = sources().find(s => s.id === kept) || sources()[0];
-    let kind = 'popular', number = 0, filters = null, query = '', loading = false;
+    if (!sources().length) return void body.replaceChildren(h('div', { class: 'page-head' }, h('h1', {}, `전체 ${NAMES[kind]}`)), empty());
+    const kept = saved(`readSource:${kind}`), source = sources().find(s => s.id === kept) || sources()[0];
+    let tabKind = 'popular', number = 0, filters = null, query = '', loading = false;
     const grid = h('div', { class: 'read-grid' }), status = h('div', { class: 'read-status' }), more = h('button', { type: 'button', class: 'ghost load-more', hidden: true, onclick: () => load() }, '더 불러오기');
     const panel = h('div', { class: 'read-filter-panel', hidden: true });
     const load = async fresh => {
@@ -324,13 +400,13 @@
       more.disabled = true;
       try {
         const next = number + 1;
-        const found = query || (kind === 'search') ? await api.readSearch(source.id, query, next, filters) : await (kind === 'latest' ? api.readLatest : api.readPopular)(source.id, next, kind === 'popular' ? filters : null);
+        const found = query || (tabKind === 'search') ? await api.readSearch(source.id, query, next, filters) : await (tabKind === 'latest' ? api.readLatest : api.readPopular)(source.id, next, tabKind === 'popular' ? filters : null);
         if (!mine()) return;
         number = next;
         if (fresh) grid.replaceChildren();
         const known = new Set([...grid.children].map(c => c.dataset.url));
         const items = found.items.filter(w => !known.has(w.url));
-        for (const work of items) { const c = card({ ...work, media }); c.dataset.url = work.url; grid.append(c); }
+        for (const work of items) { const c = card({ ...work, media: kind }); c.dataset.url = work.url; grid.append(c); }
         more.hidden = !found.hasNext || !items.length;
         if (!grid.childElementCount) status.append(h('p', { class: 'read-note' }, '조건에 맞는 작품이 없어요.'));
       } catch (error) {
@@ -340,8 +416,8 @@
       } finally { if (mine()) { loading = false; more.disabled = false; } }
     };
     const chips = h('div', { class: 'sort-chips', role: 'radiogroup', ariaLabel: '정렬' });
-    const chip = (value, name) => h('button', { type: 'button', role: 'radio', class: kind === value ? 'selected' : '', ariaChecked: String(kind === value), onclick: event => {
-      kind = value; query = '';
+    const chip = (value, name) => h('button', { type: 'button', role: 'radio', class: tabKind === value ? 'selected' : '', ariaChecked: String(tabKind === value), onclick: event => {
+      tabKind = value; query = '';
       for (const b of chips.children) { const on = b === event.currentTarget; b.classList.toggle('selected', on); b.setAttribute('aria-checked', String(on)); }
       load(true);
     } }, name);
@@ -354,30 +430,31 @@
       const given = answer.filters, some = Array.isArray(given) ? given.length : Object.keys(given || {}).length;
       if (!some) return;
       filterButton.hidden = false;
-      const fill = () => { const values = structuredClone(given); panel.replaceChildren(filterForm(values, () => { filters = values; }), h('div', { class: 'read-error-actions' }, h('button', { type: 'button', class: 'ghost', onclick: () => { filters = null; fill(); load(true); } }, '초기화'), h('button', { type: 'button', class: 'primary', onclick: () => { filters = values; if (kind === 'latest') chips.children[0].click(); else load(true); panel.hidden = true; filterButton.setAttribute('aria-expanded', 'false'); } }, '필터 적용'))); };
+      const fill = () => { const values = structuredClone(given); panel.replaceChildren(filterForm(values, () => { filters = values; }), h('div', { class: 'read-error-actions' }, h('button', { type: 'button', class: 'ghost', onclick: () => { filters = null; fill(); load(true); } }, '초기화'), h('button', { type: 'button', class: 'primary', onclick: () => { filters = values; if (tabKind === 'latest') chips.children[0].click(); else load(true); panel.hidden = true; filterButton.setAttribute('aria-expanded', 'false'); } }, '필터 적용'))); };
       fill();
     }).catch(() => { });
-    body.replaceChildren(h('div', { class: 'page-head' }, h('h1', {}, `전체 ${NAMES[media]}`)),
-      h('div', { class: 'read-tools' }, sourceSelect(source.id, id => { save(`readSource:${media}`, id); showBrowse(); }), chips, filterButton), panel, grid, status, more);
+    body.replaceChildren(h('div', { class: 'page-head' }, h('h1', {}, `전체 ${NAMES[kind]}`)),
+      h('div', { class: 'read-tools' }, sourceSelect(source.id, id => { save(`readSource:${kind}`, id); showBrowse(); }), chips, filterButton), panel, grid, status, more);
     load(true);
   };
 
   // ---- 검색: every source at once -----------------------------------------------------------------------------------
   const showSearch = () => {
+    const kind = media;
     turn('page');
     const results = h('div');
-    const input = h('input', { type: 'search', placeholder: `${NAMES[media]} 제목 입력`, value: saved(`readQuery:${media}`), ariaLabel: `${NAMES[media]} 검색`, enterKeyHint: 'search' });
+    const input = h('input', { type: 'search', placeholder: `${NAMES[kind]} 제목 입력`, value: saved(`readQuery:${kind}`), ariaLabel: `${NAMES[kind]} 검색`, enterKeyHint: 'search' });
     const run = async () => {
       const query = input.value.trim(), mine = turn('search');
       if (!query) return;
       input.blur();
-      save(`readQuery:${media}`, query);
-      const own = (await api.readLibrary().catch(() => [])).filter(w => w.media === media && (w.title || '').toLowerCase().includes(query.toLowerCase()));
+      save(`readQuery:${kind}`, query);
+      const own = (await api.readLibrary().catch(() => [])).filter(w => w.media === kind && (w.title || '').toLowerCase().includes(query.toLowerCase()));
       if (!mine()) return;
       results.replaceChildren();
-      if (own.length) { const { section, list } = rail('보관함'); list.append(...own.map(w => card(w, w.source))); results.append(section); }
+      if (own.length) { const { section, list } = rail(`${NAMES[kind]} 보관함`); list.append(...own.map(w => card(w, w.source))); results.append(section); }
       for (const source of sources()) {
-        const { section, list } = rail(source.name), kind = media;
+        const { section, list } = rail(source.name);
         const search = async () => {
           list.replaceChildren(...skeletons(5));
           try {
@@ -392,7 +469,7 @@
       }
     };
     input.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) run(); });
-    body.replaceChildren(h('div', { class: 'page-head' }, h('h1', {}, '어떤 이야기를 찾고 있나요?'), h('p', {}, `설치한 ${NAMES[media]} 확장을 한 번에 검색해요.`)),
+    body.replaceChildren(h('div', { class: 'page-head' }, h('h1', {}, `${NAMES[kind]} 검색`), h('p', {}, `설치한 ${NAMES[kind]} 확장을 한 번에 검색해요.`)),
       h('div', { class: 'read-search' }, input, h('button', { type: 'button', class: 'primary', onclick: run }, '검색')), results);
     if (!sources().length) results.append(empty());
   };
@@ -402,27 +479,28 @@
   const size = bytes => bytes >= 1 << 30 ? `${(bytes / (1 << 30)).toFixed(1)}GB` : bytes >= 1 << 20 ? `${Math.round(bytes / (1 << 20))}MB` : `${Math.ceil((bytes || 0) / 1024)}KB`;
   let downloads = [];
   const showLibrary = async () => {
-    const mine = turn('page');
+    const kind = media, mine = turn('page');
     const [library, history, list] = await Promise.all([api.readLibrary().catch(() => []), api.readHistory().catch(() => []), api.readDownloads().catch(() => [])]);
-    if (!mine()) return;
+    if (!mine() || media !== kind) return;
     downloads = list;
-    const own = library.filter(w => w.media === media), read = history.filter(w => w.media === media), kept = downloads.filter(d => d.media === media);
-    const tab = ['saved', 'history', 'downloads'].includes(saved('readLibraryTab')) ? saved('readLibraryTab') : 'saved';
+    const own = library.filter(w => w.media === kind), read = history.filter(w => w.media === kind), kept = downloads.filter(d => d.media === kind);
+    const savedTab = saved(`readLibraryTab:${kind}`) || saved('readLibraryTab');
+    const tab = ['saved', 'history', 'downloads'].includes(savedTab) ? savedTab : 'saved';
     const panel = h('div');
     const tabs = h('div', { class: 'library-tabs', role: 'tablist' }, ...[['saved', '찜·내 파일', own.length], ['history', '읽은 기록', read.length], ['downloads', '다운로드', kept.filter(d => d.status === 'done').length]].map(([value, name, count]) =>
-      h('button', { type: 'button', role: 'tab', class: tab === value ? 'selected' : '', ariaSelected: String(tab === value), onclick: () => { save('readLibraryTab', value); showLibrary(); } }, `${name} `, h('span', {}, String(count)))));
+      h('button', { type: 'button', role: 'tab', class: tab === value ? 'selected' : '', ariaSelected: String(tab === value), onclick: () => { save(`readLibraryTab:${kind}`, value); showLibrary(); } }, `${name} `, h('span', {}, String(count)))));
     if (tab === 'saved') {
       own.sort((a, b) => (b.favoriteAt || b.addedAt || 0) - (a.favoriteAt || a.addedAt || 0));
-      panel.append(h('div', { class: 'read-foot' }, importButton()), own.length ? h('div', { class: 'read-grid' }, ...own.map(w => card(w, place(w) || w.source))) : h('p', { class: 'read-note' }, '찜한 작품과 추가한 파일이 여기에 모여요.'));
+      panel.append(h('div', { class: 'read-foot' }, importButton()), own.length ? h('div', { class: 'read-grid' }, ...own.map(w => card(w, place(w) || w.source))) : h('p', { class: 'read-note' }, `찜한 ${NAMES[kind]}와 추가한 파일이 여기에 모여요.`.replace('소설와', '소설과')));
     } else if (tab === 'history') {
       panel.append(read.length ? h('div', { class: 'read-list' }, ...read.map(work => h('div', { class: 'read-row' }, h('button', { type: 'button', class: 'read-row-main', onclick: () => openDetail(work) }, cover(work.cover, ''), h('span', {}, h('b', {}, work.title), h('small', {}, place(work)), h('small', {}, [work.source, when(work.readAt)].filter(Boolean).join(' · ')))),
-        h('button', { type: 'button', class: 'text-btn', onclick: async () => { if (await askConfirm(`${work.title}의 읽은 기록을 지울까요?`, { title: '기록 삭제', ok: '삭제', danger: true })) { await api.readHistoryRemove(work.id).catch(e => notify(message(e))); showLibrary(); } } }, '삭제')))) : h('p', { class: 'read-note' }, '읽은 작품이 여기에 남아요.'));
+        h('button', { type: 'button', class: 'text-btn', onclick: async () => { if (await askConfirm(`${work.title}의 읽은 기록을 지울까요?`, { title: '기록 삭제', ok: '삭제', danger: true })) { await api.readHistoryRemove(work.id).catch(e => notify(message(e))); showLibrary(); } } }, '삭제')))) : h('p', { class: 'read-note' }, `읽은 ${NAMES[kind]}가 여기에 남아요.`.replace('소설가', '소설이')));
     } else {
       const works = new Map();
       for (const item of kept) { if (!works.has(item.work)) works.set(item.work, []); works.get(item.work).push(item); }
       panel.append(works.size ? h('div', { class: 'read-list' }, ...[...works.values()].map(downloadGroup)) : h('p', { class: 'read-note' }, '받은 회차는 인터넷 없이 읽을 수 있어요. 작품 화면에서 회차를 받아 보세요.'));
     }
-    body.replaceChildren(h('div', { class: 'page-head' }, h('h1', {}, '보관함')), tabs, panel);
+    body.replaceChildren(h('div', { class: 'page-head' }, h('h1', {}, `${NAMES[kind]} 보관함`), h('p', {}, `찜한 ${NAMES[kind]}, 읽은 기록, 받은 회차를 한곳에서 관리하세요.`)), tabs, panel);
   };
   const downloadLine = item => h('div', { class: 'read-download', dataset: { chapter: item.chapter } }, h('span', {}, item.name || item.chapter), h('small', {}, downloadText(item)),
     h('button', { type: 'button', class: 'text-btn', onclick: async () => { await api.readDownloadDelete(item.work, [item.chapter]).catch(e => notify(message(e))); showLibrary(); } }, item.status === 'done' ? '삭제' : '취소'));
@@ -658,11 +736,14 @@
   document.querySelector('[data-settings-tab="extensions"]')?.addEventListener('click', showExtensions);
   if (pane && !pane.closest('[data-settings-pane]').hidden) showExtensions();
 
-  window.LilacReading = { h, icon, notify, message, errorBox, loadPicture, route, openDetail, back: () => { if (!view.classList.contains('active') || page === 'home') return false; route('home'); return true; } };
+  window.LilacReading = { h, icon, notify, message, errorBox, loadPicture, route, openDetail, openMediaPicker, back: () => { if (!view.classList.contains('active') || page === 'home') return false; route('home'); return true; } };
 
-  // The kind left on last time comes back, unless the app opens on another page.
+  // The kind left on last time comes back on whichever start view (홈·전체·보관함) is configured.
   const before = saved('mediaKind');
   if (NAMES[before]) media = before;
-  markSwitches();
-  if (media !== 'anime' && startView() === 'home') route('home');
+  syncMediaUI();
+  if (media !== 'anime') {
+    const start = typeof startView === 'function' ? startView() : 'home';
+    route(['home', 'all', 'search', 'library'].includes(start) ? start : 'home');
+  }
 })();
