@@ -251,6 +251,7 @@ impl Episodes {
 pub fn community_episodes(text: &str) -> Episodes {
     static RANGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+(?:\.\d+)?)[\s\u{feff}]*(?:화|회|편)?[\s\u{feff}]*[~∼〜～–—-][\s\u{feff}]*(\d+(?:\.\d+)?)[\s\u{feff}]*(?:화|회|편)").unwrap());
     static LIST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"((?:\d+(?:\.\d+)?[\s\u{feff}]*[,、&/+·・][\s\u{feff}]*)*\d+(?:\.\d+)?)[\s\u{feff}]*(?:화|회|편)").unwrap());
+    static CHAPTER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+(?:\.\d+)?)[\s\u{feff}]*장").unwrap());
     static EP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?-u:\b)ep(?:isode)?[\s\u{feff}]*\.?[\s\u{feff}]*(\d+(?:\.\d+)?)").unwrap());
     static SEP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[,、&/+·・]").unwrap());
 
@@ -300,6 +301,20 @@ pub fn community_episodes(text: &str) -> Episodes {
             push_uniq(n);
         }
     }
+    drop(push_uniq);
+    if list.is_empty() && ranges.is_empty() {
+        for c in CHAPTER.captures_iter(&remaining) {
+            let m = c.get(0).unwrap();
+            if prev_char(&remaining, m.start()).is_some_and(is_digit_or_dot) || next_char(&remaining, m.end()).is_some_and(is_hangul) {
+                continue;
+            }
+            if let Ok(n) = c[1].parse::<f64>() {
+                if !n.is_nan() && !list.contains(&n) {
+                    list.push(n);
+                }
+            }
+        }
+    }
     Episodes { list, ranges }
 }
 
@@ -339,6 +354,7 @@ pub fn community_post_episodes(title: &str) -> Episodes {
 pub fn community_title(text: &str) -> String {
     static RANGE_HEAD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+(?:\.\d+)?[\s\u{feff}]*(?:화|회|편)?[\s\u{feff}]*[~∼〜～–—\-,、&/+·・][\s\u{feff}]*").unwrap());
     static MARKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\d+(?:\.\d+)?[\s\u{feff}]*(?:화|회|편)|(?-u:\b)ep(?:isode)?[\s\u{feff}]*\.?[\s\u{feff}]*\d+(?:\.\d+)?|\((?:끝|완|完)\)|작업[\s\u{feff}]*중|블루레이판|자막").unwrap());
+    static CHAPTER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+(?:\.\d+)?[\s\u{feff}]*장").unwrap());
     let norm = nfkc(text);
     // Remove range/list heads only when followed by a digit: `(?=\d)`
     let mut stripped = String::with_capacity(norm.len());
@@ -351,7 +367,17 @@ pub fn community_title(text: &str) -> String {
     }
     stripped.push_str(&norm[last..]);
     let cleaned = MARKS.replace_all(&stripped, " ");
-    js_trim(&cleaned).to_string()
+    let mut no_ch = String::with_capacity(cleaned.len());
+    let mut last_ch = 0;
+    for m in CHAPTER.find_iter(&cleaned) {
+        if !prev_char(&cleaned, m.start()).is_some_and(is_digit_or_dot) && !next_char(&cleaned, m.end()).is_some_and(is_hangul) {
+            no_ch.push_str(&cleaned[last_ch..m.start()]);
+            no_ch.push(' ');
+            last_ch = m.end();
+        }
+    }
+    no_ch.push_str(&cleaned[last_ch..]);
+    js_trim(&no_ch).to_string()
 }
 
 pub fn community_post_title(title: &str) -> String {
@@ -376,7 +402,7 @@ pub fn community_file_episode(file: &str) -> FileEpisode {
     static KI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+[\s\u{feff}]*기").unwrap());
     static TRAIL_SEP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ ._-]+$").unwrap());
     static SEASON_EP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])s(\d{1,2})(?:[ ._-]*e|[\s\u{feff}]+-[\s\u{feff}]+)(\d+(?:\.\d+)?)").unwrap());
-    static EXPLICIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z])(?:episode|ep|e)[ ._-]*(\d+(?:\.\d+)?)").unwrap());
+    static EXPLICIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z])(?:episode|ep|e|chapter|ch)[ ._-]*(\d+(?:\.\d+)?)").unwrap());
     static END_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\((?:끝|완|完|end|fin)\)").unwrap());
     static BRACKET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[[^\]]*\]|\([^)]*\)").unwrap());
     static BARE_NUM_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^[\[(][\s\u{feff}]*\d+(?:\.\d+)?(?:v\d+)?[\s\u{feff}]*[\])]$").unwrap());
@@ -499,7 +525,7 @@ pub fn is_community_final(title: &str) -> bool {
 }
 
 pub fn is_community_cumulative(label: &str) -> bool {
-    static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"포함|누적|전체|통합").unwrap());
+    static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"포함|누적|전체|통합|모음").unwrap());
     RE.is_match(label)
 }
 
@@ -811,6 +837,9 @@ mod tests {
         assert_eq!(community_file_episode("Show.S02E05.1080p.srt"), FileEpisode { episode: Some(5.0), season: Some(2) });
         assert_eq!(community_file_episode("약사의 혼잣말03.smi"), FileEpisode { episode: Some(3.0), season: None });
         assert_eq!(community_file_episode("Show - 01SubsPlease.ass"), FileEpisode { episode: Some(1.0), season: None });
+        assert_eq!(community_file_episode("Princess Principal Crown Handler Ch4.ass"), FileEpisode { episode: Some(4.0), season: None });
+        assert_eq!(community_episodes("프린세스 프린서플 Crown Handler 4장 자막").list, vec![4.0]);
+        assert!(!community_episodes("100장의 사진").any());
         assert_eq!(community_post_episodes("히로아카7 20").list, vec![20.0]);
         assert_eq!(community_post_episodes("전생 귀족, 감정 스킬로 성공하다 제3기 자막 (1)").list, vec![1.0]);
         assert_eq!(community_post_episodes("[完] 전생 귀족, 감정 스킬로 성공하다 제3기 자막 (12)").list, vec![12.0]);
