@@ -112,6 +112,26 @@ pub fn hangul_edit_similarity(first: &str, second: &str) -> (f64, f64) {
     (sim, dist)
 }
 
+/// Transliterates Hangul syllables to Revised Romanization while preserving ASCII alphanumerics,
+/// for mixed-script titles like "BanG Dream! YUME∞MITA" vs "BanG Dream! 유메∞미타".
+fn romanize_mixed(value: &str) -> String {
+    const CHO: [&str; 19] = ["g", "kk", "n", "d", "tt", "r", "m", "b", "pp", "s", "ss", "", "j", "jj", "ch", "k", "t", "p", "h"];
+    const JUNG: [&str; 21] = ["a", "ae", "ya", "yae", "eo", "e", "yeo", "ye", "o", "wa", "wae", "oe", "yo", "u", "wo", "we", "wi", "yu", "eu", "ui", "i"];
+    const JONG: [&str; 28] = ["", "k", "k", "k", "n", "n", "n", "t", "l", "l", "l", "l", "l", "l", "l", "l", "m", "p", "p", "t", "t", "ng", "t", "t", "k", "t", "p", "t"];
+    let clean = simple_title(value);
+    let mut out = String::with_capacity(clean.len() * 2);
+    for c in clean.chars() {
+        if let Some(code) = (c as u32).checked_sub(0xac00).filter(|&n| n < 11172) {
+            out.push_str(CHO[(code / 588) as usize]);
+            out.push_str(JUNG[((code / 28) % 21) as usize]);
+            out.push_str(JONG[(code % 28) as usize]);
+        } else if c.is_ascii_alphanumeric() {
+            out.push(c);
+        }
+    }
+    out
+}
+
 pub fn community_score(target: &str, candidate: &str) -> f64 {
     static TILDE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[~〜～][^~〜～]*[~〜～]").unwrap());
     static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\u{feff}]+").unwrap());
@@ -133,6 +153,19 @@ pub fn community_score(target: &str, candidate: &str) -> f64 {
     let (sim, dist) = hangul_edit_similarity(&va, &vb);
     if sim >= 0.75 && dist <= 1.5 {
         best = best.max(sim);
+    }
+    if best < 0.52 && has_hangul(&bt) != has_hangul(&bc) {
+        let (ra, rb) = (romanize_mixed(&bt), romanize_mixed(&bc));
+        if ra.len() >= 4 && rb.len() >= 4 {
+            if ra == rb {
+                best = 1.0;
+            } else {
+                let (rsim, rdist) = hangul_edit_similarity(&ra, &rb);
+                if rsim >= 0.85 && rdist <= 2.0 {
+                    best = best.max(rsim);
+                }
+            }
+        }
     }
     if spin_off(target, candidate) {
         best = best.min(0.5);
@@ -783,6 +816,8 @@ mod tests {
         assert_eq!(community_post_episodes("[完] 전생 귀족, 감정 스킬로 성공하다 제3기 자막 (12)").list, vec![12.0]);
         assert!(!community_post_episodes("마도구사 달리아는 고개 숙이지 않아 (2024)").any());
         assert!(community_score(&community_title("전생 귀족, 감정 스킬로 성공하다 3기"), &community_post_title("전생 귀족, 감정 스킬로 성공하다 제3기 자막 (1)")) >= 0.75);
+        assert!(community_score(&community_title("BanG Dream! YUME∞MITA"), &community_post_title("BanG Dream! 유메∞미타 13화(끝) 자막")) >= 0.9);
+        assert!(community_score(&community_title("BanG Dream! YUME∞MITA"), &community_post_title("BanG Dream! Ave Mujica 13화 자막")) < 0.52);
         assert!(community_score("카구야 님은 고백받고 싶어", "가구야 님은 고백받고 싶어") >= 0.75);
     }
 

@@ -399,6 +399,24 @@ fn season_by_subtitle(post_title: &str, asked: &str) -> Option<u32> {
     })
 }
 
+/// Whether `post_title` belongs to `season`, including spaced trailing digits ("해골기사님은 지금 이세계 모험 중 2")
+/// when `season >= 2` and `wanted_base` itself does not end with that digit (so "페르소나 5" stays Season 1).
+fn post_matches_season(post_title: &str, season: u32, wanted_base: &str) -> bool {
+    static TRAIL_DIGIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[가-힣][\s\u{feff}]+([2-9])[\s\u{feff}]*$").unwrap());
+    if community_seasons(post_title).contains(&season) {
+        return true;
+    }
+    if season >= 2 && community_season(post_title).is_none() {
+        if let Some(n) = TRAIL_DIGIT.captures(post_title).and_then(|c| c[1].parse::<u32>().ok()) {
+            let suffix = n.to_string();
+            if n == season && !js_trim(wanted_base).ends_with(&suffix) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn rank_community_posts(posts: &[Post], title: &str, episode: f64, original_title: &str, offsets: &[f64], asked_season: Option<u32>) -> Vec<RankedMatch> {
     static SKIP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"작업[\s\u{feff}]*중|하차").unwrap());
     static STRIP_SEASON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[\s\u{feff}]*(?:\d+[\s\u{feff}]*기|season[\s\u{feff}]*\d+|시즌[\s\u{feff}]*\d+|\d+(?:st|nd|rd|th)[\s\u{feff}]*season)").unwrap());
@@ -437,13 +455,6 @@ fn rank_community_posts(posts: &[Post], title: &str, episode: f64, original_titl
         out.sort_by(|a, b| round_score_diff(b.score, a.score).then_with(|| a.strict.cmp(&b.strict)));
         out
     };
-    // A movie's post is no TV episode's subtitle, unless a movie is what is asked for.
-    let usable: Vec<&Post> = posts.iter().filter(|p| !SKIP.is_match(&p.title) && (want_movie || !MOVIE_MARK.is_match(&p.title))).collect();
-    let direct_in: Vec<&Post> = usable.iter().copied().filter(|p| community_seasons(&community_post_title(&p.title)).contains(&season)).collect();
-    let direct = rank(direct_in, &wanted, episode);
-    if !direct.is_empty() || season < 2 {
-        return direct;
-    }
     // Strip season mark from wanted (guarding against `기` followed by Hangul)
     let mut base_raw = String::with_capacity(wanted.len());
     let mut last = 0;
@@ -457,6 +468,13 @@ fn rank_community_posts(posts: &[Post], title: &str, episode: f64, original_titl
     }
     base_raw.push_str(&wanted[last..]);
     let base = community_title(&base_raw);
+    // A movie's post is no TV episode's subtitle, unless a movie is what is asked for.
+    let usable: Vec<&Post> = posts.iter().filter(|p| !SKIP.is_match(&p.title) && (want_movie || !MOVIE_MARK.is_match(&p.title))).collect();
+    let direct_in: Vec<&Post> = usable.iter().copied().filter(|p| post_matches_season(&community_post_title(&p.title), season, &base)).collect();
+    let direct = rank(direct_in, &wanted, episode);
+    if !direct.is_empty() || season < 2 {
+        return direct;
+    }
     let unmarked: Vec<&Post> = usable.iter().copied().filter(|p| community_season(&community_post_title(&p.title)).is_none()).collect();
     for &offset in offsets {
         let number = episode + offset;
@@ -1261,7 +1279,36 @@ fn tistory_listed_posts(html: &str) -> Vec<(String, String)> {
     found
 }
 
-async fn tistory_posts(app: &App, origin: &str, subject: &str, extra_queries: &[String]) -> Vec<Post> {
+/// Extracts a Tistory post's own leaf category URL from Tistory's built-in `.another_category h4` heading.
+fn tistory_post_category(html: &str, origin: &str) -> Option<String> {
+    let doc = Html::parse_document(html);
+    let sel = Selector::parse(r#".another_category h4 a[href*="/category/"]"#).unwrap();
+    doc.select(&sel)
+        .last()
+        .and_then(|a| a.value().attr("href"))
+        .map(|h| absolute_url(h.split('?').next().unwrap_or(""), Some(origin)))
+        .filter(|u| !u.is_empty())
+}
+
+/// Cleans bracket/tilde punctuation from a subject so Tistory search still hits when the blog uses different brackets
+/// ("<널 사랑할 생각은 없어>..." vs "「널 사랑할 생각은 없어」...") or omits "~부제~".
+fn clean_search_variants(subject: &str) -> Vec<String> {
+    static TILDE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[~〜～][^~〜～]*[~〜～]").unwrap());
+    static BRACKETS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[<>「」『』【】\[\]()]").unwrap());
+    static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\u{feff}]+").unwrap());
+    let mut out = Vec::new();
+    let bare = js_trim(&SPACES.replace_all(&TILDE.replace_all(subject, " "), " ")).to_string();
+    if !bare.is_empty() && bare != subject {
+        out.push(bare.clone());
+    }
+    let unpunct = js_trim(&SPACES.replace_all(&BRACKETS.replace_all(&bare, " "), " ")).to_string();
+    if !unpunct.is_empty() && unpunct != subject && !out.contains(&unpunct) {
+        out.push(unpunct);
+    }
+    out
+}
+
+async fn tistory_posts(app: &App, origin: &str, subject: &str, extra_queries: &[String], seed_category: Option<&str>) -> Vec<Post> {
     static RSS_ITEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<item\b[^>]*>([\s\S]*?)</item>").unwrap());
     static RSS_LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<link[^>]*>([\s\S]*?)</link>").unwrap());
     static RSS_TITLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<title[^>]*>(?:<!\[CDATA\[([\s\S]*?)\]\]>|([\s\S]*?))</title>").unwrap());
@@ -1312,9 +1359,16 @@ async fn tistory_posts(app: &App, origin: &str, subject: &str, extra_queries: &[
     };
     let wanted = [community_title(subject), community_title(&series)];
     let mut categories: HashMap<String, f64> = HashMap::new();
+    if let Some(cat) = seed_category.filter(|c| !c.is_empty()) {
+        categories.insert(cat.to_string(), 1.0);
+    }
     let mut queries: Vec<String> = Vec::new();
     let unmarked = without_movie_mark(subject);
-    for q in [subject.to_string(), series, unmarked].into_iter().chain(extra_queries.iter().cloned()) {
+    for q in [subject.to_string(), series, unmarked]
+        .into_iter()
+        .chain(clean_search_variants(subject))
+        .chain(extra_queries.iter().cloned())
+    {
         if !q.is_empty() && !queries.contains(&q) {
             queries.push(q);
         }
@@ -1694,10 +1748,10 @@ fn tistory_likely_posts(listed: Vec<Post>, subject: &str, title: &str, episode: 
             continue;
         }
         let eps = community_post_episodes(&post.title);
-        let seasons = community_seasons(&pt);
-        if (seasons.contains(&season) && eps.has(episode)) || (season > 1 && community_season(&pt).is_none() && offsets.iter().any(|&off| eps.has(episode + off))) {
+        let matches_season = post_matches_season(&pt, season, &base_subj) || post_matches_season(&pt, season, &base_title);
+        if (matches_season && eps.has(episode)) || (season > 1 && community_season(&pt).is_none() && offsets.iter().any(|&off| eps.has(episode + off))) {
             numbered.push(post);
-        } else if !eps.any() && seasons.contains(&season) {
+        } else if !eps.any() && matches_season {
             series.push(post);
         }
     }
@@ -1727,8 +1781,8 @@ struct BlogScan {
 /// The episode's subtitle on one blog: its best posts, downloaded in turn until one gives a file. `source` names the
 /// result and its folder.
 #[allow(clippy::too_many_arguments)]
-async fn find_in_blog(app: &Arc<App>, source: &str, website: &str, subject: &str, title: &str, episode: f64, original_title: &str, offsets: &[f64], asked_season: Option<u32>, interactive: bool) -> BlogFind {
-    let scan = scan_blog(app, website, subject, title, episode, original_title, offsets, asked_season).await;
+async fn find_in_blog(app: &Arc<App>, source: &str, website: &str, subject: &str, title: &str, episode: f64, original_title: &str, offsets: &[f64], asked_season: Option<u32>, caption_ep: Option<f64>, interactive: bool) -> BlogFind {
+    let scan = scan_blog(app, website, subject, title, episode, original_title, offsets, asked_season, caption_ep).await;
     let mut last_error: Option<String> = None;
     for candidate in scan.candidates {
         match candidate {
@@ -1753,7 +1807,7 @@ async fn find_in_blog(app: &Arc<App>, source: &str, website: &str, subject: &str
 /// a Tistory post whose file is hidden in a picture (WinPNG): the posts that have the episode, nothing downloaded yet
 /// (but a WinPNG file).
 #[allow(clippy::too_many_arguments)]
-async fn scan_blog(app: &Arc<App>, website: &str, subject: &str, title: &str, episode: f64, original_title: &str, offsets: &[f64], asked_season: Option<u32>) -> BlogScan {
+async fn scan_blog(app: &Arc<App>, website: &str, subject: &str, title: &str, episode: f64, original_title: &str, offsets: &[f64], asked_season: Option<u32>, caption_ep: Option<f64>) -> BlogScan {
     static PAREN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\([^)]*\)").unwrap());
     static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\u{feff}]+").unwrap());
     static NICK_EP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\s\u{feff}]*(\d{1,3})").unwrap());
@@ -1813,6 +1867,21 @@ async fn scan_blog(app: &Arc<App>, website: &str, subject: &str, title: &str, ep
     if wrong_linked_season {
         linked = None;
     }
+    // Continuous-numbering sequel (e.g. Anissia "2기" ep=13 pointing to blog "25화 -끝-"): infer offset 25 - 13 = 12
+    // even when AniList prequel episode count was unavailable.
+    let mut local_offsets = offsets.to_vec();
+    if season > 1 && community_season(&linked_title).is_none() {
+        if let (Some(cap_ep), Some(l)) = (caption_ep.filter(|&n| n.is_finite() && n > 0.0), &linked) {
+            let leps = community_post_episodes(&l.page_title);
+            if leps.list.len() == 1 && leps.ranges.is_empty() && leps.list[0] > cap_ep {
+                let inferred = (leps.list[0] - cap_ep).round();
+                if inferred >= 1.0 && !local_offsets.contains(&inferred) {
+                    local_offsets.push(inferred);
+                }
+            }
+        }
+    }
+    let offsets = local_offsets.as_slice();
     let mut matches: Vec<RankedMatch> = Vec::new();
     if host.ends_with(".blogspot.com") {
         let Ok(mut posts) = community_posts(app, &origin, false).await else { return BlogScan { candidates: Vec::new(), closed } };
@@ -1846,9 +1915,13 @@ async fn scan_blog(app: &Arc<App>, website: &str, subject: &str, title: &str, ep
                 nicknames.push(clean);
             }
         }
+        let seed_category = linked
+            .as_ref()
+            .filter(|p| !p.page_title.trim_start().starts_with("[지연]") && !p.page_title.trim_start().starts_with("[공지]"))
+            .and_then(|p| tistory_post_category(&p.html, &origin));
         let raw_listed = match &naver {
             Some((blog_id, _)) => naver_posts(app, blog_id, subject, &nicknames).await,
-            None => tistory_posts(app, &origin, subject, &nicknames).await,
+            None => tistory_posts(app, &origin, subject, &nicknames, seed_category.as_deref()).await,
         };
         let listed: Vec<Post> = raw_listed
             .into_iter()
@@ -1990,7 +2063,11 @@ async fn find_anissia_subtitle(app: &Arc<App>, title: &str, episode: f64, origin
         if OWN.is_match(&parsed_url.host_str().unwrap_or("").to_ascii_lowercase()) {
             continue;
         }
-        match find_in_blog(app, "anissia", &website, &subject, title, episode, original_title, offsets, asked_season, interactive).await {
+        let cap_ep = {
+            let n = js_number(caption.get("episode"));
+            (n.is_finite() && n > 0.0).then_some(n)
+        };
+        match find_in_blog(app, "anissia", &website, &subject, title, episode, original_title, offsets, asked_season, cap_ep, interactive).await {
             BlogFind::Found(mut val) => {
                 if let Some(obj) = val.as_object_mut() {
                     obj.insert("maker".into(), caption.get("name").cloned().unwrap_or(Value::Null));
@@ -2034,7 +2111,7 @@ async fn find_blog_subtitle(app: &Arc<App>, title: &str, episode: f64, original_
     let asked_season = search_season(title, original_title);
     // One post picked from the list (blog_subtitle_list): that one, its blog searched again to plan the download.
     if let (Some(post), [blog]) = (post.and_then(Value::as_str).filter(|p| !p.is_empty()), blogs.as_slice()) {
-        let scan = scan_blog(app, &blog.url, title, title, episode, original_title, offsets, asked_season).await;
+        let scan = scan_blog(app, &blog.url, title, title, episode, original_title, offsets, asked_season, None).await;
         let picked = scan.candidates.into_iter().find_map(|c| match c {
             Candidate::Match(m) if m.post.url == post => Some(m),
             _ => None,
@@ -2051,7 +2128,7 @@ async fn find_blog_subtitle(app: &Arc<App>, title: &str, episode: f64, original_
     let mut special_error: Option<String> = None;
     for batch in blogs.chunks(3) {
         let found = futures_util::future::join_all(
-            batch.iter().map(|blog| find_in_blog(app, "blog", &blog.url, title, title, episode, original_title, offsets, asked_season, interactive)),
+            batch.iter().map(|blog| find_in_blog(app, "blog", &blog.url, title, title, episode, original_title, offsets, asked_season, None, interactive)),
         )
         .await;
         for (blog, found) in batch.iter().zip(found) {
@@ -2105,7 +2182,7 @@ pub async fn blog_subtitle_list(app: &Arc<App>, title: &str, episode: f64, anime
         let mut items: Vec<Value> = Vec::new();
         closed.clear();
         for batch in blogs.chunks(3) {
-            let scans = futures_util::future::join_all(batch.iter().map(|blog| scan_blog(app, &blog.url, &name, &name, episode, &original_title, &offsets, asked_season))).await;
+            let scans = futures_util::future::join_all(batch.iter().map(|blog| scan_blog(app, &blog.url, &name, &name, episode, &original_title, &offsets, asked_season, None))).await;
             for (blog, scan) in batch.iter().zip(scans) {
                 if scan.closed {
                     closed.push(blog.name.clone());
@@ -3153,5 +3230,25 @@ mod tests {
             log_no: String::new(),
         };
         assert!(community_links(&single_drive, 1.0, &[], false, Some(1)).is_none());
+    }
+
+    #[test]
+    fn q3_anissia_fixes_spaced_season_clean_query_and_category() {
+        // 1. Spaced trailing season digit ("해골기사님은 지금 이세계 모험 중 2") matches Season 2 without breaking "페르소나 5".
+        assert!(post_matches_season("[完] 해골기사님은 지금 이세계 모험 중 2", 2, "해골기사님은 지금 이세계 모험 중"));
+        assert!(!post_matches_season("페르소나 5", 5, "페르소나 5"));
+
+        // 2. Clean search variants strip angle brackets and ~subtitle~ for Tistory search.
+        let v1 = clean_search_variants("<널 사랑할 생각은 없어>라던 차기 공작님이 어째선지 제게 푹 빠졌어요");
+        assert!(v1.iter().any(|s| s == "널 사랑할 생각은 없어 라던 차기 공작님이 어째선지 제게 푹 빠졌어요"));
+        let v2 = clean_search_variants("열받은 영애는 복수를 다짐했습니다 ~마도서의 힘으로 조국을 부숴버릴게요~");
+        assert!(v2.iter().any(|s| s == "열받은 영애는 복수를 다짐했습니다"));
+
+        // 3. Tistory post's own leaf category extraction from .another_category h4.
+        let html = r#"<div class="another_category"><h4>'<a href="/category/오와리">오와리</a> &gt; <a href="/category/%EC%98%A4%EC%99%80%EB%A6%AC/sub">서브</a>' 카테고리의 다른 글</h4></div>"#;
+        assert_eq!(
+            tistory_post_category(html, "https://sumomomo.tistory.com").as_deref(),
+            Some("https://sumomomo.tistory.com/category/%EC%98%A4%EC%99%80%EB%A6%AC/sub")
+        );
     }
 }
