@@ -2,7 +2,7 @@
 //! and download Korean subtitle resolution (main.cjs' findOnlineSubtitle, anissia:makers, findDownloadSubtitle).
 
 use super::matching::{
-    community_link_episodes, community_post_episodes, community_post_title, community_score, community_seasons, community_title, is_community_font, pick_community_file, plan_community_links, round_score_diff, search_season, select_community_file, Anchor, CandidateFile, PlannedLink,
+    community_link_episodes, community_post_episodes, community_post_title, community_score, community_seasons, community_title, is_community_cumulative, is_community_final, is_community_font, pick_community_file, plan_community_links, round_score_diff, search_season, select_community_file, Anchor, CandidateFile, PlannedLink,
 };
 use super::tracks;
 use crate::ipc::meta::display::anilist_media;
@@ -312,22 +312,55 @@ fn community_links(post: &Post, episode: f64, offsets: &[f64], allow_offset: boo
     if found.tiers.is_empty() {
         return None;
     }
-    // A post titled with other episodes ("12화(끝)") is not this episode's, whatever its unnamed links hold.
+    // A post titled with other episodes ("12화(끝)") is not this episode's, unless its links are an explicit
+    // multi-episode bundle covering this episode ("1~12화.zip", "[이전 화 포함].zip", or an unnamed archive on a final post).
+    let mut cross_ep_bundle = false;
     if title_episodes.any() && !title_episodes.has(number) {
-        return None;
+        static ARC_LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.(?:zip|7z|rar)(?:$|\?|[\s\u{feff}(])").unwrap());
+        let final_post = is_community_final(&post.title);
+        let max_ep = title_episodes
+            .list
+            .iter()
+            .copied()
+            .chain(title_episodes.ranges.iter().map(|r| r.1))
+            .fold(f64::NEG_INFINITY, f64::max);
+        let is_bundle_link = |link: &PlannedLink| {
+            let named = community_link_episodes(&link.label);
+            if named.has(number) {
+                return true;
+            }
+            if is_community_cumulative(&link.label) && number <= max_ep {
+                return true;
+            }
+            final_post && number <= max_ep && !named.any() && (ARC_LINK.is_match(&link.label) || ARC_LINK.is_match(&link.href))
+        };
+        found.tiers = found
+            .tiers
+            .into_iter()
+            .map(|tier| tier.into_iter().filter(is_bundle_link).collect::<Vec<_>>())
+            .filter(|tier| !tier.is_empty())
+            .collect();
+        if found.tiers.is_empty() {
+            return None;
+        }
+        cross_ep_bundle = true;
     }
     let mut link_info: Vec<PlannedLink> = Vec::new();
     for (idx, tier) in found.tiers.iter().enumerate() {
         for link in tier {
             let mut l = link.clone();
             l.tier = idx;
+            if cross_ep_bundle {
+                l.exact = false;
+            }
             link_info.push(l);
         }
     }
     for f in &found.fonts {
         link_info.push(PlannedLink { href: f.href.clone(), label: f.label.clone(), exact: false, tier: 99, font: true });
     }
-    let bundle = !title_episodes.ranges.is_empty()
+    let bundle = cross_ep_bundle
+        || !title_episodes.ranges.is_empty()
         || title_episodes.list.len() > 1
         || found.tiers.iter().flatten().any(|link| {
             let e = community_link_episodes(&link.label);
@@ -1130,7 +1163,7 @@ fn anissia_maker_support(website: &str) -> &'static str {
     let host = u.host_str().unwrap_or("");
     if OWN.is_match(host) {
         "own-source"
-    } else if OK.is_match(host) || is_erulabo_host(host) {
+    } else if OK.is_match(host) || is_erulabo_host(host) || drive_folder_id(website).is_some() {
         "ok"
     } else {
         "unsupported"
@@ -1348,9 +1381,13 @@ fn tistory_search_title(a: &scraper::ElementRef) -> String {
 }
 
 fn anissia_nickname(page_title: &str, subject: &str) -> String {
+    static NOTICE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\s\u{feff}]*\[(?:지연|공지|안내|휴재)\]").unwrap());
     static HEAD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(.*?\S)[\s\u{feff}]*\d+[\s\u{feff}]*(?:화|회|편)").unwrap());
-    static CLEAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+[\s\u{feff}]*(?:화|회|편)?|\((?:끝|완|完)\)|完|자막|-끝-").unwrap());
+    static CLEAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+[\s\u{feff}]*(?:화|회|편)|\((?:끝|완|完)\)|完|자막|-끝-").unwrap());
     static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\u{feff}]+").unwrap());
+    if NOTICE.is_match(page_title) {
+        return String::new();
+    }
     let head = HEAD.captures(page_title).map(|c| c[1].to_string()).unwrap_or_else(|| page_title.to_string());
     let name = js_trim(&SPACES.replace_all(&CLEAN.replace_all(&head, " "), " ")).to_string();
     if js_len(&name) >= 2 && community_score(&community_title(subject), &name) < 0.52 { name } else { String::new() }
@@ -1761,7 +1798,17 @@ async fn scan_blog(app: &Arc<App>, website: &str, subject: &str, title: &str, ep
         None if erulabo && !erulabo_post_url => None,
         None => anissia_linked_post(app, website, subject, &origin).await,
     };
+    static PAREN_SEASON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\([\s\u{feff}]*(\d+)[\s\u{feff}]*기[\s\u{feff}]*\)").unwrap());
     let linked_title = community_post_title(linked.as_ref().map_or("", |p| p.page_title.as_str()));
+    // Subtitled sequel whose Anissia title carries no season number ("... 결승 멤버 결정전") while the maker adds a
+    // parenthetical season note ("... 결승멤버결정전 (4기)"): adopt that season so linked/search/files align.
+    let (asked_season, season) = match asked_season {
+        Some(s) => (Some(s), s),
+        None => match PAREN_SEASON.captures(&linked_title).and_then(|c| c[1].parse::<u32>().ok()).filter(|&n| n > 1) {
+            Some(ls) => (Some(ls), ls),
+            None => (None, season),
+        },
+    };
     let wrong_linked_season = community_season(&linked_title).is_some() && !community_seasons(&linked_title).contains(&season);
     if wrong_linked_season {
         linked = None;
@@ -1813,7 +1860,11 @@ async fn scan_blog(app: &Arc<App>, website: &str, subject: &str, title: &str, ep
                             let end = c.get(0).unwrap().end();
                             if !rest[end..].chars().next().is_some_and(|ch| ch.is_ascii_digit()) {
                                 if let Ok(n) = c[1].parse::<u32>() {
-                                    post.title = format!("{subject} {n}화");
+                                    post.title = if season > 1 && community_season(subject).is_none() {
+                                        format!("{subject} {season}기 {n}화")
+                                    } else {
+                                        format!("{subject} {n}화")
+                                    };
                                 }
                             }
                         }
@@ -3045,5 +3096,62 @@ mod tests {
         assert_eq!(ranked.len(), 1);
         assert_eq!(ranked[0].links, vec!["https://erulabo.com/file/6cd2c4cf-60b3-483b-bf8a-a08fc870ea87"]);
         assert!(is_erulabo_file_url(&ranked[0].links[0]));
+    }
+
+    #[test]
+    fn q4_anissia_fixes_drive_nickname_and_bundles() {
+        // 1. Google Drive folders are supported in anissia_maker_support (수퍼소닉EX).
+        assert_eq!(anissia_maker_support("https://drive.google.com/drive/folders/1p25lnE0v1SOXkwjMlJi5Iohp4ndKTxQI"), "ok");
+
+        // 2. anissia_nickname preserves numbers inside title (U-17, 4기) and ignores delay notices.
+        let subject = "신 테니스의 왕자 U-17 WORLD CUP 결승 멤버 결정전";
+        assert_eq!(
+            anissia_nickname("신 테니스의 왕자 U-17 월드컵 결승멤버결정전 (4기) 13화 -끝-", subject),
+            "신 테니스의 왕자 U-17 월드컵 결승멤버결정전 (4기)"
+        );
+        assert_eq!(anissia_nickname("[지연] 지금 상황", "FX 전사 쿠루미"), "");
+
+        // 3. Final/cumulative bundle archives on a later episode post match earlier episodes (레메제라, kanna, 얀제로),
+        // while single-episode unnamed links on a final post stay rejected.
+        let naver_final = Post {
+            url: "https://blog.naver.com/PostView.naver?blogId=losttiger&logNo=224525920866".into(),
+            title: "[자막] 안녕하세요. 반한 사람에게 사랑의 묘약을 의뢰받은 마녀입니다. (제12화) _완결".into(),
+            page_title: String::new(),
+            html: r#"<a href="https://download.blog.naver.com/open/a">[SubsPlease] Doumo - 12 (1080p).ass</a><a href="https://download.blog.naver.com/open/b">どうも、好きな人に惚れ薬を依頼された魔女です。.zip</a>"#.into(),
+            log_no: "224525920866".into(),
+        };
+        let ep1 = community_links(&naver_final, 1.0, &[], false, Some(1)).expect("ep 1 bundle zip");
+        assert_eq!(ep1.0, vec!["https://download.blog.naver.com/open/b"]);
+        assert!(ep1.3 && ep1.4);
+
+        let yarnzero = Post {
+            url: "https://yarnzero.tistory.com/112".into(),
+            title: "어떤 암부의 소녀공서 11화 자막 END".into(),
+            page_title: String::new(),
+            html: r#"<a href="https://blog.kakaocdn.net/a">어떤 암부의 소녀공서 11화 [이전 화 포함].zip 4.39MB</a><a href="https://blog.kakaocdn.net/b">어떤 암부의 소녀공서 11화.zip 4.11MB</a>"#.into(),
+            log_no: String::new(),
+        };
+        let ep3 = community_links(&yarnzero, 3.0, &[], false, Some(1)).expect("ep 3 cumulative zip");
+        assert_eq!(ep3.0, vec!["https://blog.kakaocdn.net/a"]);
+
+        let kanna = Post {
+            url: "https://kannasub.tistory.com/entry/test".into(),
+            title: "빌려준 마력은 리볼빙으로 강제징수 12화 자막 (終)".into(),
+            page_title: String::new(),
+            html: r#"<a href="https://blog.kakaocdn.net/all">빌려준 마력은 리볼빙으로 강제징수 1~12화(終)(ASS).zip 0.12MB</a><a href="https://blog.kakaocdn.net/one">빌려준 마력은 리볼빙으로 강제징수 12화(終).zip 0.02MB</a>"#.into(),
+            log_no: String::new(),
+        };
+        let ep2 = community_links(&kanna, 2.0, &[], false, Some(1)).expect("ep 2 named range zip");
+        assert_eq!(ep2.0, vec!["https://blog.kakaocdn.net/all"]);
+
+        // Unnamed non-archive link on a 12화(끝) post must still be rejected for ep 1.
+        let single_drive = Post {
+            url: "https://example.blogspot.com/12.html".into(),
+            title: "주술회전 사멸회유 전편 12화(끝) 자막".into(),
+            page_title: String::new(),
+            html: r#"<a href="https://drive.google.com/file/d/abc123/view">다운로드</a>"#.into(),
+            log_no: String::new(),
+        };
+        assert!(community_links(&single_drive, 1.0, &[], false, Some(1)).is_none());
     }
 }

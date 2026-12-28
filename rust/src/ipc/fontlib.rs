@@ -1,6 +1,5 @@
 //! 공용 폰트 보관함: fonts shipped with any ASS subtitle are kept in <userData>/fonts, so a later subtitle naming one
-//! without shipping it still gets it. Windows fonts no ZIP ships (맑은 고딕, 바탕…) are drawn with the phone's own
-//! gothic or myeongjo font instead of the 기본 자막 폰트.
+//! without shipping it still gets it. Missing fonts fall back to the user's 기본 자막 폰트.
 
 use super::{text, Answer};
 use crate::files::{allowed_file, file_url, file_url_path, local_fs_path};
@@ -9,13 +8,15 @@ use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, OnceLock};
+use std::sync::LazyLock;
 
+#[cfg(test)]
 const SANS: &[&str] = &[
     "맑은 고딕", "malgun gothic", "굴림", "gulim", "굴림체", "gulimche", "새굴림", "new gulim", "돋움", "dotum", "돋움체", "dotumche",
     "나눔고딕", "nanumgothic", "nanum gothic", "나눔바른고딕", "nanumbarungothic", "arial", "tahoma", "verdana", "segoe ui", "calibri",
     "trebuchet ms",
 ];
+#[cfg(test)]
 const SERIF: &[&str] = &[
     "바탕", "batang", "바탕체", "batangche", "궁서", "gungsuh", "궁서체", "gungsuhche", "나눔명조", "nanummyeongjo", "nanum myeongjo",
     "times new roman", "georgia",
@@ -182,6 +183,7 @@ pub(crate) fn keep_fonts(app: &App, files: &[PathBuf]) -> usize {
 }
 
 /// The kind of phone font a Windows font is drawn with, if it is one.
+#[cfg(test)]
 fn windows_kind(name: &str) -> Option<&'static str> {
     if SERIF.contains(&name) {
         Some("serif")
@@ -189,24 +191,6 @@ fn windows_kind(name: &str) -> Option<&'static str> {
         Some("sans")
     } else {
         None
-    }
-}
-
-/// The phone's gothic or myeongjo font: (family, path). Read once, as system fonts do not change while the app runs.
-fn system_font(kind: &str) -> Option<(String, String)> {
-    static SANS_FONT: OnceLock<Option<(String, String)>> = OnceLock::new();
-    static SERIF_FONT: OnceLock<Option<(String, String)>> = OnceLock::new();
-    let find = |files: &[&str]| {
-        super::files::android_fonts(files).into_iter().find_map(|file| {
-            let data = std::fs::read(&file).ok()?;
-            let family = super::files::font_family_name(&data).filter(|f| !f.is_empty())?;
-            Some((family, file))
-        })
-    };
-    let sans = || find(&["NotoSansCJK-Regular.ttc", "NotoSansKR-Regular.otf", "NotoSansKR-Regular.ttf", "SamsungKorean-Regular.ttf", "NanumGothic.ttf"]);
-    match kind {
-        "serif" => SERIF_FONT.get_or_init(|| find(&["NotoSerifCJK-Regular.ttc", "NanumMyeongjo.ttf"]).or_else(sans)).clone(),
-        _ => SANS_FONT.get_or_init(sans).clone(),
     }
 }
 
@@ -369,7 +353,7 @@ pub fn resolve(app: &App, ass_path: &Value, fonts: &Value) -> Answer {
         }
     }
     let mut extra: Vec<Value> = Vec::new();
-    let mut aliases = Map::new();
+    let aliases = Map::new();
     for name in &wanted {
         if provided.contains(name) {
             continue;
@@ -384,9 +368,6 @@ pub fn resolve(app: &App, ass_path: &Value, fonts: &Value) -> Answer {
                 provided.extend(lib.names(id));
                 continue;
             }
-        }
-        if let Some((family, file)) = windows_kind(name).and_then(system_font) {
-            aliases.insert(name.clone(), json!({ "family": family, "url": file_url(&file) }));
         }
     }
     Ok(json!({ "fonts": extra, "aliases": aliases }))

@@ -321,6 +321,7 @@ async function attach(video, { subUrl, fonts = [], fontAliases = {}, defaultFont
     family = defaultFont.family.trim().toLowerCase();
     options.availableFonts = { [family]: url };
     options.defaultFont = family;
+    options.fonts.push(url);
   }
   const aliases = Object.values(fontAliases || {});
   let preparedAutoScale = 1, preparedInlineTags = false;

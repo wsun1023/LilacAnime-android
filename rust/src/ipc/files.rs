@@ -81,17 +81,26 @@ pub(super) fn android_fonts(names: &[&str]) -> Vec<String> {
     names.iter().flat_map(|name| FONT_DIRS.iter().map(move |dir| format!("{dir}/{name}"))).collect()
 }
 
+pub(super) fn bundled_nanum_gothic(app: &App) -> Option<String> {
+    let path = app.config.root.join("fonts").join("NanumGothic.ttf");
+    path.is_file().then(|| path.to_string_lossy().into_owned())
+}
+
 /// The default ASS font: the user's file, the chosen preset (설정 > 기본 자막 폰트) or a Korean system font, since
 /// libass' own fallback font has no Hangul. libass picks its fallback by family name, which is read from the file.
 pub fn default_font(app: &App, choice: &Value, custom: &Value) -> Answer {
     let choice = if choice.is_null() { "기본체".to_string() } else { text(choice) };
+    let bundled = bundled_nanum_gothic(app);
     let preset = match choice.as_str() {
         "기본체" => android_fonts(&["NotoSansCJK-Regular.ttc", "NotoSansKR-Regular.otf", "NotoSansKR-Regular.ttf", "SamsungKorean-Regular.ttf", "NanumGothic.ttf"]),
-        "나눔고딕" => android_fonts(&["NanumGothic.ttf", "NotoSansCJK-Regular.ttc", "SamsungKorean-Regular.ttf"]),
+        "나눔고딕" => bundled.iter().cloned().chain(android_fonts(&["NanumGothic.ttf", "NotoSansCJK-Regular.ttc", "SamsungKorean-Regular.ttf"])).collect(),
         "명조체" => android_fonts(&["NotoSerifCJK-Regular.ttc", "NanumMyeongjo.ttf", "NotoSansCJK-Regular.ttc"]),
         _ => Vec::new(),
     };
-    let fallback = android_fonts(&["NotoSansCJK-Regular.ttc", "NotoSerifCJK-Regular.ttc", "SamsungKorean-Regular.ttf", "NanumGothic.ttf"]);
+    let fallback: Vec<String> = android_fonts(&["NotoSansCJK-Regular.ttc", "NotoSerifCJK-Regular.ttc", "SamsungKorean-Regular.ttf", "NanumGothic.ttf"])
+        .into_iter()
+        .chain(bundled)
+        .collect();
     let candidates = std::iter::once(text(custom)).chain(preset).chain(fallback).filter(|f| !f.is_empty());
     for file in candidates {
         let lower = file.to_ascii_lowercase();

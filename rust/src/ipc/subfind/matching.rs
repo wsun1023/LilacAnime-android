@@ -460,12 +460,12 @@ pub fn is_community_font(label: &str) -> bool {
     RE.is_match(label)
 }
 
-fn is_community_final(title: &str) -> bool {
-    static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)完|終|끝|완결|전체|통합|(?-u:\b)(?:end|fin|complete)(?-u:\b)").unwrap());
+pub fn is_community_final(title: &str) -> bool {
+    static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)完|終|끝|완결|전체|통합|\([\s\u{feff}]*완[!~]*[\s\u{feff}]*\)|(?-u:\b)(?:end|fin|complete)(?-u:\b)").unwrap());
     RE.is_match(title)
 }
 
-fn is_community_cumulative(label: &str) -> bool {
+pub fn is_community_cumulative(label: &str) -> bool {
     static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"포함|누적|전체|통합").unwrap());
     RE.is_match(label)
 }
