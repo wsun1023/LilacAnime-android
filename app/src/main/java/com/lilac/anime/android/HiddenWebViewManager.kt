@@ -407,7 +407,14 @@ class HiddenWebViewManager(
         try { done.get(3, TimeUnit.SECONDS) } catch (_: Exception) {}
     }
 
-    fun load(id: Int, url: String, referer: String, userAgent: String, baseURLForDataURL: String) {
+    fun load(
+        id: Int,
+        url: String,
+        referer: String,
+        userAgent: String,
+        baseURLForDataURL: String,
+        extraHeaders: Map<String, String> = emptyMap()
+    ) {
         val done = CompletableFuture<Unit>()
         mainHandler.post {
             try {
@@ -428,7 +435,20 @@ class HiddenWebViewManager(
                     wv.loadDataWithBaseURL(base, rawHtml, "text/html", "utf-8", null)
                 } else {
                     val headers = mutableMapOf<String, String>()
-                    if (referer.isNotEmpty()) headers["Referer"] = referer
+                    for ((k, v) in extraHeaders) {
+                        val lower = k.lowercase()
+                        if (lower == "user-agent" || lower == "host" || lower == "content-length") continue
+                        if (lower == "cookie") {
+                            val cm = CookieManager.getInstance()
+                            v.split(';').map { it.trim() }.filter { it.contains('=') }.forEach { cm.setCookie(url, it) }
+                            cm.flush()
+                            continue
+                        }
+                        headers[k] = v
+                    }
+                    if (referer.isNotEmpty() && headers.keys.none { it.equals("referer", ignoreCase = true) }) {
+                        headers["Referer"] = referer
+                    }
                     if (headers.isEmpty()) wv.loadUrl(url) else wv.loadUrl(url, headers)
                 }
             } catch (e: Exception) {
@@ -479,18 +499,44 @@ class HiddenWebViewManager(
             }
         }
 
-        // Top-frame eval via WebView.evaluateJavascript (bypasses page CSP)
+        // Top-frame eval via WebView.evaluateJavascript directly (NO eval(), so page CSP 'unsafe-eval' never blocks it).
         pendingEvals[callId] = PendingEval(id, future, null)
-        val quotedCode = JSONObject.quote(code)
         val quotedId = JSONObject.quote(callId)
-        val wrapped = """
-            (async () => {
-              try {
-                const __res = await (0, eval)($quotedCode);
-                __lilacHiddenBridge.onResult($quotedId, JSON.stringify({ result: __res === undefined ? null : __res }));
-              } catch (__e) {
-                __lilacHiddenBridge.onResult($quotedId, JSON.stringify({ error: String(__e && __e.message ? __e.message : __e) }));
-              }
+        val exprCode = code.trim().trimEnd(';').trim()
+        val exprWrapped = """
+            (() => {
+              (async () => {
+                try {
+                  const __res = await (
+            $exprCode
+                  );
+                  let __out;
+                  try { __out = JSON.stringify({ result: __res === undefined ? null : __res }); }
+                  catch (_) { __out = '{"result":null}'; }
+                  __lilacHiddenBridge.onResult($quotedId, __out);
+                } catch (__e) {
+                  __lilacHiddenBridge.onResult($quotedId, JSON.stringify({ error: String(__e && __e.message ? __e.message : __e) }));
+                }
+              })();
+              return 1;
+            })();
+        """.trimIndent()
+        val blockWrapped = """
+            (() => {
+              (async () => {
+                try {
+                  const __res = await (async () => {
+            $code
+                  })();
+                  let __out;
+                  try { __out = JSON.stringify({ result: __res === undefined ? null : __res }); }
+                  catch (_) { __out = '{"result":null}'; }
+                  __lilacHiddenBridge.onResult($quotedId, __out);
+                } catch (__e) {
+                  __lilacHiddenBridge.onResult($quotedId, JSON.stringify({ error: String(__e && __e.message ? __e.message : __e) }));
+                }
+              })();
+              return 1;
             })();
         """.trimIndent()
 
@@ -499,7 +545,25 @@ class HiddenWebViewManager(
             if (current == null) {
                 pendingEvals.remove(callId)?.future?.complete(JSONObject().put("error", "WebView destroyed"))
             } else {
-                current.evaluateJavascript(wrapped, null)
+                val runBlock = {
+                    val still = webViews[id]?.webView
+                    if (still == null) {
+                        pendingEvals.remove(callId)?.future?.complete(JSONObject().put("error", "WebView destroyed"))
+                    } else {
+                        still.evaluateJavascript(blockWrapped) { blockStatus ->
+                            if (blockStatus != "1") {
+                                pendingEvals.remove(callId)?.future?.complete(JSONObject().put("error", "JS syntax error"))
+                            }
+                        }
+                    }
+                }
+                if (exprCode.isEmpty()) {
+                    runBlock()
+                } else {
+                    current.evaluateJavascript(exprWrapped) { exprStatus ->
+                        if (exprStatus != "1") runBlock()
+                    }
+                }
             }
         }
 

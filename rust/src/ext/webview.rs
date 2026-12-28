@@ -9,6 +9,14 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+fn result_text(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
 pub async fn evaluate(app: &Arc<App>, options: &Value) -> Result<Value, String> {
     let address = options.get("url").and_then(Value::as_str).unwrap_or("");
     let url = url::Url::parse(address).map_err(|_| "올바른 주소가 아니에요".to_string())?;
@@ -21,41 +29,60 @@ pub async fn evaluate(app: &Arc<App>, options: &Value) -> Result<Value, String> 
     let header = |name: &str| options.get("headers").and_then(Value::as_object).and_then(|h| h.iter().find(|(k, _)| k.eq_ignore_ascii_case(name))).map(|(_, v)| crate::ipc::text(v)).unwrap_or_default();
     let agent = Some(header("user-agent")).filter(|a| !a.is_empty()).unwrap_or_else(|| super::http::USER_AGENT.into());
     let page = Page::open(app, "persist:lilac-extension", 960, 640, &agent).await;
-    page.load(url.as_str(), &header("referer"), &agent, "");
+    page.load_with_headers(url.as_str(), &header("referer"), &agent, "", options.get("headers").unwrap_or(&Value::Null));
     let scripts: Vec<String> = options.get("scripts").and_then(Value::as_array).map(|s| s.iter().map(crate::ipc::text).collect()).unwrap_or_default();
     let uses_handler = scripts.iter().any(|s| s.contains("callHandler") || s.contains("setResponse"));
-    let ready = "document.readyState!=='loading'&&location.href!=='about:blank'";
+    let state_js = "({href:String(location.href||''),state:String(document.readyState||''),cf:Boolean(window._cf_chl_opt||document.getElementById('challenge-running')||document.querySelector('script[src*=\"/cdn-cgi/challenge-platform/\"]')||/^Just a moment/i.test(document.title||''))})";
+    let handler_js = "window.flutter_inappwebview={callHandler:(name,...args)=>{if(name==='setResponse')window.__lilacAnswer={value:args.length?args[0]:''};return Promise.resolve(null)}}";
     let mut started = false;
+    let mut interactive_since: Option<Instant> = None;
     let mut direct: Option<String> = None;
     while Instant::now() < until {
         tokio::time::sleep(Duration::from_millis(250)).await;
-        // A page that led itself into this phone or its network is not read.
-        let here = page.eval_in("", "location.href").await.ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
-        if let Ok(here) = url::Url::parse(&here) {
-            if matches!(here.scheme(), "http" | "https") {
-                app.ipc.ext.net.allowed(&here)?;
+        let state = page.eval_in("", state_js).await.unwrap_or(Value::Null);
+        let here = state.get("href").and_then(Value::as_str).unwrap_or("");
+        if let Ok(parsed) = url::Url::parse(here) {
+            if matches!(parsed.scheme(), "http" | "https") {
+                app.ipc.ext.net.allowed(&parsed)?;
             }
         }
         if !started {
-            if page.eval_in("", ready).await.ok().as_ref().and_then(Value::as_bool) != Some(true) {
+            if here.is_empty() || here == "about:blank" {
                 continue;
             }
-            let _ = page.eval_in("", "window.flutter_inappwebview={callHandler:(name,value)=>{if(name==='setResponse')window.__lilacAnswer={value}}};0").await;
+            if state.get("cf").and_then(Value::as_bool) == Some(true) {
+                return Err(format!("{}{}", super::http::CHALLENGE, here));
+            }
+            let ready_state = state.get("state").and_then(Value::as_str).unwrap_or("");
+            if ready_state == "loading" || ready_state.is_empty() {
+                continue;
+            }
+            if ready_state != "complete" {
+                let since = *interactive_since.get_or_insert_with(Instant::now);
+                if since.elapsed() < Duration::from_secs(4) {
+                    continue;
+                }
+            }
+            if let Err(e) = page.eval_in("", handler_js).await {
+                log::warn!("[ext-webview] handler inject failed: {e}");
+            }
             for script in &scripts {
-                if let Ok(val) = page.eval_in("", script).await {
-                    if !val.is_null() {
-                        let text = crate::ipc::js_string(Some(&val));
+                match page.eval_in("", script).await {
+                    Ok(val) if matches!(val, Value::String(_) | Value::Object(_) | Value::Array(_)) => {
+                        let text = result_text(&val);
                         if !text.is_empty() {
                             direct = Some(text);
                         }
                     }
+                    Ok(_) => {}
+                    Err(e) => log::warn!("[ext-webview] script eval failed: {e}"),
                 }
             }
             started = true;
         }
         if let Ok(answer) = page.eval_in("", "window.__lilacAnswer?JSON.stringify(window.__lilacAnswer):null").await {
             if let Some(answer) = answer.as_str().and_then(|a| serde_json::from_str::<Value>(a).ok()) {
-                return Ok(json!(crate::ipc::js_string(Some(answer.get("value").unwrap_or(&Value::Null)))));
+                return Ok(json!(result_text(answer.get("value").unwrap_or(&Value::Null))));
             }
         }
         if !uses_handler {

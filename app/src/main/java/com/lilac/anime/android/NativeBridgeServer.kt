@@ -276,12 +276,21 @@ class NativeBridgeServer private constructor() {
                     JSONObject().put("ok", true)
                 }
                 "/webview/load" -> {
+                    val extraHeaders = mutableMapOf<String, String>()
+                    body.optJSONObject("headers")?.let { h ->
+                        val keys = h.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            extraHeaders[k] = h.optString(k)
+                        }
+                    }
                     delegate?.hiddenWebViews?.load(
                         body.optInt("id"),
                         body.optString("url"),
                         body.optString("referer"),
                         body.optString("userAgent"),
-                        body.optString("baseURLForDataURL")
+                        body.optString("baseURLForDataURL"),
+                        extraHeaders
                     )
                     JSONObject().put("ok", true)
                 }

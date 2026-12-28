@@ -113,9 +113,18 @@ impl Page {
 
     /// loadURL, not waited for (as `resolver.loadURL(...).catch(()=>{})`).
     pub fn load(&self, url: &str, referer: &str, user_agent: &str, base_url: &str) {
+        self.load_with_headers(url, referer, user_agent, base_url, &Value::Null);
+    }
+
+    /// loadURL with optional extra request headers (used by extension WebView evaluation).
+    pub fn load_with_headers(&self, url: &str, referer: &str, user_agent: &str, base_url: &str, headers: &Value) {
         self.shared.frames.lock().clear();
         *self.shared.main_url.lock() = url.to_string();
-        self.app.bridge.send("/webview/load", json!({ "id": self.id, "url": url, "referer": referer, "userAgent": user_agent, "baseURLForDataURL": base_url }));
+        let mut body = json!({ "id": self.id, "url": url, "referer": referer, "userAgent": user_agent, "baseURLForDataURL": base_url });
+        if headers.is_object() {
+            body["headers"] = headers.clone();
+        }
+        self.app.bridge.send("/webview/load", body);
     }
 
     /// The requests made since the last call.
