@@ -4,14 +4,14 @@
 >
 > **안내:** 이 프로젝트는 원 제작자의 허락을 받지 않고 개인적으로 포크·개발한 것입니다. 원 제작자가 요청하면 저장소와 배포 파일(APK)을 포함해 이 프로젝트 전체를 삭제할 수 있습니다.
 
-안드로이드용 애니메이션 스트리밍 · 오프라인 다운로드 · AI 프레임 보간 · 온디바이스 AI 자막 번역 · AniList 연동 앱입니다.  
-Kotlin(WebView · ExoPlayer · Android 브리지), Rust 네이티브 백엔드(`liblilac_rust.so`), C++ GPU/AI 네이티브 엔진(`liblilacglplayer.so`, `llama.cpp`, `whisper.cpp`)으로 구성되어 있습니다.
+안드로이드용 애니메이션 스트리밍 · 만화/소설 리더 · 오프라인 다운로드 · AI 프레임 보간 · 온디바이스 AI 자막 번역 · AniList 연동 앱입니다.  
+Kotlin(WebView · ExoPlayer · Android 브리지), Rust 네이티브 백엔드(`liblilac_rust.so`, QuickJS 확장 런타임 포함), C++ GPU/AI 네이티브 엔진(`liblilacglplayer.so`, `llama.cpp`, `whisper.cpp`)으로 구성되어 있습니다.
 
 ---
 
 ## 화면 미리보기
 
-> 모바일 다크 모드 기준 주요 설정 및 기능 화면입니다 (`v0.0.22`).
+> 모바일 다크 모드 기준 주요 설정 및 기능 화면입니다 (`v0.0.22` 기준 캡쳐).
 
 ### 앱 설정 · DPI 우회 · AI 재생 · AniList 커뮤니티
 
@@ -51,9 +51,10 @@ Kotlin(WebView · ExoPlayer · Android 브리지), Rust 네이티브 백엔드(`
 - **테마 및 UI**: 시스템 / 라이트 / 다크 테마 및 선택형 **리퀴드 글래스** UI
 
 ### 만화 · 소설
-- 홈·전체·검색·보관함 위의 **애니 | 만화 | 소설** 전환으로 같은 탭에서 만화와 소설을 탐색·검색·이어 읽기
+- **홈 탭 길게 누르기 전환**: 하단/사이드바의 **홈** 탭을 길게 누르면 열리는 **콘텐츠 전환 창**에서 `애니` · `만화` · `소설` 모드를 전환(데스크톱에서는 우클릭도 지원)
+- **모드별 메뉴 완전 분리**: 선택한 모드에 따라 **홈 · 전체 · 검색 · 보관함**이 각각 애니·만화·소설 전용 목록·검색·찜·기록·다운로드만 표시하며, 앱 재시작 시 설정한 시작 화면(`홈` · `전체` · `보관함`)도 마지막 모드에 맞춰 복원
 - **내 파일 읽기**: 만화 `CBZ` · `CBR` · `CB7`(CBR·CB7은 가져올 때 CBZ로 다시 묶어 앱 안에 보관), 소설 `EPUB` · `TXT`(UTF-8 · CP949 등 인코딩 자동 판별)
-- **JS 확장 (`설정 > 만화·소설 확장`)**: 직접 추가한 **Mangayomi(JavaScript)** · **LNReader** 저장소에서 확장을 설치·업데이트·설정. 기본으로 들어 있는 저장소는 없으며, Dart 확장은 지원하지 않습니다(목록에 "미지원(Dart)"으로 표시)
+- **JS 확장 (`설정 > 만화·소설 확장`)**: 직접 추가한 **Mangayomi(JavaScript)** · **LNReader** 저장소에서 확장을 설치·업데이트·설정(Cloudflare 확인이 필요한 사이트는 앱 내 인증 창으로 사용자가 직접 인증 후 이어서 조회). 기본으로 들어 있는 저장소는 없으며, Dart 확장은 지원하지 않습니다(목록에 "미지원(Dart)"으로 표시)
 - **만화 리더**: 웹툰(세로) · 왼쪽→오른쪽 · 오른쪽→왼쪽, 확대, 읽던 쪽 저장. **소설 리더**: 글꼴(공용 폰트 보관함) · 크기 · 간격 · 배경 4종 · 스크롤/쪽 넘김, **AI 번역**(원문 · 번역문 · 병렬)
 - 회차 다운로드 후 오프라인 읽기, 다 읽은 회차의 AniList 만화 목록 기록(작품 화면에서 AniList 작품을 직접 연결)
 - 확장은 WebView가 아닌 Rust 안의 별도 JS 엔진(QuickJS)에서 메모리·시간 제한을 두고 실행되며, 앱의 화면·저장소·로그인 정보·파일이나 사설 네트워크에 접근할 수 없습니다. 읽은 기록과 보관함은 이 기기에만 저장됩니다(기기 동기화 제외)
@@ -101,7 +102,7 @@ Kotlin(WebView · ExoPlayer · Android 브리지), Rust 네이티브 백엔드(`
   - 여러 회차·작품 전체를 ZIP 하나로 일괄 내보내기, 저장한 ZIP을 열어 회차별 자막·폰트 자동 복원, 회차별 삭제 지원
   - 로컬 자막(`ASS` · `SSA` · `SRT` · `VTT` · `SMI`) · 폰트 불러오기 및 공용 폰트 보관함 자동 수집
 - **렌더링 및 음성 기반 자동 싱크**:
-  - ASS/SSA(`JASSUB`) 원본 효과 렌더링(번역 위치 유지), TV 방송 자막 정리(VTT 변환·조각난 줄 합치기)
+  - ASS/SSA(`JASSUB`) 원본 효과 렌더링(번역 위치 유지, `PlayResY` 누락 보완 · 작은 대사 폰트 최소 가독 크기 자동 보정 · 스타일 및 인라인 `\fs`·`\bord`·`\shad` 배율 일괄 적용), TV 방송 자막 정리(VTT 변환·조각난 줄 합치기)
   - 회차 오디오를 MediaCodec으로 디코딩해 **Silero VAD v5**(`whisper.cpp`, 앱 내장 약 0.9MB)로 말소리 구간과 연속 확률 곡선을 추출 (VAD 미사용 시 대역 에너지 기반 판정으로 자동 대체)
   - HLS 스트림은 회차의 **15% · 50% · 82% 지점 3구간(각 약 90초)만 먼저 받아** 세 구간의 결과가 일치하면 전체 다운로드 없이 바로 싱크, 어긋나면 전체 분석으로 전환
   - 챕터 정보가 없는 스트림도 아이캐치 등 4초 이상 무음 구간에서 나눠 구간별로 맞추고, 말소리 시작점(Onset) 일치와 프레임레이트 차이(배속 보정)까지 반영해 0.01초 단위로 보정
@@ -198,10 +199,10 @@ RIFE 4.6 UHD는 저해상도 이미지를 덮어쓰지 않고 **모션(Flow)만 
 
 | 영역 | 구성 요소 |
 |---|---|
-| **Android (Kotlin)** | WebView UI 호스트, 네이티브 브리지, `WebViewProxyManager`(로컬 DPI 우회 연동), Media3 ExoPlayer `1.11.1` · 네이티브 플레이어 컨트롤러, MediaCodec 음성 처리 · Silero VAD, Android Keystore 키 보호, `LiteRT-LM 0.19.1` + NPU 디스패치 `2.4.1`, Local AI / Whisper JNI 서비스, Google Cast SDK |
-| **Backend (Rust)** | 로컬 HTTP/IPC 서버(`axum`), 스트림·ECH 프록시(`rustls`), 로컬 DPI 우회 프록시(`dpi_proxy`), Cast LAN 게이트웨이, 6종 사이트 스크래퍼, 다운로드 매니저, 자막 검색(블로그 포함)/변환/싱크/내보내기, AniList 리뷰·추천·OAuth 연동, 번역 파이프라인, API 키·토큰 AES-256-GCM 암호화, Fat LTO 릴리스 최적화 |
+| **Android (Kotlin)** | WebView UI 호스트, `VerifyWebView`(확장 사이트 사용자 인증 창), 네이티브 브리지, `WebViewProxyManager`(로컬 DPI 우회 연동), Media3 ExoPlayer `1.11.1` · 네이티브 플레이어 컨트롤러, MediaCodec 음성 처리 · Silero VAD, Android Keystore 키 보호, `LiteRT-LM 0.19.1` + NPU 디스패치 `2.4.1`, Local AI / Whisper JNI 서비스, Google Cast SDK |
+| **Backend (Rust)** | 로컬 HTTP/IPC 서버(`axum`), 스트림·ECH 프록시(`rustls`), 로컬 DPI 우회 프록시(`dpi_proxy`), Cast LAN 게이트웨이, 6종 사이트 스크래퍼, 다운로드 매니저, 자막 검색(블로그 포함)/변환/싱크/내보내기, AniList 리뷰·추천·OAuth 연동, 번역 파이프라인, `QuickJS`(`rquickjs`) 만화·소설 JS 확장 런타임(`Mangayomi` · `LNReader`) 및 `CBZ`/`CBR`/`CB7`/`EPUB`/`TXT` 리더 백엔드, API 키·토큰 AES-256-GCM 암호화, Fat LTO 릴리스 최적화 |
 | **Native (C++ / CMake)** | 네이티브 영상 렌더러(EGL/GLES 3.2 · 비동기 Vulkan Compute · `ncnn` Vulkan RIFE 4.6 UHD · Qualcomm SGSR 1 · 워터마크/자막 클린업 셰이더), `llama.cpp` JNI(Hexagon NPU · OpenCL · Vulkan), `whisper.cpp` JNI(음성 인식 · Silero VAD), OpenCL 프록시 |
-| **Frontend** | HTML / CSS / JavaScript (`hls.js` 지연 로딩, `JASSUB`, `Anime4K`, 네이티브 플레이어 어댑터, 모바일 제스처, AniList 커뮤니티 UI) |
+| **Frontend** | HTML / CSS / JavaScript (`hls.js` 지연 로딩, `JASSUB`, `Anime4K`, 네이티브 플레이어 어댑터, 모바일 제스처, 리퀴드 글래스 탭 바 · 홈 탭 길게 누르기 콘텐츠 전환, 만화·소설 리더, AniList 커뮤니티 UI) |
 
 ---
 
@@ -246,3 +247,5 @@ build-apk.bat
   - Qualcomm Snapdragon Game Super Resolution 1 (BSD-3-Clause)
 - 음성 구간 감지 · 음성 인식 모델:
   - [snakers4/silero-vad](https://github.com/snakers4/silero-vad) (v5, MIT) · [ggml-org/whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT) · Kotoba-Whisper v2.2
+- 만화 · 소설 JS 확장 런타임:
+  - [QuickJS](https://bellard.org/quickjs/) (`rquickjs`, MIT)
