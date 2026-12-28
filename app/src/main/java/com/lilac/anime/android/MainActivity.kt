@@ -485,6 +485,7 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread { applyReader(enabled) }
             }
             override fun onVerify(url: String, userAgent: String): JSONObject = VerifyWebView.run(this@MainActivity, url, userAgent)
+            override fun onDownloadWebView(url: String, title: String): JSONObject = SubtitleWebView.run(this@MainActivity, url, title)
             override fun onTheme(light: Boolean) {
                 runOnUiThread { applyTheme(light) }
             }

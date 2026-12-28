@@ -272,14 +272,21 @@ pub fn community_episodes(text: &str) -> Episodes {
 
 fn match_trailing_episode(norm: &str) -> Option<(usize, String)> {
     static TRAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[\s\u{feff}]+(\d{1,3}(?:\.\d+)?)[\s\u{feff}]*(?:\((?:끝|완|完)\))?[\s\u{feff}]*(?:자막)?[\s\u{feff}]*$").unwrap());
-    let cap = TRAIL.captures(norm)?;
-    let start = cap.get(0)?.start();
-    let before = norm[..start].to_lowercase();
-    for bad in ["season", "시즌", "part", "파트", "vol.", "vol", "제"] {
-        if before.ends_with(bad) {
-            return None;
+    static TRAIL_PAREN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)[\s\u{feff}]*\([\s\u{feff}]*(\d{1,3}(?:\.\d+)?(?:[\s\u{feff}]*[~∼〜～–—-][\s\u{feff}]*\d{1,3}(?:\.\d+)?)?)[\s\u{feff}]*\)[\s\u{feff}]*(?:\((?:끝|완|完)\))?[\s\u{feff}]*(?:자막)?[\s\u{feff}]*$").unwrap()
+    });
+    if let Some(cap) = TRAIL.captures(norm) {
+        let start = cap.get(0)?.start();
+        let before = norm[..start].to_lowercase();
+        for bad in ["season", "시즌", "part", "파트", "vol.", "vol", "제"] {
+            if before.ends_with(bad) {
+                return None;
+            }
         }
+        return Some((start, cap[1].to_string()));
     }
+    let cap = TRAIL_PAREN.captures(norm)?;
+    let start = cap.get(0)?.start();
     Some((start, cap[1].to_string()))
 }
 
@@ -772,6 +779,10 @@ mod tests {
         assert_eq!(community_file_episode("약사의 혼잣말03.smi"), FileEpisode { episode: Some(3.0), season: None });
         assert_eq!(community_file_episode("Show - 01SubsPlease.ass"), FileEpisode { episode: Some(1.0), season: None });
         assert_eq!(community_post_episodes("히로아카7 20").list, vec![20.0]);
+        assert_eq!(community_post_episodes("전생 귀족, 감정 스킬로 성공하다 제3기 자막 (1)").list, vec![1.0]);
+        assert_eq!(community_post_episodes("[完] 전생 귀족, 감정 스킬로 성공하다 제3기 자막 (12)").list, vec![12.0]);
+        assert!(!community_post_episodes("마도구사 달리아는 고개 숙이지 않아 (2024)").any());
+        assert!(community_score(&community_title("전생 귀족, 감정 스킬로 성공하다 3기"), &community_post_title("전생 귀족, 감정 스킬로 성공하다 제3기 자막 (1)")) >= 0.75);
         assert!(community_score("카구야 님은 고백받고 싶어", "가구야 님은 고백받고 싶어") >= 0.75);
     }
 

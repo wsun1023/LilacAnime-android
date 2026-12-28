@@ -149,11 +149,11 @@ async function selectAnissiaMaker(name) {
   const current = () => requestId === playbackRequestId && searchId === subtitleSearchId;
   $('#subtitleState').textContent = `Anissia · ${name} 자막을 찾는 중...`;
   try {
-    const result = await window.lilac.findSubtitle('anissia', title, episode, subtitleSearchAnime(), { maker: name });
+    const result = await window.lilac.findSubtitle('anissia', title, episode, subtitleSearchAnime(), { maker: name, interactive: true });
     if (!current()) return;
     currentSubtitlePath = result.path; attachSubtitle(result.url, communityLabel('anissia', result), { path: result.path, assUrl: result.assUrl, assPath: result.assPath, fonts: result.fonts, source: 'anissia' });
     renderAnissiaMakers();
-  } catch { if (current()) $('#subtitleState').textContent = `${name}의 ${episode}화 자막을 찾지 못했습니다.`; }
+  } catch (error) { if (current()) $('#subtitleState').textContent = ipcMessage(error) || `${name}의 ${episode}화 자막을 찾지 못했습니다.`; }
 }
 
 // 사용자 지정 블로그 (rust/src/ipc/subfind/blogs.rs): Korean subtitle blogs Anissia does not list, searched for every work
@@ -212,7 +212,7 @@ async function pickBlogResult(item, searchId = ++subtitleSearchId) {
   const current = () => requestId === playbackRequestId && searchId === subtitleSearchId;
   $('#subtitleState').textContent = `${item.name} 자막을 받는 중...`;
   try {
-    const result = item.result || await window.lilac.findSubtitle('blog', item.searchTitle, episode, subtitleSearchAnime(), { blog: item.blog, post: item.post });
+    const result = item.result || await window.lilac.findSubtitle('blog', item.searchTitle, episode, subtitleSearchAnime(), { blog: item.blog, post: item.post, interactive: true });
     if (!current()) return;
     context.blogPost = item.post; currentSubtitlePath = result.path;
     attachSubtitle(result.url, communityLabel('blog', result), { path: result.path, assUrl: result.assUrl, assPath: result.assPath, fonts: result.fonts, source: 'blog' });
@@ -472,8 +472,8 @@ async function switchSubtitleSource(source) {
     const title = $('#skipTitle').value.trim(), episode = Number($('#skipEpisode').value) || 1, requestId = playbackRequestId, searchId = subtitleSearchId;
     const current = () => requestId === playbackRequestId && searchId === subtitleSearchId;
     $('#subtitleState').textContent = `${SUBTITLE_SOURCE_LABELS[source]} 자막을 찾는 중...`;
-    try { const result = await window.lilac.findSubtitle(source, title, episode, subtitleSearchAnime()); if (!current()) return; currentSubtitlePath = result.path; attachSubtitle(result.url, communityLabel(source, result), { path: result.path, assUrl: result.assUrl, assPath: result.assPath, fonts: result.fonts, source }); }
-    catch { if (current()) $('#subtitleState').textContent = `${SUBTITLE_SOURCE_LABELS[source]} 자막을 찾지 못했습니다.`; }
+    try { const result = await window.lilac.findSubtitle(source, title, episode, subtitleSearchAnime(), { interactive: true }); if (!current()) return; currentSubtitlePath = result.path; attachSubtitle(result.url, communityLabel(source, result), { path: result.path, assUrl: result.assUrl, assPath: result.assPath, fonts: result.fonts, source }); }
+    catch (error) { if (current()) $('#subtitleState').textContent = ipcMessage(error) || `${SUBTITLE_SOURCE_LABELS[source]} 자막을 찾지 못했습니다.`; }
     return;
   }
   const own = currentPlaybackContext.streamSubtitle;

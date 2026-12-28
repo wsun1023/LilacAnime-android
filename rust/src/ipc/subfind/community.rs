@@ -264,6 +264,32 @@ fn community_links(post: &Post, episode: f64, offsets: &[f64], allow_offset: boo
             anchors.push(Anchor { href, label });
         }
     }
+    if url::Url::parse(&post.url).ok().and_then(|u| u.host_str().map(is_erulabo_host)).unwrap_or(false) {
+        static FILE_PATH_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^/file/[^/?#]+$").unwrap());
+        static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\u{feff}]+").unwrap());
+        let btn_sel = Selector::parse("#post-body button[data-file-url], button[data-file-url]").unwrap();
+        let title_sel = Selector::parse(".og-title").unwrap();
+        for btn in doc.select(&btn_sel) {
+            if btn.value().classes().any(|c| c == "og-font-link") {
+                continue;
+            }
+            let raw_path = btn.value().attr("data-file-url").unwrap_or("");
+            if !FILE_PATH_RE.is_match(raw_path) {
+                continue;
+            }
+            let href = absolute_url(raw_path, Some(&post.url));
+            if anchors.iter().any(|x| x.href == href) {
+                continue;
+            }
+            let raw_label = btn
+                .select(&title_sel)
+                .next()
+                .map(|el| el.text().collect::<String>())
+                .unwrap_or_else(|| btn.text().collect::<String>());
+            let label = js_trim(&SPACES.replace_all(&raw_label, " ")).to_string();
+            anchors.push(Anchor { href, label });
+        }
+    }
     let title_episodes = community_post_episodes(&post.title);
     let plan = |num: f64| plan_community_links(&post.title, &title_episodes, &anchors, num, season);
     let named = |found: &super::matching::LinkPlan| found.tiers.iter().any(|tier| tier.iter().any(|link| community_link_episodes(&link.label).any()));
@@ -662,7 +688,110 @@ async fn cached_download(app: &App, url: &str, referer: Option<&str>) -> Result<
     Ok(buf)
 }
 
-async fn download_one_link(app: &App, link: &PlannedLink, m: &RankedMatch, source: &str, title: &str, dir: &Path, count_hint: usize) -> Vec<String> {
+const WEBVIEW_CANCELED: &str = "자막 다운로드를 취소했습니다.";
+const WEBVIEW_NEEDED: &str = "보안 확인이 필요한 자막입니다. Anissia에서 제작자를 직접 선택해 주세요.";
+
+pub(super) fn is_erulabo_host(host: &str) -> bool {
+    matches!(host.trim_end_matches('.').to_ascii_lowercase().as_str(), "erulabo.com" | "www.erulabo.com")
+}
+
+fn is_erulabo_file_url(url: &str) -> bool {
+    let Ok(u) = url::Url::parse(url) else { return false };
+    u.host_str().is_some_and(is_erulabo_host) && u.path().starts_with("/file/")
+}
+
+fn disposition_file_name(disposition: &str) -> String {
+    static ENCODED_FN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)filename\*[\s\u{feff}]*=[\s\u{feff}]*(?:UTF-8|utf-8)''([^;]+)").unwrap());
+    static PLAIN_FN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)filename[\s\u{feff}]*=[\s\u{feff}]*"?([^";]+)"?"#).unwrap());
+    if let Some(cap) = ENCODED_FN.captures(disposition) {
+        percent_encoding::percent_decode_str(&cap[1]).decode_utf8_lossy().into_owned()
+    } else if let Some(cap) = PLAIN_FN.captures(disposition) {
+        let bytes: Vec<u8> = cap[1].chars().map(|c| c as u8).collect();
+        String::from_utf8(bytes).unwrap_or_else(|_| cap[1].to_string())
+    } else {
+        String::new()
+    }
+}
+
+enum ErulaboDownload {
+    File(super::Downloaded),
+    DriveFolder(String),
+}
+
+/// Downloads a Turnstile-protected erulabo.com file by opening the post in the visible in-app WebView
+/// so the user can complete the security check directly, caching the result for 6 hours.
+async fn download_erulabo_file(app: &App, file_url: &str, post_url: &str, post_title: &str, interactive: bool) -> Result<ErulaboDownload, String> {
+    let cache_dir = app.config.user_data.join("subtitles").join(".community-archives");
+    let hash = url_hash(&cache_key_url(file_url));
+    let cached = cache_dir.join(format!("erulabo_{hash:016x}.bin"));
+    let cached_name = cache_dir.join(format!("erulabo_{hash:016x}.name"));
+    if is_fresh(&cached) {
+        if let Ok(data) = std::fs::read(&cached) {
+            if data.len() >= 16 {
+                let file_name = std::fs::read_to_string(&cached_name).unwrap_or_default();
+                return Ok(ErulaboDownload::File(super::Downloaded { data, file_name }));
+            }
+        }
+    }
+    if !interactive || !app.bridge.present() {
+        return Err(WEBVIEW_NEEDED.into());
+    }
+    let answer = app
+        .bridge
+        .post("/webview/download", json!({ "url": post_url, "title": post_title }), Duration::from_secs(600))
+        .await?;
+    if answer.get("canceled").and_then(Value::as_bool) == Some(true) {
+        return Err(WEBVIEW_CANCELED.into());
+    }
+    if let Some(err) = answer.get("error").and_then(Value::as_str).filter(|e| !e.is_empty()) {
+        return Err(err.to_string());
+    }
+    let (data, file_name) = if let Some(drive_url) = answer.get("driveUrl").and_then(Value::as_str).filter(|u| !u.is_empty()) {
+        if drive_folder_id(drive_url).is_some() {
+            return Ok(ErulaboDownload::DriveFolder(drive_url.to_string()));
+        }
+        let target = match drive_id(drive_url) {
+            Some(id) => format!("https://drive.usercontent.google.com/download?id={}&export=download&confirm=t", enc(&id)),
+            None => drive_url.to_string(),
+        };
+        let buf = cached_download(app, &target, None).await?;
+        (buf.data, buf.file_name)
+    } else {
+        let tmp_path = answer.get("path").and_then(Value::as_str).unwrap_or("");
+        if tmp_path.is_empty() {
+            return Err("다운로드된 자막 파일을 읽지 못했습니다.".into());
+        }
+        let data = std::fs::read(tmp_path).map_err(|_| "다운로드된 자막 파일을 읽지 못했습니다.".to_string())?;
+        let _ = std::fs::remove_file(tmp_path);
+        let mut file_name = answer.get("fileName").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        if file_name.is_empty() {
+            let disp = answer.get("contentDisposition").and_then(Value::as_str).unwrap_or("");
+            file_name = disposition_file_name(disp);
+        }
+        if file_name.is_empty() {
+            if let Some(dl_url) = answer.get("url").and_then(Value::as_str) {
+                if let Ok(u) = url::Url::parse(dl_url) {
+                    if let Some(last) = u.path().split('/').next_back().filter(|s| !s.is_empty()) {
+                        file_name = percent_encoding::percent_decode_str(last).decode_utf8_lossy().into_owned();
+                    }
+                }
+            }
+        }
+        (data, file_name)
+    };
+    if data.len() < 16 || data.len() > 300 * 1024 * 1024 {
+        return Err("다운로드된 자막 파일이 올바르지 않습니다.".into());
+    }
+    if (is_archive_bytes(&data) || super::community_subtitle_ext(&data).is_some()) && std::fs::create_dir_all(&cache_dir).is_ok() {
+        let _ = std::fs::write(&cached, &data);
+        if !file_name.is_empty() {
+            let _ = std::fs::write(&cached_name, &file_name);
+        }
+    }
+    Ok(ErulaboDownload::File(super::Downloaded { data, file_name }))
+}
+
+async fn download_one_link(app: &App, link: &PlannedLink, m: &RankedMatch, source: &str, title: &str, dir: &Path, count_hint: usize, interactive: bool) -> Result<Vec<String>, String> {
     static ARC_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.(?:zip|7z|rar)$").unwrap());
     static ASS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.(?:ass|ssa)$").unwrap());
     static SIZE_TAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[\s\u{feff}]*\d+(?:\.\d+)?[\s\u{feff}]*[KMG]B[\s\u{feff}]*$").unwrap());
@@ -691,26 +820,43 @@ async fn download_one_link(app: &App, link: &PlannedLink, m: &RankedMatch, sourc
                 tier: link.tier,
                 font: false,
             };
-            let got = Box::pin(download_one_link(app, &sub_link, m, source, title, dir, count_hint + files.len())).await;
+            let got = Box::pin(download_one_link(app, &sub_link, m, source, title, dir, count_hint + files.len(), interactive)).await?;
             files.extend(got);
         }
-        return files;
+        return Ok(files);
     }
     let original = &link.href;
-    let did = drive_id(original);
-    let url = match &did {
-        Some(id) => format!("https://drive.usercontent.google.com/download?id={}&export=download&confirm=t", enc(id)),
-        None => original.clone(),
+    let buf = if is_erulabo_file_url(original) {
+        match download_erulabo_file(app, original, &m.post.url, &m.post.title, interactive).await? {
+            ErulaboDownload::DriveFolder(folder_url) => {
+                let folder_link = PlannedLink {
+                    href: folder_url,
+                    label: link.label.clone(),
+                    exact: link.exact,
+                    tier: link.tier,
+                    font: link.font,
+                };
+                return Box::pin(download_one_link(app, &folder_link, m, source, title, dir, count_hint, false)).await;
+            }
+            ErulaboDownload::File(buf) => buf,
+        }
+    } else {
+        let did = drive_id(original);
+        let url = match &did {
+            Some(id) => format!("https://drive.usercontent.google.com/download?id={}&export=download&confirm=t", enc(id)),
+            None => original.clone(),
+        };
+        let referer = if did.is_some() { None } else { Some(m.post.url.as_str()) };
+        let Ok(buf) = cached_download(app, &url, referer).await else { return Ok(Vec::new()) };
+        buf
     };
-    let referer = if did.is_some() { None } else { Some(m.post.url.as_str()) };
-    let Ok(buf) = cached_download(app, &url, referer).await else { return Vec::new() };
     if buf.data.len() < 16 || buf.data.len() > 300 * 1024 * 1024 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     if let Ok(Some(unpacked)) = super::extract_community_archive(&buf.data, dir) {
-        return unpacked.into_iter().map(|p| p.to_string_lossy().into_owned()).filter(|p| is_subtitle_file(p)).collect();
+        return Ok(unpacked.into_iter().map(|p| p.to_string_lossy().into_owned()).filter(|p| is_subtitle_file(p)).collect());
     }
-    let Some(ext) = super::community_subtitle_ext(&buf.data) else { return Vec::new() };
+    let Some(ext) = super::community_subtitle_ext(&buf.data) else { return Ok(Vec::new()) };
     let mut name = buf.file_name;
     if !is_subtitle_file(&name) {
         if let Ok(u) = url::Url::parse(original) {
@@ -731,12 +877,12 @@ async fn download_one_link(app: &App, link: &PlannedLink, m: &RankedMatch, sourc
     };
     let out = dir.join(format!("{base}{ext}"));
     if std::fs::write(&out, &buf.data).is_err() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    vec![out.to_string_lossy().into_owned()]
+    Ok(vec![out.to_string_lossy().into_owned()])
 }
 
-async fn download_community_match(app: &App, m: &RankedMatch, source: &str, title: &str, episode: f64) -> Answer {
+async fn download_community_match(app: &App, m: &RankedMatch, source: &str, title: &str, episode: f64, interactive: bool) -> Answer {
     let simp = simple_title(title);
     let slug = simp.split_whitespace().collect::<Vec<_>>().join("_");
     let root = app.config.user_data.join("subtitles").join(if slug.is_empty() { "anime" } else { &slug }).join(js_number_format(episode));
@@ -752,7 +898,7 @@ async fn download_community_match(app: &App, m: &RankedMatch, source: &str, titl
         let links: Vec<&PlannedLink> = m.link_info.iter().filter(|l| !l.font && l.tier == tier).collect();
         let mut files: Vec<String> = Vec::new();
         for link in &links {
-            let got = download_one_link(app, link, m, source, title, &dir, candidates.len() + files.len()).await;
+            let got = download_one_link(app, link, m, source, title, &dir, candidates.len() + files.len(), interactive).await?;
             files.extend(got);
         }
         candidates.extend(files.iter().cloned());
@@ -776,7 +922,7 @@ async fn download_community_match(app: &App, m: &RankedMatch, source: &str, titl
     }
     let Some(selected) = selected else { return Err("이 회차에 맞는 자막 파일을 추출하지 못했습니다.".into()) };
     for font_link in m.link_info.iter().filter(|l| l.font) {
-        let _ = download_one_link(app, font_link, m, source, title, &dir, candidates.len()).await;
+        let _ = download_one_link(app, font_link, m, source, title, &dir, candidates.len(), false).await;
     }
     let mut res = subfile::result(app, Path::new(&selected.file));
     res.insert("source".into(), json!(source));
@@ -984,7 +1130,7 @@ fn anissia_maker_support(website: &str) -> &'static str {
     let host = u.host_str().unwrap_or("");
     if OWN.is_match(host) {
         "own-source"
-    } else if OK.is_match(host) {
+    } else if OK.is_match(host) || is_erulabo_host(host) {
         "ok"
     } else {
         "unsupported"
@@ -1232,8 +1378,108 @@ async fn anissia_linked_post(app: &App, url: &str, subject: &str, origin: &str) 
         .or_else(|| doc.select(&title_sel).next().map(|t| t.text().collect::<String>()))
         .unwrap_or_default();
     let page_title = linked_page_title(&raw);
-    let full = js_trim(&format!("{subject} {page_title}")).to_string();
+    let full = if !page_title.is_empty() && community_score(&community_title(subject), &community_post_title(&page_title)) >= 0.52 {
+        page_title.clone()
+    } else {
+        js_trim(&format!("{subject} {page_title}")).to_string()
+    };
     Some(Post { url: url.to_string(), title: full, page_title, html, log_no: String::new() })
+}
+
+fn erulabo_collection(html: &str) -> Option<String> {
+    static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\u{feff}]+").unwrap());
+    let doc = Html::parse_document(html);
+    let sel = Selector::parse(".post-collection").unwrap();
+    doc.select(&sel)
+        .next()
+        .map(|el| js_trim(&SPACES.replace_all(&el.text().collect::<String>(), " ")).to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn erulabo_parse_search_html(html: &str, origin: &str, skip_pv: bool) -> (Vec<Post>, bool) {
+    static POST_HREF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:https?://[^/]+)?/\d+$").unwrap());
+    static PV_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])pv(?:[^a-z0-9]|$)").unwrap());
+    static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\u{feff}]+").unwrap());
+
+    let doc = Html::parse_document(html);
+    let item_sel = Selector::parse("a.post-list-item[href]").unwrap();
+    let title_sel = Selector::parse(".post-list-title").unwrap();
+    let img_sel = Selector::parse("img[alt]").unwrap();
+    let next_sel = Selector::parse(r#"a.page-link[rel="next"]"#).unwrap();
+
+    let mut posts: indexmap::IndexMap<String, Post> = indexmap::IndexMap::new();
+    for a in doc.select(&item_sel) {
+        let href = a.value().attr("href").unwrap_or("");
+        if !POST_HREF.is_match(href) {
+            continue;
+        }
+        let raw_title = a
+            .select(&title_sel)
+            .next()
+            .map(|el| el.text().collect::<String>())
+            .or_else(|| a.select(&img_sel).next().and_then(|img| img.value().attr("alt").map(str::to_string)))
+            .unwrap_or_else(|| a.text().collect::<String>());
+        let title = js_trim(&SPACES.replace_all(&raw_title, " ")).to_string();
+        if title.is_empty() || (skip_pv && PV_RE.is_match(&title)) {
+            continue;
+        }
+        let url = absolute_url(href, Some(origin));
+        if !url.is_empty() && !posts.contains_key(&url) {
+            posts.insert(url.clone(), Post { url, title, html: String::new(), page_title: String::new(), log_no: String::new() });
+        }
+    }
+    let has_next = doc.select(&next_sel).next().is_some();
+    (posts.into_values().collect(), has_next)
+}
+
+async fn erulabo_search_query(app: &App, origin: &str, query: &str, max_pages: usize, skip_pv: bool) -> Vec<Post> {
+    let mut posts: indexmap::IndexMap<String, Post> = indexmap::IndexMap::new();
+    for page in 1..=max_pages {
+        let url = if page > 1 {
+            format!("{origin}/search?keyword={}&page={page}", enc(query))
+        } else {
+            format!("{origin}/search?keyword={}", enc(query))
+        };
+        let Ok(html_v) = provider_fetch(app, &url, false, Some(&format!("{origin}/"))).await else { break };
+        let before = posts.len();
+        let (found, has_next) = erulabo_parse_search_html(&js_text(&html_v), origin, skip_pv);
+        for post in found {
+            posts.entry(post.url.clone()).or_insert(post);
+        }
+        if !has_next || posts.len() == before {
+            break;
+        }
+    }
+    posts.into_values().collect()
+}
+
+async fn erulabo_keyword_posts(app: &App, origin: &str, subject: &str, extra_queries: &[String]) -> Vec<Post> {
+    static SERIES_TAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[\s\u{feff}]*(?:제?[\s\u{feff}]*\d+[\s\u{feff}]*기|season[\s\u{feff}]*\d+|시즌[\s\u{feff}]*\d+)[\s\u{feff}]*$").unwrap());
+    static PV_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])pv(?:[^a-z0-9]|$)").unwrap());
+    let skip_pv = !PV_RE.is_match(subject);
+    let series = {
+        let mut out = subject.to_string();
+        if let Some(m) = SERIES_TAIL.find(subject) {
+            if !(m.as_str().ends_with('기') && subject[m.end()..].chars().next().is_some_and(is_hangul)) {
+                out = js_trim(&subject[..m.start()]).to_string();
+            }
+        }
+        out
+    };
+    let unmarked = without_movie_mark(subject);
+    let mut queries: Vec<String> = Vec::new();
+    for q in [subject.to_string(), series, unmarked].into_iter().chain(extra_queries.iter().cloned()) {
+        if !q.is_empty() && !queries.contains(&q) {
+            queries.push(q);
+        }
+    }
+    let mut posts: indexmap::IndexMap<String, Post> = indexmap::IndexMap::new();
+    for query in queries {
+        for post in erulabo_search_query(app, origin, &query, 3, skip_pv).await {
+            posts.entry(post.url.clone()).or_insert(post);
+        }
+    }
+    posts.into_values().collect()
 }
 
 pub(super) fn naver_blog_ref(url: &str) -> Option<(String, String)> {
@@ -1386,7 +1632,7 @@ async fn find_community_subtitle(app: &Arc<App>, source: &str, title: &str, epis
             .collect();
         for m in matches {
             attempted.insert(json!([m.post.url, m.links]).to_string());
-            match download_community_match(app, &m, source, title, episode).await {
+            match download_community_match(app, &m, source, title, episode, false).await {
                 Ok(val) => return Ok(val),
                 Err(err) => last_error = Some(err),
             }
@@ -1400,7 +1646,7 @@ async fn find_community_subtitle(app: &Arc<App>, source: &str, title: &str, epis
 /// one post titled without episodes ("뒤에 있는 카무이 씨 자막", "…2기 자막") whose links say which episodes it has.
 /// Each names the work (a movie with or without its mark).
 fn tistory_likely_posts(listed: Vec<Post>, subject: &str, title: &str, episode: f64, season: u32, offsets: &[f64]) -> Vec<Post> {
-    static BASE_TAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[\s\u{feff}]*(?:\d+[\s\u{feff}]*기|season[\s\u{feff}]*\d+|시즌[\s\u{feff}]*\d+)[\s\u{feff}]*$").unwrap());
+    static BASE_TAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[\s\u{feff}]*(?:제?[\s\u{feff}]*\d+[\s\u{feff}]*기|season[\s\u{feff}]*\d+|시즌[\s\u{feff}]*\d+)[\s\u{feff}]*$").unwrap());
     let base = |v: &str| BASE_TAIL.replace(&community_title(&without_movie_mark(v)), "").into_owned();
     let (base_subj, base_title) = (base(subject), base(title));
     let mut numbered: Vec<Post> = Vec::new();
@@ -1425,7 +1671,7 @@ fn tistory_likely_posts(listed: Vec<Post>, subject: &str, title: &str, episode: 
 /// opened, private or deleted).
 enum BlogFind {
     Found(Value),
-    Missing { closed: bool },
+    Missing { closed: bool, error: Option<String> },
 }
 
 /// A post of one blog that has the episode, best first: one to download, or a WinPNG subtitle already taken out of
@@ -1444,22 +1690,25 @@ struct BlogScan {
 /// The episode's subtitle on one blog: its best posts, downloaded in turn until one gives a file. `source` names the
 /// result and its folder.
 #[allow(clippy::too_many_arguments)]
-async fn find_in_blog(app: &Arc<App>, source: &str, website: &str, subject: &str, title: &str, episode: f64, original_title: &str, offsets: &[f64], asked_season: Option<u32>) -> BlogFind {
+async fn find_in_blog(app: &Arc<App>, source: &str, website: &str, subject: &str, title: &str, episode: f64, original_title: &str, offsets: &[f64], asked_season: Option<u32>, interactive: bool) -> BlogFind {
     let scan = scan_blog(app, website, subject, title, episode, original_title, offsets, asked_season).await;
+    let mut last_error: Option<String> = None;
     for candidate in scan.candidates {
         match candidate {
             Candidate::Ready(mut result) => {
                 result["source"] = json!(source);
                 return BlogFind::Found(result);
             }
-            Candidate::Match(m) => {
-                if let Ok(result) = download_community_match(app, &m, source, subject, episode).await {
-                    return BlogFind::Found(result);
+            Candidate::Match(m) => match download_community_match(app, &m, source, subject, episode, interactive).await {
+                Ok(result) => return BlogFind::Found(result),
+                Err(err) if err == WEBVIEW_CANCELED || err == WEBVIEW_NEEDED => {
+                    return BlogFind::Missing { closed: scan.closed, error: Some(err) };
                 }
-            }
+                Err(err) => last_error = Some(err),
+            },
         }
     }
-    BlogFind::Missing { closed: scan.closed }
+    BlogFind::Missing { closed: scan.closed, error: last_error }
 }
 
 /// The episode's subtitle on one blog or post address (an Anissia maker's, or one the user added): Blogspot's whole post
@@ -1492,6 +1741,11 @@ async fn scan_blog(app: &Arc<App>, website: &str, subject: &str, title: &str, ep
         return BlogScan { candidates: vec![Candidate::Match(Box::new(m))], closed: false };
     }
     let naver = naver_blog_ref(website);
+    let erulabo = is_erulabo_host(&host);
+    let erulabo_post_url = erulabo && {
+        let p = parsed_url.path().trim_matches('/');
+        !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())
+    };
     let mut linked = match &naver {
         Some((blog_id, log_no)) if !log_no.is_empty() => match naver_post(app, blog_id, log_no).await {
             Ok(mut p) => {
@@ -1504,6 +1758,7 @@ async fn scan_blog(app: &Arc<App>, website: &str, subject: &str, title: &str, ep
             }
         },
         Some(_) => None,
+        None if erulabo && !erulabo_post_url => None,
         None => anissia_linked_post(app, website, subject, &origin).await,
     };
     let linked_title = community_post_title(linked.as_ref().map_or("", |p| p.page_title.as_str()));
@@ -1606,11 +1861,60 @@ async fn scan_blog(app: &Arc<App>, website: &str, subject: &str, title: &str, ep
                 }
             }
         }
+    } else if erulabo {
+        static PV_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])pv(?:[^a-z0-9]|$)").unwrap());
+        let skip_pv = !PV_RE.is_match(subject);
+        let collection = linked.as_ref().and_then(|p| erulabo_collection(&p.html));
+        let mut likely: Vec<Post> = Vec::new();
+        if let Some(coll) = collection.as_deref() {
+            let listed = erulabo_search_query(app, &origin, &format!("coll:{coll}"), 5, skip_pv).await;
+            likely = tistory_likely_posts(listed, subject, title, episode, season, offsets);
+        }
+        if likely.is_empty() {
+            let nickname = anissia_nickname(linked.as_ref().map_or("", |p| p.page_title.as_str()), subject);
+            let mut nicknames = Vec::new();
+            if !nickname.is_empty() {
+                nicknames.push(nickname.clone());
+                let clean = js_trim(&SPACES.replace_all(&PAREN.replace_all(&nickname, " "), " ")).to_string();
+                if !clean.is_empty() && !nicknames.contains(&clean) {
+                    nicknames.push(clean);
+                }
+            }
+            let listed = erulabo_keyword_posts(app, &origin, subject, &nicknames).await;
+            likely = tistory_likely_posts(listed, subject, title, episode, season, offsets);
+        }
+        let linked_url = linked.as_ref().map(|p| p.url.as_str()).unwrap_or("");
+        let linked_html = linked.as_ref().map(|p| p.html.as_str()).unwrap_or("");
+        let fetched_html = futures_util::future::join_all(likely.iter().map(|post| {
+            let (origin, url) = (origin.clone(), post.url.clone());
+            let reuse = if !linked_html.is_empty() && post.url == linked_url { Some(linked_html.to_string()) } else { None };
+            async move {
+                if let Some(html) = reuse {
+                    return html;
+                }
+                provider_fetch(app, &url, false, Some(&format!("{origin}/"))).await.map(|v| js_text(&v)).unwrap_or_default()
+            }
+        }))
+        .await;
+        for (post, html) in likely.iter_mut().zip(fetched_html) {
+            post.html = html;
+        }
+        let mut posts: Vec<Post> = likely.iter().filter(|p| !p.html.is_empty()).cloned().collect();
+        if let Some(l) = &linked {
+            if !likely.iter().any(|p| p.url == l.url) {
+                posts.push(l.clone());
+            }
+        }
+        for name in [subject, title] {
+            if matches.is_empty() {
+                matches = rank_community_posts(&posts, name, episode, original_title, offsets, asked_season);
+            }
+        }
     }
     BlogScan { candidates: matches.into_iter().take(5).map(|m| Candidate::Match(Box::new(m))).collect(), closed }
 }
 
-async fn find_anissia_subtitle(app: &Arc<App>, title: &str, episode: f64, original_title: &str, offsets: &[f64], maker: &str) -> Answer {
+async fn find_anissia_subtitle(app: &Arc<App>, title: &str, episode: f64, original_title: &str, offsets: &[f64], maker: &str, interactive: bool) -> Answer {
     static OWN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:kairan03|csora556)\.blogspot\.com$").unwrap());
     static LAST_DIGIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[가-힣][\s\u{feff}]+([2-9])$").unwrap());
 
@@ -1628,13 +1932,14 @@ async fn find_anissia_subtitle(app: &Arc<App>, title: &str, episode: f64, origin
         .or_else(|| LAST_DIGIT.captures(&subject).and_then(|c| c[1].parse().ok()));
 
     let mut closed_makers: Vec<String> = Vec::new();
+    let mut special_error: Option<String> = None;
     for caption in captions {
         let website = s(caption.get("website"));
         let Ok(parsed_url) = url::Url::parse(&website) else { continue };
         if OWN.is_match(&parsed_url.host_str().unwrap_or("").to_ascii_lowercase()) {
             continue;
         }
-        match find_in_blog(app, "anissia", &website, &subject, title, episode, original_title, offsets, asked_season).await {
+        match find_in_blog(app, "anissia", &website, &subject, title, episode, original_title, offsets, asked_season, interactive).await {
             BlogFind::Found(mut val) => {
                 if let Some(obj) = val.as_object_mut() {
                     obj.insert("maker".into(), caption.get("name").cloned().unwrap_or(Value::Null));
@@ -1642,9 +1947,21 @@ async fn find_anissia_subtitle(app: &Arc<App>, title: &str, episode: f64, origin
                 }
                 return Ok(val);
             }
-            BlogFind::Missing { closed: true } => closed_makers.push(s(caption.get("name"))),
-            BlogFind::Missing { closed: false } => {}
+            BlogFind::Missing { closed, error } => {
+                if closed {
+                    closed_makers.push(s(caption.get("name")));
+                }
+                if error.as_deref() == Some(WEBVIEW_CANCELED) {
+                    return Err(WEBVIEW_CANCELED.into());
+                }
+                if error.as_deref() == Some(WEBVIEW_NEEDED) {
+                    special_error = error;
+                }
+            }
         }
+    }
+    if let Some(err) = special_error {
+        return Err(err);
     }
     if !closed_makers.is_empty() {
         return Err(format!("Anissia 자막을 찾지 못했습니다. 제작자 글을 열 수 없습니다(비공개·삭제): {}", closed_makers.join(", ")));
@@ -1658,7 +1975,7 @@ const NO_BLOGS: &str = "사용자 지정 블로그가 없습니다.";
 /// blogs are, under the title asked (the caller tries each Korean title). Three blogs at a time, the first in the list
 /// that has it winning.
 #[allow(clippy::too_many_arguments)]
-async fn find_blog_subtitle(app: &Arc<App>, title: &str, episode: f64, original_title: &str, offsets: &[f64], asked: Option<&Value>, post: Option<&Value>) -> Answer {
+async fn find_blog_subtitle(app: &Arc<App>, title: &str, episode: f64, original_title: &str, offsets: &[f64], asked: Option<&Value>, post: Option<&Value>, interactive: bool) -> Answer {
     let blogs = super::blogs::to_search(app, asked)?;
     if blogs.is_empty() {
         return Err(NO_BLOGS.into());
@@ -1672,7 +1989,7 @@ async fn find_blog_subtitle(app: &Arc<App>, title: &str, episode: f64, original_
             _ => None,
         });
         let Some(m) = picked else { return Err("고른 글에서 이 회차 자막을 다시 찾지 못했습니다.".into()) };
-        let mut val = download_community_match(app, &m, "blog", title, episode).await?;
+        let mut val = download_community_match(app, &m, "blog", title, episode, interactive).await?;
         if let Some(obj) = val.as_object_mut() {
             obj.insert("maker".into(), json!(blog.name));
             obj.insert("blog".into(), json!(blog.url));
@@ -1680,9 +1997,10 @@ async fn find_blog_subtitle(app: &Arc<App>, title: &str, episode: f64, original_
         return Ok(val);
     }
     let mut closed: Vec<String> = Vec::new();
+    let mut special_error: Option<String> = None;
     for batch in blogs.chunks(3) {
         let found = futures_util::future::join_all(
-            batch.iter().map(|blog| find_in_blog(app, "blog", &blog.url, title, title, episode, original_title, offsets, asked_season)),
+            batch.iter().map(|blog| find_in_blog(app, "blog", &blog.url, title, title, episode, original_title, offsets, asked_season, interactive)),
         )
         .await;
         for (blog, found) in batch.iter().zip(found) {
@@ -1694,10 +2012,22 @@ async fn find_blog_subtitle(app: &Arc<App>, title: &str, episode: f64, original_
                     }
                     return Ok(val);
                 }
-                BlogFind::Missing { closed: true } => closed.push(blog.name.clone()),
-                BlogFind::Missing { closed: false } => {}
+                BlogFind::Missing { closed: is_closed, error } => {
+                    if is_closed {
+                        closed.push(blog.name.clone());
+                    }
+                    if error.as_deref() == Some(WEBVIEW_CANCELED) {
+                        return Err(WEBVIEW_CANCELED.into());
+                    }
+                    if error.as_deref() == Some(WEBVIEW_NEEDED) {
+                        special_error = error;
+                    }
+                }
             }
         }
+    }
+    if let Some(err) = special_error {
+        return Err(err);
     }
     if !closed.is_empty() {
         return Err(format!("블로그 자막을 찾지 못했습니다. 글을 열 수 없습니다(비공개·삭제): {}", closed.join(", ")));
@@ -2121,7 +2451,7 @@ async fn find_aniall_subtitle(app: &Arc<App>, title: &str, episode: f64, origina
     let matches = rank_community_posts(&loaded, title, episode, original_title, offsets, None);
     let mut last_error: Option<String> = None;
     for m in matches.into_iter().take(5) {
-        match download_community_match(app, &m, "aniall", title, episode).await {
+        match download_community_match(app, &m, "aniall", title, episode, false).await {
             Ok(mut val) => {
                 if !m.post.page_title.is_empty() {
                     if let Some(obj) = val.as_object_mut() {
@@ -2143,12 +2473,13 @@ async fn find_community_subtitle_by_titles(app: &Arc<App>, source: &str, titles:
     if !episode.is_finite() || episode <= 0.0 {
         return Err("자막 회차가 올바르지 않습니다.".into());
     }
+    let interactive = options.get("interactive").is_some_and(truthy);
     let mut last_error: Option<String> = None;
     for title in unique_titles(titles) {
         let res = if source == "anissia" {
-            find_anissia_subtitle(app, &title, episode, original_title, offsets, &s(options.get("maker"))).await
+            find_anissia_subtitle(app, &title, episode, original_title, offsets, &s(options.get("maker")), interactive).await
         } else if source == "blog" {
-            find_blog_subtitle(app, &title, episode, original_title, offsets, options.get("blog"), options.get("post")).await
+            find_blog_subtitle(app, &title, episode, original_title, offsets, options.get("blog"), options.get("post"), interactive).await
         } else if source == "aniall" {
             find_aniall_subtitle(app, &title, episode, original_title, offsets).await
         } else {
@@ -2161,6 +2492,7 @@ async fn find_community_subtitle_by_titles(app: &Arc<App>, source: &str, titles:
                 }
                 return Ok(val);
             }
+            Err(err) if err == WEBVIEW_CANCELED => return Err(err),
             Err(err) => last_error = Some(err),
         }
     }
@@ -2657,5 +2989,61 @@ mod tests {
         assert!(super::super::extract_community_archive(bad_rar, &dir).is_err());
         assert!(super::super::extract_community_archive(b"plain text", &dir).unwrap().is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn erulabo_support_search_and_links() {
+        assert_eq!(anissia_maker_support("https://erulabo.com/859"), "ok");
+        assert_eq!(anissia_maker_support("https://www.erulabo.com/909"), "ok");
+
+        let search_html = r#"
+            <a href="/922" class="post-list-item">
+                <div class="post-list-title">전생 귀족, 감정 스킬로 성공하다 제3기 PV 자막</div>
+            </a>
+            <a href="/909" class="post-list-item">
+                <div class="post-list-title">[完] <b class="highlighting">전생</b> 귀족, 감정 스킬로 성공하다 제3기 자막 (12)</div>
+            </a>
+            <a href="/859" class="post-list-item">
+                <div class="post-list-title"><b class="highlighting">전생</b> 귀족, 감정 스킬로 성공하다 제3기 자막 (1)</div>
+            </a>
+            <ul class="pagination">
+                <li><a class="page-link" href="https://erulabo.com/search?keyword=coll%3A%EC%A0%84%EC%83%9D&amp;page=2" rel="next">Next</a></li>
+            </ul>
+        "#;
+        let (listed, has_next) = erulabo_parse_search_html(search_html, "https://erulabo.com", true);
+        assert!(has_next);
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].url, "https://erulabo.com/909");
+        assert_eq!(listed[1].url, "https://erulabo.com/859");
+
+        let likely = tistory_likely_posts(listed, "전생 귀족, 감정 스킬로 성공하다 3기", "전생 귀족, 감정 스킬로 성공하다 3기", 1.0, 3, &[]);
+        assert_eq!(likely.len(), 1);
+        assert_eq!(likely[0].url, "https://erulabo.com/859");
+
+        let post_html = r#"
+            <div role="button" class="post-collection">전생 귀족</div>
+            <div id="post-body">
+                <div class="og-link-wrap og-subtitle-card">
+                    <button type="button" class="og-link og-link-button og-file-main" data-file-url="/file/6cd2c4cf-60b3-483b-bf8a-a08fc870ea87">
+                        <span class="og-title">전생귀족3 (1)</span>
+                    </button>
+                    <button type="button" class="og-font-link" data-file-url="/file/bb7ecd2f-05c1-49a6-886d-cdd9e57e427d">
+                        <span>폰트 다운로드</span>
+                    </button>
+                </div>
+            </div>
+        "#;
+        assert_eq!(erulabo_collection(post_html).as_deref(), Some("전생 귀족"));
+        let post = Post {
+            url: "https://erulabo.com/859".into(),
+            title: "전생 귀족, 감정 스킬로 성공하다 제3기 자막 (1)".into(),
+            html: post_html.into(),
+            page_title: "전생 귀족, 감정 스킬로 성공하다 제3기 자막 (1)".into(),
+            log_no: String::new(),
+        };
+        let ranked = rank_community_posts(&[post], "전생 귀족, 감정 스킬로 성공하다 3기", 1.0, "Tensei Kizoku 3", &[], Some(3));
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(ranked[0].links, vec!["https://erulabo.com/file/6cd2c4cf-60b3-483b-bf8a-a08fc870ea87"]);
+        assert!(is_erulabo_file_url(&ranked[0].links[0]));
     }
 }

@@ -41,7 +41,7 @@ fn file(app: &App) -> PathBuf {
 
 /// The blog of an address someone typed or pasted ("blog.naver.com/id/123", "https://x.tistory.com/45", …).
 pub fn check(input: &str) -> Result<Checked, String> {
-    const UNSUPPORTED: &str = "네이버 블로그·티스토리·블로그스팟·구글 드라이브 폴더 주소만 넣을 수 있어요.";
+    const UNSUPPORTED: &str = "네이버 블로그·티스토리·블로그스팟·에루라보·구글 드라이브 폴더 주소만 넣을 수 있어요.";
     let text = input.trim();
     if text.is_empty() {
         return Err("블로그 주소를 넣어 주세요.".into());
@@ -61,6 +61,8 @@ pub fn check(input: &str) -> Result<Checked, String> {
         Blog { url: format!("https://{host}/"), name: label(&host, ".tistory.com"), added_at: 0.0 }
     } else if host.ends_with(".blogspot.com") {
         Blog { url: format!("https://{host}/"), name: label(&host, ".blogspot.com"), added_at: 0.0 }
+    } else if super::community::is_erulabo_host(&host) {
+        Blog { url: "https://erulabo.com/".into(), name: "에루라보".into(), added_at: 0.0 }
     } else if super::community::drive_folder_id(&search).is_some() {
         Blog { url: search.clone(), name: "구글 드라이브".into(), added_at: 0.0 }
     } else {
@@ -200,6 +202,15 @@ mod tests {
         assert_eq!(kept("ANISUB.Tistory.com").1, "https://anisub.tistory.com/");
         assert_eq!(kept("https://fansub-ko.blogspot.com/2026/01/post.html").1, "https://fansub-ko.blogspot.com/");
         assert_eq!(kept("http://fansub-ko.blogspot.com").2, "fansub-ko");
+    }
+
+    #[test]
+    fn erulabo_address_is_accepted() {
+        assert_eq!(
+            kept("https://erulabo.com/859"),
+            ("https://erulabo.com/859".into(), "https://erulabo.com/".into(), "에루라보".into())
+        );
+        assert_eq!(kept("erulabo.com").1, "https://erulabo.com/");
     }
 
     #[test]

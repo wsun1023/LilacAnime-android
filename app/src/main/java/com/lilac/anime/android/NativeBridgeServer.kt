@@ -33,6 +33,8 @@ class NativeBridgeServer private constructor() {
         fun onReader(enabled: Boolean)
         /** 확장의 사이트를 화면에 띄워 사용자가 직접 인증하게 하고, 그 사이트의 쿠키를 준다. */
         fun onVerify(url: String, userAgent: String): JSONObject
+        /** 보안 확인이 필요한 자막 페이지를 화면에 띄워 사용자가 직접 내려받은 파일을 받는다. */
+        fun onDownloadWebView(url: String, title: String): JSONObject
         fun onTheme(light: Boolean)
         fun onBrightness(value: Float?): Float
         fun onVolume(value: Float?): Float
@@ -339,6 +341,8 @@ class NativeBridgeServer private constructor() {
                     JSONObject().put("ok", true)
                 }
                 "/webview/verify" -> delegate?.onVerify(body.optString("url"), body.optString("userAgent"))
+                    ?: JSONObject().put("error", "앱이 준비되지 않았어요.")
+                "/webview/download" -> delegate?.onDownloadWebView(body.optString("url"), body.optString("title"))
                     ?: JSONObject().put("error", "앱이 준비되지 않았어요.")
                 "/window/theme" -> {
                     delegate?.onTheme(body.optBoolean("light", false))
