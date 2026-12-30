@@ -378,7 +378,7 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
             else -> "idle"
         }
         val out = JSONObject().put("type", "state").put("available", cast != null).put("state", state)
-        session()?.castDevice?.friendlyName?.let { out.put("device", it) }
+        (session() ?: cast?.sessionManager?.currentCastSession)?.castDevice?.friendlyName?.let { out.put("device", it) }
         if (state == "connected") out.put("media", mediaJson())
         return out
     }

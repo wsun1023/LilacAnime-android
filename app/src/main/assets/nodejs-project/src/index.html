@@ -102,7 +102,68 @@
           <div id="videoStage" class="video-stage"><video id="video" crossorigin="anonymous" playsinline preload="auto"></video></div>
           <div id="playerSpeedBoost" class="player-speed-boost hidden" role="status">2배속</div>
           <div id="playerSeekHint" class="player-seek-hint" aria-hidden="true"></div>
-          <div id="castOverlay" class="cast-overlay" aria-live="polite"><p>TV에서 재생 중</p></div>
+          <div id="castOverlay" class="cast-overlay" aria-live="polite">
+            <header class="cast-header">
+              <button id="castClose" type="button" class="cast-icon-btn" aria-label="닫기"><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+              <div class="cast-heading">
+                <h2 id="castTitle">재생 준비 중</h2>
+                <p id="castSubtitle"></p>
+              </div>
+              <button id="castDeviceBtn" type="button" class="cast-icon-btn connected" aria-label="TV 연결 설정"><svg viewBox="0 0 24 24"><path d="M2 16.1A5 5 0 0 1 5.9 20M2 12.05A9 9 0 0 1 9.95 20M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><line x1="2" y1="20" x2="2.01" y2="20"/></svg></button>
+            </header>
+            <div class="cast-body">
+              <div id="castPosterWrap" class="cast-poster-wrap">
+                <img id="castPoster" class="cast-poster" alt="">
+                <div class="cast-poster-fallback" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M2 16.1A5 5 0 0 1 5.9 20M2 12.05A9 9 0 0 1 9.95 20M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><line x1="2" y1="20" x2="2.01" y2="20"/></svg></div>
+              </div>
+              <p id="castStatus" class="cast-status">TV에서 재생 중</p>
+            </div>
+            <div class="cast-controls">
+              <div class="cast-popovers">
+                <div id="castVolPopover" class="cast-popover hidden" role="dialog" aria-label="TV 음량">
+                  <button id="castMuteBtn" type="button" class="cast-popover-icon" aria-label="음소거"><svg class="vol-on" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg><svg class="vol-off" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="m22 9-6 6m0-6 6 6"/></svg></button>
+                  <input id="castVolSlider" class="cast-vol-slider" type="range" min="0" max="100" step="1" value="50" aria-label="TV 음량">
+                  <span id="castVolValue" class="cast-vol-value">50%</span>
+                </div>
+                <div id="castSpeedPopover" class="cast-popover cast-speed-popover hidden" role="dialog" aria-label="재생 속도">
+                  <button type="button" data-cast-speed="0.5">0.5x</button>
+                  <button type="button" data-cast-speed="0.75">0.75x</button>
+                  <button type="button" data-cast-speed="1">1.0x</button>
+                  <button type="button" data-cast-speed="1.25">1.25x</button>
+                  <button type="button" data-cast-speed="1.5">1.5x</button>
+                  <button type="button" data-cast-speed="2">2.0x</button>
+                </div>
+              </div>
+              <div class="cast-actions">
+                <button id="castSubBtn" type="button" class="cast-action-btn" aria-label="자막 설정" title="자막 설정"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 14h4M13 14h4M7 11h2M11 11h6"/></svg></button>
+                <button id="castEpBtn" type="button" class="cast-action-btn" aria-label="회차 목록" title="회차 목록"><svg viewBox="0 0 24 24"><rect x="3" y="9" width="13" height="10" rx="2"/><path d="M7 9V7a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-2"/><path d="M5 7h1"/></svg></button>
+                <button id="castVolBtn" type="button" class="cast-action-btn" aria-label="TV 음량" title="TV 음량"><svg viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4V5Z"/><path d="M15.5 8.8a4.5 4.5 0 0 1 0 6.4"/><path d="M18.6 6a8.5 8.5 0 0 1 0 12"/></svg></button>
+                <button id="castSpeedBtn" type="button" class="cast-action-btn" aria-label="재생 속도" title="재생 속도"><svg viewBox="0 0 24 24"><path d="M4.5 16.5a8 8 0 1 1 15 0"/><path d="M12 16.5v-4.5"/><circle cx="12" cy="16.5" r="1.4" fill="currentColor" stroke="none"/></svg></button>
+                <button id="castNextBtn" type="button" class="cast-action-btn" aria-label="다음 화" title="다음 화"><svg viewBox="0 0 24 24"><path d="m6 5 10 7-10 7V5Z"/><path d="M19 5v14"/></svg></button>
+              </div>
+              <div class="cast-progress">
+                <input id="castSeek" class="cast-seek" type="range" min="0" max="1000" value="0" aria-label="재생 위치">
+                <div class="cast-times">
+                  <span id="castCurrentTime">00:00</span>
+                  <span id="castDuration">00:00</span>
+                </div>
+              </div>
+              <div class="cast-transport">
+                <button id="castRewind" type="button" class="cast-skip-btn" aria-label="10초 뒤로">
+                  <svg viewBox="0 0 36 36"><path d="M17.5 7.2a10.8 10.8 0 1 1-9.3 5.4"/><path d="M18.5 3.8 14.8 7.2l3.7 3.4"/></svg>
+                  <span class="cast-skip-num">10</span>
+                </button>
+                <button id="castPlayPause" type="button" class="cast-play-btn" aria-label="재생">
+                  <svg class="cast-play-icon" viewBox="0 0 24 24"><path d="M7.5 4.5 19.5 12l-12 7.5Z"/></svg>
+                  <svg class="cast-pause-icon" viewBox="0 0 24 24"><rect x="6" y="4.5" width="4.2" height="15" rx="1.2"/><rect x="13.8" y="4.5" width="4.2" height="15" rx="1.2"/></svg>
+                </button>
+                <button id="castForward" type="button" class="cast-skip-btn" aria-label="10초 앞으로">
+                  <svg viewBox="0 0 36 36"><path d="M18.5 7.2a10.8 10.8 0 1 0 9.3 5.4"/><path d="M17.5 3.8 21.2 7.2l-3.7 3.4"/></svg>
+                  <span class="cast-skip-num">10</span>
+                </button>
+              </div>
+            </div>
+          </div>
           <div id="playerEmpty" class="player-loading"><span class="player-spinner"></span><p>영상을 준비하고 있어요</p></div>
           <div class="player-shade player-shade-top"></div><div class="player-shade player-shade-bottom"></div>
           <header class="player-top">

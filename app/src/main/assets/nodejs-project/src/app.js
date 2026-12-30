@@ -69,7 +69,7 @@ function refreshTitleElements(keys=null){
 // A saved item's title in the current language; items without anime info keep the name they were saved with.
 function storedTitle(item){return item?.anime&&(item.anime.title||item.anime.title_english)?titleOf(item.anime):(item?.subtitleTitle||item?.title||String(item?.name||'').split(' · ')[0]||'제목 없음')}
 // The player heading ("제목 · N화") follows the setting while an anime is playing.
-function updatePlayerTitle(){const context=currentPlaybackContext||{},episode=context.episode;if(!context.anime||!episode||!$('#playerTitle'))return;$('#playerTitle').textContent=`${titleOf(context.anime)} · ${episode.name||episode.number||1}화`}
+function updatePlayerTitle(){const context=currentPlaybackContext||{},episode=context.episode;if(!context.anime||!episode||!$('#playerTitle'))return;$('#playerTitle').textContent=`${titleOf(context.anime)} · ${episode.name||episode.number||1}화`;if(typeof syncCastScreen==='function')syncCastScreen()}
 function titleAttr(a){const key=animeTitleKey(a);titleAnime.set(key,a);return `data-title-for="${escapeHtml(key)}"`}
 function saved(id) { return state.library.some(x => x.mal_id === id); }
 // Cards shown outside the home lists (related works, schedule, filters) must still open.
@@ -87,7 +87,7 @@ function toast(message) { const el=$('#toast'); el.textContent=message; el.class
 
 // 설정 > 재생 시작 화면 (GitHub issue #1): full screen, or the app window as it is. Going on to another episode inside
 // the player keeps the size it has now.
-function enterPlayer(){const already=$('.view.active')?.id==='playerView';switchView('player');if(!already)playerWindowFullscreen=(localStorage.getItem('playerStart')||'fullscreen')!=='window';setPlayerWindowed();window.lilac.setPlayerFullscreen(playerWindowFullscreen)}
+function enterPlayer(){const already=$('.view.active')?.id==='playerView';switchView('player');if(!already)playerWindowFullscreen=(localStorage.getItem('playerStart')||'fullscreen')!=='window';setPlayerWindowed();window.lilac.setPlayerFullscreen(typeof castFollowing==='function'&&castFollowing()?false:playerWindowFullscreen)}
 // fromTab: chosen in the tab bar, which puts the tab back at its own scroll position (any other way in starts at the top).
 function switchView(name,{fromTab=false}={}) {
   if(name==='history'){name='library';showLibraryTab('history')}

@@ -289,7 +289,7 @@
   }
 
   player.addEventListener('touchstart', (event) => {
-    if (!document.body.classList.contains('player-mode')) return;
+    if (!document.body.classList.contains('player-mode') || player.classList.contains('casting')) return;
     if (event.touches.length !== 1) {
       // Multi-touch cancels any active single-finger gesture
       activeTouchId = null;

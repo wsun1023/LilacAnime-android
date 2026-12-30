@@ -1317,11 +1317,97 @@ async function sendToCast(request, subtitle = castSubtitle()) {
   if (result?.url) cast.remoteUrl = result.url;
   return result;
 }
+function castScreenActive() {
+  return castFollowing() || (cast?.state === 'connecting' && document.body.classList.contains('player-mode'));
+}
+function closeCastPopovers() {
+  $('#castVolPopover')?.classList.add('hidden');
+  $('#castSpeedPopover')?.classList.add('hidden');
+  $('#castVolBtn')?.classList.remove('active');
+  $('#castSpeedBtn')?.classList.remove('active');
+}
+function syncCastTime() {
+  const seek = $('#castSeek');
+  if (!seek) return;
+  const pos = castingThis() ? cast.position : ($('#video')?.currentTime || 0);
+  const dur = playbackDuration();
+  if (!cast.scrubbing) {
+    const val = dur ? Math.round(Math.min(1, Math.max(0, pos / dur)) * 1000) : 0;
+    seek.value = String(val);
+    seek.style.setProperty('--seek', `${val / 10}%`);
+  }
+  $('#castCurrentTime').textContent = formatTime(pos);
+  $('#castDuration').textContent = formatTime(dur);
+}
+function syncCastScreen() {
+  if (!$('#castOverlay')) return;
+  const ctx = currentPlaybackContext || {};
+  const fullTitle = $('#playerTitle')?.textContent || '';
+  const parts = fullTitle.split(' · ');
+  const seriesTitle = ctx.anime ? titleOf(ctx.anime) : (ctx.subtitleTitle || parts[0] || '재생 준비 중');
+  const epSub = ctx.episode ? episodeTitle(ctx.episode) : parts.slice(1).join(' · ');
+  $('#castTitle').textContent = seriesTitle;
+  $('#castSubtitle').textContent = epSub;
+
+  const posterUrl = ctx.image || (ctx.anime ? imageOf(ctx.anime) : '') || '';
+  const wrap = $('#castPosterWrap');
+  if (wrap) {
+    wrap.classList.toggle('no-poster', !posterUrl);
+    if (posterUrl && cast.posterUrl !== posterUrl) {
+      cast.posterUrl = posterUrl;
+      setImageSource($('#castPoster'), posterUrl);
+    } else if (!posterUrl) {
+      cast.posterUrl = '';
+      $('#castPoster').removeAttribute('src');
+    }
+  }
+
+  const dev = cast.device || 'TV';
+  let statusText = `${dev}에서 재생 중입니다`;
+  if (cast.state === 'connecting' || cast.player === 'buffering') statusText = `${dev}로 연결 중입니다`;
+  else if (cast.player === 'paused') statusText = `${dev}에서 일시정지됨`;
+  else if (!cast.device && cast.player !== 'playing') statusText = 'TV에서 재생 중';
+  $('#castStatus').textContent = statusText;
+
+  const subBtn = $('#castSubBtn');
+  if (subBtn) subBtn.classList.toggle('active', Boolean($('#subtitleEnabled')?.checked));
+  const epBtn = $('#castEpBtn');
+  if (epBtn) epBtn.disabled = !(ctx.seriesEpisodes?.length);
+  const nextBtn = $('#castNextBtn');
+  if (nextBtn) nextBtn.disabled = !siblingEpisode(1);
+
+  const rate = Number(cast.rate || $('#video')?.playbackRate || 1);
+  $$('[data-cast-speed]').forEach(btn => btn.classList.toggle('selected', Math.abs(Number(btn.dataset.castSpeed) - rate) < 0.01));
+  const speedOpen = !$('#castSpeedPopover')?.classList.contains('hidden');
+  $('#castSpeedBtn')?.classList.toggle('active', speedOpen || Math.abs(rate - 1) > 0.01);
+
+  const sec = Number(localStorage.getItem('seekSeconds') || 10);
+  const rew = $('#castRewind'), fwd = $('#castForward');
+  if (rew) { rew.querySelector('.cast-skip-num').textContent = String(sec); rew.setAttribute('aria-label', `${sec}초 뒤로`); }
+  if (fwd) { fwd.querySelector('.cast-skip-num').textContent = String(sec); fwd.setAttribute('aria-label', `${sec}초 앞으로`); }
+
+  const playing = $('#immersivePlayer').classList.contains('is-playing');
+  $('#castPlayPause')?.setAttribute('aria-label', playing ? '일시정지' : '재생');
+  syncCastTime();
+}
 function showCastOverlay() {
-  const following = castFollowing();
-  $('#immersivePlayer').classList.toggle('casting', following);
-  $('#castOverlay p').textContent = `TV에서 재생 중${cast.device ? ` · ${cast.device}` : ''}`;
-  if (following) $('#playerEmpty').classList.add('hidden');
+  const active = castScreenActive();
+  const prev = Boolean(cast.screenActive);
+  cast.screenActive = active;
+  $('#immersivePlayer').classList.toggle('casting', active);
+  if (active) {
+    $('#playerEmpty').classList.add('hidden');
+    syncCastScreen();
+    if (!prev) {
+      closeCastPopovers();
+      window.lilac.setPlayerFullscreen?.(false);
+    }
+  } else if (prev) {
+    closeCastPopovers();
+    if (document.body.classList.contains('player-mode')) {
+      window.lilac.setPlayerFullscreen?.(playerWindowFullscreen);
+    }
+  }
 }
 // The phone takes the episode back where the TV was (casting stopped, the TV disconnected).
 function stopFollowing(message) {
@@ -1456,6 +1542,7 @@ function applyCastStatus(event) {
   else if (now === 'paused' && was !== 'paused') video.dispatchEvent(new Event('pause'));
   else if (now === 'idle' && was !== 'idle' && cast.idleReason === 'finished') video.dispatchEvent(new Event('ended'));
   else if (now === 'idle' && was !== 'idle' && cast.idleReason === 'error') castFailed();
+  syncCastScreen();
 }
 window.lilac.onCastEvent?.(event => {
   if (event?.type === 'state') applyCastState(event);
@@ -1509,7 +1596,91 @@ $('#castButton').onclick = async () => {
 };
 $('#subtitleEnabled').addEventListener('change', event => {
   if (castingThis()) castControl({ action: 'subtitles', enabled: event.target.checked });
+  syncCastScreen();
 });
+(() => {
+  const overlay = $('#castOverlay');
+  if (!overlay) return;
+  const syncVolUI = ratio => {
+    const clamped = Math.max(0, Math.min(1, Number(ratio) || 0));
+    const pct = Math.round(clamped * 100);
+    if (clamped > 0) cast.lastVol = clamped;
+    $('#castVolSlider').value = String(pct);
+    $('#castVolValue').textContent = `${pct}%`;
+    $('#castMuteBtn').classList.toggle('muted', pct === 0);
+  };
+  $('#castClose').onclick = () => $('#playerBack').click();
+  $('#castDeviceBtn').onclick = () => $('#castButton').click();
+  $('#castSubBtn').onclick = () => { closeCastPopovers(); showPlayerSettingsTab('subtitle'); openPlayerSettings(true); };
+  $('#castEpBtn').onclick = () => { closeCastPopovers(); openEpisodePanel(true); };
+  $('#castNextBtn').onclick = () => { closeCastPopovers(); $('#nextEpisode').click(); };
+  $('#castRewind').onclick = () => $('#rewindPlayer').click();
+  $('#castForward').onclick = () => $('#forwardPlayer').click();
+  $('#castPlayPause').onclick = () => $('#togglePlayer').click();
+  $('#castVolBtn').onclick = async e => {
+    e.stopPropagation();
+    const pop = $('#castVolPopover'), opening = pop.classList.contains('hidden');
+    closeCastPopovers();
+    if (!opening) return;
+    pop.classList.remove('hidden');
+    $('#castVolBtn').classList.add('active');
+    try {
+      const res = await window.__lilacDevice?.getVolume?.();
+      if (res && typeof res.volume === 'number' && Number.isFinite(res.volume)) syncVolUI(res.volume);
+    } catch {}
+  };
+  $('#castVolSlider').oninput = e => {
+    const val = Number(e.target.value) / 100;
+    syncVolUI(val);
+    window.__lilacDevice?.setVolume?.(val).catch?.(() => {});
+  };
+  $('#castMuteBtn').onclick = () => {
+    const cur = Number($('#castVolSlider').value) / 100;
+    const next = cur > 0 ? 0 : (cast.lastVol || 0.5);
+    syncVolUI(next);
+    window.__lilacDevice?.setVolume?.(next).catch?.(() => {});
+  };
+  $('#castSpeedBtn').onclick = e => {
+    e.stopPropagation();
+    const pop = $('#castSpeedPopover'), opening = pop.classList.contains('hidden');
+    closeCastPopovers();
+    if (!opening) return;
+    pop.classList.remove('hidden');
+    syncCastScreen();
+  };
+  $$('[data-cast-speed]').forEach(btn => btn.onclick = () => {
+    const speed = Number(btn.dataset.castSpeed) || 1;
+    const video = $('#video');
+    video.playbackRate = speed;
+    $('#speed').value = String(speed);
+    localStorage.setItem('defaultSpeed', String(speed));
+    cast.rate = speed;
+    syncPlayerSettingsUI();
+    closeCastPopovers();
+    syncCastScreen();
+  });
+  const seek = $('#castSeek');
+  seek.addEventListener('pointerdown', () => { cast.scrubbing = true; });
+  ['pointerup', 'pointercancel', 'change'].forEach(ev => seek.addEventListener(ev, () => { cast.scrubbing = false; }));
+  seek.oninput = e => {
+    const val = Number(e.target.value);
+    e.target.style.setProperty('--seek', `${val / 10}%`);
+    const dur = playbackDuration();
+    if (dur) {
+      const target = dur * val / 1000;
+      $('#castCurrentTime').textContent = formatTime(target);
+      seekPlayer(target);
+    }
+  };
+  overlay.addEventListener('click', e => {
+    if (!e.target.closest('.cast-popover, #castVolBtn, #castSpeedBtn')) closeCastPopovers();
+    if (playerSettingsOpen() && !e.target.closest('#castSubBtn, #castEpBtn')) openPlayerSettings(false);
+  });
+  $('#video').addEventListener('timeupdate', () => { if (cast.screenActive) syncCastTime(); });
+  ['play', 'playing', 'pause', 'ratechange', 'loadedmetadata'].forEach(ev => {
+    $('#video').addEventListener(ev, () => { if (cast.screenActive) syncCastScreen(); });
+  });
+})();
 $('#closePlayerSettings').onclick = () => { openPlayerSettings(false); $('#playerSettingsButton').focus(); };
 $('#psAutoPlay').onchange = event => localStorage.setItem('playerAutoPlay', String(event.target.checked));
 $('#psSkipButton').onchange = event => { localStorage.setItem('playerSkipButton', String(event.target.checked)); updateSkipState($('#video')); };
@@ -1520,6 +1691,7 @@ function setSeekSeconds(value) {
   localStorage.setItem('seekSeconds', String(seconds));
   if ($('#seekSeconds')) $('#seekSeconds').value = String(seconds);
   syncPlayerSettingsUI();
+  if (cast.screenActive) syncCastScreen();
 }
 $$('#psSeekSteps button').forEach(button => button.onclick = () => setSeekSeconds(button.dataset.seek));
 $('#psSeekSeconds').onchange = event => setSeekSeconds(event.target.value);
