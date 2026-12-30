@@ -781,7 +781,7 @@ function play(src,name='직접 재생',context={}) {
 let currentSubtitle=null,subtitleFontPromise=null;
 const SUBTITLE_SOURCE_LABELS={linkkf:'Linkkf',reanime:'Re:Anime',kairan:'Kairan',csora:'Csora',anissia:'Anissia',aniall:'Aniall',blog:'블로그',jimaku:'Jimaku',user:'사용자',provider:'제공',download:'다운로드',gemini:'AI 번역',whisper:'Whisper'};
 function assEffectsEnabled(){return localStorage.getItem('assEffects')!=='false'}
-// 기본 자막 폰트 (기본체 / 나눔고딕 / 명조체 or a font file) as {family, data}, shared by VTT and ASS.
+// 기본 자막 폰트 (기본체 / 나눔고딕 / 나눔스퀘어라운드 or a font file) as {family, data}, shared by VTT and ASS.
 function subtitleFontData(){subtitleFontPromise ||= window.lilac.defaultSubtitleFont(localStorage.getItem('subtitleFont')||'기본체',localStorage.getItem('subtitleFontPath')||'').then(font=>font?.data?{family:font.family,data:new Uint8Array(font.data)}:null).catch(()=>null);return subtitleFontPromise}
 function assRendererReady(){return window.LilacAss?Promise.resolve(window.LilacAss):new Promise(resolve=>window.addEventListener('lilac-ass-ready',()=>resolve(window.LilacAss),{once:true}))}
 // Chromium keeps drawing the cue that was on screen when its <track> is removed (the next episode then shows the last
@@ -1161,7 +1161,7 @@ async function autoTranslate(superseded,manual=false,provider=null){
 function communityLabel(source,result={}){return source==='blog'?`${result.maker||SUBTITLE_SOURCE_LABELS.blog} 자막`:source==='anissia'?`Anissia${result.maker?` · ${result.maker}`:''} 자막`:`${SUBTITLE_SOURCE_LABELS[source]||'Csora'} 자막`}
 function subtitleSearchAnime(){const anime=currentPlaybackContext.anime;return anime?{provider:anime.provider,id:anime.id,title:anime.title||anime.title_english||'',anilistId:anime.anilistId||null,malId:anime.malId||null}:null}
 function syncAssEffectsUI(){$('#assEffectsSheet').checked=assEffectsEnabled()}
-function syncSubtitleFontUI(){const choice=localStorage.getItem('subtitleFont')||'기본체',file=localStorage.getItem('subtitleFontPath')||'';$$('#fontChoices button').forEach(button=>button.classList.toggle('selected',!file&&button.dataset.value===choice));$('#subtitleFontFile').textContent=file?`사용자 폰트: ${file.split(/[\\/]/).pop()}`:'폰트 파일을 지정하면 선택한 폰트 대신 사용합니다.';$('#resetSubtitleFont').classList.toggle('hidden',!file)}
+function syncSubtitleFontUI(){const buttons=$$('#fontChoices button'),saved=localStorage.getItem('subtitleFont')||'기본체',choice=buttons.some(button=>button.dataset.value===saved)?saved:'기본체',file=localStorage.getItem('subtitleFontPath')||'';buttons.forEach(button=>button.classList.toggle('selected',!file&&button.dataset.value===choice));$('#subtitleFontFile').textContent=file?`사용자 폰트: ${file.split(/[\\/]/).pop()}`:'폰트 파일을 지정하면 선택한 폰트 대신 사용합니다.';$('#resetSubtitleFont').classList.toggle('hidden',!file)}
 // 공용 폰트 보관함 (설정 > 자막): the fonts kept from subtitles, added or taken out here. 제거 asks for a second tap.
 function renderFontLibrary(list){const ul=$('#fontLibraryList');if(!ul)return;$('#fontLibraryCount').textContent=String(list.length);
   if(!list.length){const li=document.createElement('li');li.className='empty';li.textContent='아직 모인 폰트가 없습니다.';ul.replaceChildren(li);return}

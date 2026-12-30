@@ -81,8 +81,8 @@ pub(super) fn android_fonts(names: &[&str]) -> Vec<String> {
     names.iter().flat_map(|name| FONT_DIRS.iter().map(move |dir| format!("{dir}/{name}"))).collect()
 }
 
-pub(super) fn bundled_nanum_gothic(app: &App) -> Option<String> {
-    let path = app.config.root.join("fonts").join("NanumGothic.ttf");
+pub(super) fn bundled_font(app: &App, file: &str) -> Option<String> {
+    let path = app.config.root.join("fonts").join(file);
     path.is_file().then(|| path.to_string_lossy().into_owned())
 }
 
@@ -90,16 +90,18 @@ pub(super) fn bundled_nanum_gothic(app: &App) -> Option<String> {
 /// libass' own fallback font has no Hangul. libass picks its fallback by family name, which is read from the file.
 pub fn default_font(app: &App, choice: &Value, custom: &Value) -> Answer {
     let choice = if choice.is_null() { "기본체".to_string() } else { text(choice) };
-    let bundled = bundled_nanum_gothic(app);
+    let bundled_gothic = bundled_font(app, "NanumGothic.ttf");
+    let bundled_round = bundled_font(app, "NanumSquareRoundEB.ttf");
     let preset = match choice.as_str() {
         "기본체" => android_fonts(&["NotoSansCJK-Regular.ttc", "NotoSansKR-Regular.otf", "NotoSansKR-Regular.ttf", "SamsungKorean-Regular.ttf", "NanumGothic.ttf"]),
-        "나눔고딕" => bundled.iter().cloned().chain(android_fonts(&["NanumGothic.ttf", "NotoSansCJK-Regular.ttc", "SamsungKorean-Regular.ttf"])).collect(),
-        "명조체" => android_fonts(&["NotoSerifCJK-Regular.ttc", "NanumMyeongjo.ttf", "NotoSansCJK-Regular.ttc"]),
+        "나눔고딕" => bundled_gothic.iter().cloned().chain(android_fonts(&["NanumGothic.ttf", "NotoSansCJK-Regular.ttc", "SamsungKorean-Regular.ttf"])).collect(),
+        "나눔스퀘어라운드" => bundled_round.iter().cloned().chain(android_fonts(&["NanumSquareRoundEB.ttf", "NanumGothic.ttf", "NotoSansCJK-Regular.ttc", "SamsungKorean-Regular.ttf"])).collect(),
         _ => Vec::new(),
     };
     let fallback: Vec<String> = android_fonts(&["NotoSansCJK-Regular.ttc", "NotoSerifCJK-Regular.ttc", "SamsungKorean-Regular.ttf", "NanumGothic.ttf"])
         .into_iter()
-        .chain(bundled)
+        .chain(bundled_gothic)
+        .chain(bundled_round)
         .collect();
     let candidates = std::iter::once(text(custom)).chain(preset).chain(fallback).filter(|f| !f.is_empty());
     for file in candidates {
@@ -252,5 +254,17 @@ mod tests {
         }
         font.extend_from_slice(&name);
         assert_eq!(font_family_name(&font).as_deref(), Some("Test"));
+    }
+
+    #[test]
+    fn bundled_fonts_have_family_names() {
+        let fonts_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("app/src/main/assets/nodejs-project/fonts");
+        for file in ["NanumGothic.ttf", "NanumSquareRoundEB.ttf"] {
+            let data = std::fs::read(fonts_dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+            let family = font_family_name(&data).unwrap_or_default();
+            assert!(!family.is_empty(), "{file} should have a non-empty family name");
+        }
     }
 }
