@@ -405,7 +405,7 @@ function mountDetailExtras(a,token){
     if(airing&&line){line.textContent=airing;line.classList.remove('hidden')}
     if(extras.trailer&&!$('#detailContent .detail-trailer')){
       const button=document.createElement('button');button.type='button';button.className='ghost detail-trailer';button.innerHTML='<svg class="external-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg><span>PV</span>';
-      button.onclick=()=>window.lilac.openExternal(extras.trailer);$('#detailContent .detail-actions')?.append(button);
+      button.onclick=()=>window.lilac.openExternal(extras.trailer);$('#detailContent .detail-tools')?.append(button);
     }
     // 시리즈 순서 (AniList's relations, for Re:Anime, Miruro and Linkkf only when they list none of their own) and
     // 비슷한 추천작 (most votes first): in the 관련 작품 tab, and the first twelve of each under the episodes.
