@@ -4,16 +4,293 @@
 //! Its pages come through net.fetch (the site cuts plain connections off at the handshake). Playing stays Node's.
 
 use super::catalog::{self, base_facets, format_name, genre_name, highest, option, select_filter, unique, Filters};
-use super::{absolute_url, dom, enc, episode_label_info, korean_fetch, number_or, number_or_null, number_titled_in, or, schedule_entry, search_ignoring_spaces, DOT};
+use super::{absolute_url, dom, enc, episode_label_info, korean_fetch, number_or, number_or_null, number_titled_in, or, schedule_entry, search_ignoring_spaces, test_target, DOT, UA};
 use crate::ipc::meta::titles::{has_hangul, js_space, js_trim};
 use crate::ipc::{js_number, js_number_format, json_number, text, truthy, Answer};
 use crate::server::App;
 use regex::Regex;
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 pub const WEB: &str = "https://linkani.tv";
+const AUTH_FILE: &str = "linkani-auth.json";
 const DAYS: [&str; 7] = ["일", "월", "화", "수", "목", "금", "토"];
+
+static AUTH_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answer> {
+    let arg = args.first();
+    Some(match channel {
+        "linkani:status" => Ok(auth_status(app, arg.and_then(|v| v.get("verify")).is_some_and(truthy)).await),
+        "linkani:login" => auth_submit(app, "login", arg).await,
+        "linkani:register" => auth_submit(app, "register", arg).await,
+        "linkani:logout" => Ok(auth_logout(app).await),
+        _ => return None,
+    })
+}
+
+fn read_auth_raw(app: &App) -> (BTreeMap<String, String>, String, String, String) {
+    let data = std::fs::read(app.config.user_data.join(AUTH_FILE))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let stored = data.get("cookies").map(text).unwrap_or_default();
+    let (plain, migrate) = app.unseal_secret(&stored);
+    let cookies: BTreeMap<String, String> = serde_json::from_str(&plain).unwrap_or_default();
+    let username = data.get("username").map(text).unwrap_or_default();
+    let display_name = data.get("displayName").map(text).unwrap_or_default();
+    let user_id = data.get("userId").map(text).unwrap_or_default();
+    if migrate && !cookies.is_empty() {
+        write_auth_raw(app, &cookies, &username, &display_name, &user_id);
+    }
+    (cookies, username, display_name, user_id)
+}
+
+fn write_auth_raw(app: &App, cookies: &BTreeMap<String, String>, username: &str, display_name: &str, user_id: &str) {
+    let path = app.config.user_data.join(AUTH_FILE);
+    if cookies.is_empty() {
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    let plain = serde_json::to_string(cookies).unwrap_or_default();
+    let obj = json!({
+        "cookies": app.seal_secret(&plain),
+        "username": username,
+        "displayName": display_name,
+        "userId": user_id,
+    });
+    let _ = crate::files::write_atomic(&path, obj.to_string());
+}
+
+/// Cookie header value (`name=value; ...`) for native LinkAni requests, or `None` when not signed in.
+pub(crate) fn cookie_header(app: &App) -> Option<String> {
+    let (cookies, _, _, _) = read_auth_raw(app);
+    format_cookie_header(&cookies)
+}
+
+fn format_cookie_header(cookies: &BTreeMap<String, String>) -> Option<String> {
+    if cookies.is_empty() {
+        return None;
+    }
+    let joined = cookies.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; ");
+    (!joined.is_empty()).then_some(joined)
+}
+
+fn apply_set_cookies(jar: &mut BTreeMap<String, String>, headers: &[String]) {
+    for raw in headers {
+        let mut parts = raw.split(';');
+        let Some(first) = parts.next().map(str::trim) else { continue };
+        let Some((name, val)) = first.split_once('=') else { continue };
+        let name = name.trim();
+        let val = val.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let expired = val.is_empty()
+            || val.eq_ignore_ascii_case("deleted")
+            || parts.any(|attr| {
+                let a = attr.trim();
+                let Some((k, v)) = a.split_once('=') else { return false };
+                let k = k.trim();
+                let v = v.trim();
+                (k.eq_ignore_ascii_case("max-age") && v.parse::<i64>().is_ok_and(|n| n <= 0))
+                    || (k.eq_ignore_ascii_case("expires") && v.contains("1970"))
+            });
+        if expired {
+            jar.remove(name);
+        } else {
+            jar.insert(name.to_string(), val.to_string());
+        }
+    }
+}
+
+fn decode_cookie_value(raw: &str) -> String {
+    percent_encoding::percent_decode_str(raw).decode_utf8().map(|v| v.into_owned()).unwrap_or_else(|_| raw.to_string())
+}
+
+fn clear_linkani_caches(app: &App) {
+    app.ipc.sites.detail.clear_matching("linkani");
+    app.ipc.sites.home.clear_matching("linkani");
+    app.ipc.sites.updates.clear_matching("linkani");
+}
+
+async fn send_auth_request(
+    app: &App,
+    method: &str,
+    url: &str,
+    cookie: Option<&str>,
+    json_body: Option<&str>,
+) -> Result<(u16, Vec<String>, Vec<u8>), String> {
+    let target = test_target(url);
+    let mut headers = vec![
+        ("User-Agent", UA.to_string()),
+        ("Accept", "application/json".to_string()),
+        ("Accept-Language", "ko-KR,ko;q=0.9".to_string()),
+        ("Origin", WEB.to_string()),
+        ("Referer", format!("{WEB}/")),
+    ];
+    if json_body.is_some() {
+        headers.push(("Content-Type", "application/json".to_string()));
+    }
+    if let Some(ck) = cookie.filter(|s| !s.is_empty()) {
+        headers.push(("Cookie", ck.to_string()));
+    }
+    let work = async {
+        if target.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
+            if let Some(resp) = crate::ech::fetch(&app.web, method, &target, &headers, json_body).await {
+                return Ok((resp.status, resp.set_cookies, resp.body));
+            }
+        }
+        let m = reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::GET);
+        let mut req = app.web.request(m, target.as_str());
+        for (k, v) in &headers {
+            req = req.header(*k, v.as_str());
+        }
+        if let Some(body) = json_body {
+            req = req.body(body.to_string());
+        }
+        let resp = req.send().await.map_err(|_| "링크애니 서버에 연결하지 못했습니다.".to_string())?;
+        let status = resp.status().as_u16();
+        let set_cookies = resp
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|v| v.to_str().ok().map(str::to_string))
+            .collect::<Vec<_>>();
+        let body = resp.bytes().await.map_err(|_| "응답을 읽지 못했습니다.".to_string())?.to_vec();
+        Ok((status, set_cookies, body))
+    };
+    tokio::time::timeout(Duration::from_secs(20), work)
+        .await
+        .unwrap_or_else(|_| Err("링크애니 서버 응답 시간이 초과되었습니다.".into()))
+}
+
+fn status_json(logged_in: bool, username: &str, display_name: &str, user_id: &str) -> Value {
+    json!({
+        "loggedIn": logged_in,
+        "username": if logged_in { username } else { "" },
+        "displayName": if logged_in { display_name } else { "" },
+        "userId": if logged_in { user_id } else { "" },
+    })
+}
+
+async fn auth_status(app: &Arc<App>, verify: bool) -> Value {
+    let _guard = AUTH_LOCK.lock().await;
+    let (mut cookies, username, mut display_name, mut user_id) = read_auth_raw(app);
+    if cookies.is_empty() {
+        return status_json(false, "", "", "");
+    }
+    if verify {
+        let header = format_cookie_header(&cookies);
+        if let Ok((status, set_cookies, body)) = send_auth_request(app, "GET", &format!("{WEB}/index.php/user/sync/"), header.as_deref(), None).await {
+            if (200..300).contains(&status) {
+                if let Ok(parsed) = serde_json::from_slice::<Value>(&body) {
+                    if parsed.get("code").and_then(Value::as_i64) == Some(0) {
+                        cookies.clear();
+                        write_auth_raw(app, &cookies, "", "", "");
+                        clear_linkani_caches(app);
+                        return status_json(false, "", "", "");
+                    }
+                    if parsed.get("code").and_then(Value::as_i64) == Some(1) {
+                        apply_set_cookies(&mut cookies, &set_cookies);
+                        if let Some(u) = cookies.get("user_name").map(|v| decode_cookie_value(v)).filter(|v| !v.is_empty()) {
+                            display_name = u;
+                        }
+                        if let Some(id) = cookies.get("user_id").map(|v| decode_cookie_value(v)).filter(|v| !v.is_empty()) {
+                            user_id = id;
+                        }
+                        write_auth_raw(app, &cookies, &username, &display_name, &user_id);
+                    }
+                }
+            }
+        }
+    }
+    status_json(true, &username, &display_name, &user_id)
+}
+
+async fn auth_submit(app: &Arc<App>, mode: &str, arg: Option<&Value>) -> Answer {
+    let obj = arg.and_then(Value::as_object).ok_or_else(|| "로그인 정보가 필요합니다.".to_string())?;
+    let username = obj.get("username").map(text).unwrap_or_default().trim().to_string();
+    let password = obj.get("password").map(text).unwrap_or_default();
+    let display_input = obj.get("displayName").map(text).unwrap_or_default().trim().to_string();
+    if username.chars().count() < 4 || username.chars().count() > 20 {
+        return Err("아이디는 4~20자로 입력해 주세요.".into());
+    }
+    if password.chars().count() < 6 || password.chars().count() > 72 {
+        return Err("비밀번호는 6~72자로 입력해 주세요.".into());
+    }
+    let mut payload = json!({ "username": username, "password": password });
+    if mode == "register" {
+        let len = display_input.chars().count();
+        if !(2..=12).contains(&len) {
+            return Err("닉네임은 2~12자로 입력해 주세요.".into());
+        }
+        payload["displayName"] = json!(display_input);
+    }
+
+    let _guard = AUTH_LOCK.lock().await;
+    let body_str = payload.to_string();
+    let (status, set_cookies, body) = send_auth_request(app, "POST", &format!("{WEB}/api/auth/{mode}"), None, Some(&body_str)).await?;
+    let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let ok = (200..300).contains(&status) && parsed.get("ok").and_then(Value::as_bool) == Some(true);
+    if !ok {
+        let msg = parsed
+            .get("error")
+            .or_else(|| parsed.get("msg"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("{}에 실패했습니다. (HTTP {status})", if mode == "register" { "회원가입" } else { "로그인" }));
+        return Err(msg);
+    }
+
+    let mut cookies = BTreeMap::new();
+    apply_set_cookies(&mut cookies, &set_cookies);
+    if cookies.is_empty() {
+        return Err("로그인 세션을 받지 못했습니다.".into());
+    }
+
+    // Sync MacCMS user_* cookies (same step linkani.tv runs right after /api/auth/{mode}).
+    let header = format_cookie_header(&cookies);
+    if let Ok((sync_status, sync_cookies, _)) = send_auth_request(app, "GET", &format!("{WEB}/index.php/user/sync/"), header.as_deref(), None).await {
+        if (200..300).contains(&sync_status) {
+            apply_set_cookies(&mut cookies, &sync_cookies);
+        }
+    }
+
+    let user_id = cookies
+        .get("user_id")
+        .map(|v| decode_cookie_value(v))
+        .filter(|v| !v.is_empty())
+        .or_else(|| parsed.pointer("/user/id").map(text).filter(|v| !v.is_empty()))
+        .unwrap_or_default();
+    let display_name = cookies
+        .get("user_name")
+        .map(|v| decode_cookie_value(v))
+        .filter(|v| !v.is_empty())
+        .or_else(|| parsed.pointer("/user/displayName").map(text).filter(|v| !v.is_empty()))
+        .or_else(|| (!display_input.is_empty()).then_some(display_input))
+        .unwrap_or_else(|| username.clone());
+
+    write_auth_raw(app, &cookies, &username, &display_name, &user_id);
+    clear_linkani_caches(app);
+    Ok(status_json(true, &username, &display_name, &user_id))
+}
+
+async fn auth_logout(app: &Arc<App>) -> Value {
+    let _guard = AUTH_LOCK.lock().await;
+    let (mut cookies, _, _, _) = read_auth_raw(app);
+    if let Some(header) = format_cookie_header(&cookies) {
+        let _ = send_auth_request(app, "POST", &format!("{WEB}/index.php/user/logout"), Some(&header), Some("")).await;
+    }
+    cookies.clear();
+    write_auth_raw(app, &cookies, "", "", "");
+    clear_linkani_caches(app);
+    status_json(false, "", "", "")
+}
 
 pub(crate) async fn fetch(app: &App, url: &str) -> Result<String, String> {
     korean_fetch(app, url, &format!("{WEB}/"), "링크애니").await
@@ -432,5 +709,35 @@ mod tests {
         assert_eq!(parsed[0]["year"], json!("2023"));
         assert_eq!(parsed[1]["title"], json!("던전밥"));
         assert_eq!(parsed[1]["availableEpisodes"], json!(24));
+    }
+
+    #[test]
+    fn set_cookie_parsing_and_expiry() {
+        let mut jar = BTreeMap::new();
+        apply_set_cookies(
+            &mut jar,
+            &[
+                "anilife_session=abc123; Path=/; HttpOnly; Secure; SameSite=Lax".into(),
+                "user_id=42; Path=/; Secure".into(),
+                "user_name=%EB%9D%BC%EC%9D%BC%EB%9D%BD; Path=/".into(),
+            ],
+        );
+        assert_eq!(jar.get("anilife_session").map(String::as_str), Some("abc123"));
+        assert_eq!(decode_cookie_value(jar.get("user_name").unwrap()), "라일락");
+        assert_eq!(
+            format_cookie_header(&jar).as_deref(),
+            Some("anilife_session=abc123; user_id=42; user_name=%EB%9D%BC%EC%9D%BC%EB%9D%BD")
+        );
+
+        apply_set_cookies(
+            &mut jar,
+            &[
+                "anilife_session=deleted; expires=Thu, 01 Jan 1970 00:00:01 GMT; Max-Age=0; path=/".into(),
+                "user_id=; Max-Age=0; path=/".into(),
+            ],
+        );
+        assert!(!jar.contains_key("anilife_session"));
+        assert!(!jar.contains_key("user_id"));
+        assert!(jar.contains_key("user_name"));
     }
 }

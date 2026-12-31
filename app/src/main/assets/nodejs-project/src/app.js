@@ -1585,7 +1585,11 @@ async function applyCueStyle(){let family="'Malgun Gothic',sans-serif";const fon
 new ResizeObserver(()=>renderCueStyle()).observe($('#video'));$('#video').addEventListener('loadedmetadata',()=>renderCueStyle());
 // Site subtitles (Re:Anime / Miruro tracks, Linkkf's own) are all "자동" in the settings; the player names them.
 function settingsSubtitleSource(){const source=localStorage.getItem('subtitleSource')||'reanime';return source==='linkkf'?'reanime':source}
-function syncSettingChoices(){[['titleLanguageChoices','titleLanguage'],['themeChoices','themeSelect'],['sourceChoices','contentSource'],['qualityChoices','defaultQuality'],['playerStartChoices','playerStart'],['subtitleChoices','subtitleSource'],['startViewChoices','startView']].forEach(([group,select])=>$$(`#${group} button`).forEach(button=>button.classList.toggle('selected',button.dataset.value===$(`#${select}`).value)))}
+function syncSettingChoices(){
+  const isLinkani = $('#contentSource').value === 'linkani';
+  $('#linkaniAccountSetting').hidden = !isLinkani;
+  if (isLinkani) refreshLinkaniAccount();
+  [['titleLanguageChoices','titleLanguage'],['themeChoices','themeSelect'],['sourceChoices','contentSource'],['qualityChoices','defaultQuality'],['playerStartChoices','playerStart'],['subtitleChoices','subtitleSource'],['startViewChoices','startView']].forEach(([group,select])=>$$(`#${group} button`).forEach(button=>button.classList.toggle('selected',button.dataset.value===$(`#${select}`).value)))}
 function applyTheme(value){const systemLight=matchMedia('(prefers-color-scheme: light)').matches,wantsLight=value==='light'||(value==='system'&&systemLight);document.body.classList.toggle('light',wantsLight);window.lilac?.setWindowTheme?.(wantsLight)}
 
 // Linkkf-only home collections; the shared weekly schedule loads independently.
@@ -1697,6 +1701,85 @@ function showSourceNotice(source){
   notice.querySelector('[data-notice="source"]').classList.toggle('hidden',!source);notice.classList.remove('hidden');
 }
 $('#sourceNotice [data-notice="retry"]').onclick=()=>location.reload();
+let linkaniAuthMode='login', linkaniVerifiedOnce=false;
+function renderLinkaniAccount(status){
+  const loggedIn=Boolean(status?.loggedIn);
+  const label=status?.displayName||status?.username||'로그인됨';
+  $('#linkaniAccountState').textContent=loggedIn?`연결됨 · ${label}${status?.username&&status.username!==label?` (@${status.username})`:''}`:'로그인되어 있지 않습니다. (애니라이프 계정과 동일)';
+  $('#linkaniAccount').textContent=loggedIn?'다른 계정으로 로그인':'로그인 / 회원가입';
+  $('#linkaniLogout').hidden=!loggedIn;
+}
+async function refreshLinkaniAccount(verify=false){
+  if(!window.lilac?.linkaniStatus)return;
+  try{
+    const shouldVerify=verify||!linkaniVerifiedOnce;
+    linkaniVerifiedOnce=true;
+    renderLinkaniAccount(await window.lilac.linkaniStatus(shouldVerify));
+  }catch{}
+}
+function setLinkaniAuthMode(mode){
+  linkaniAuthMode=mode==='register'?'register':'login';
+  const isReg=linkaniAuthMode==='register';
+  $$('[data-linkani-mode]').forEach(btn=>{
+    const on=btn.dataset.linkaniMode===linkaniAuthMode;
+    btn.classList.toggle('selected',on);
+    btn.setAttribute('aria-selected',String(on));
+  });
+  $('#linkaniAuthTitle').textContent=isReg?'링크애니 회원가입':'링크애니 로그인';
+  $('#linkaniAuthSubmit').textContent=isReg?'회원가입':'로그인';
+  $('#linkaniPassword').autocomplete=isReg?'new-password':'current-password';
+  $('#linkaniDisplayName').hidden=!isReg;
+  $('#linkaniDisplayName').required=isReg;
+  $('#linkaniAuthMsg').textContent='';
+}
+$$('[data-linkani-mode]').forEach(btn=>{btn.onclick=()=>setLinkaniAuthMode(btn.dataset.linkaniMode)});
+$('#linkaniAccount').onclick=()=>{
+  setLinkaniAuthMode('login');
+  $('#linkaniPassword').value='';
+  $('#linkaniAuthMsg').textContent='';
+  $('#linkaniAuthDialog').showModal();
+  $('#linkaniUsername').focus();
+};
+$('#linkaniAuthCancel').onclick=()=>$('#linkaniAuthDialog').close();
+$('#linkaniAuthForm').addEventListener('submit',async e=>{
+  e.preventDefault();
+  const username=$('#linkaniUsername').value.trim();
+  const password=$('#linkaniPassword').value;
+  const displayName=$('#linkaniDisplayName').value.trim();
+  const msg=$('#linkaniAuthMsg'), submit=$('#linkaniAuthSubmit');
+  msg.textContent='';
+  if(username.length<4||username.length>20){msg.textContent='아이디는 4~20자로 입력해 주세요.';return}
+  if(password.length<6||password.length>72){msg.textContent='비밀번호는 6~72자로 입력해 주세요.';return}
+  if(linkaniAuthMode==='register'&&(displayName.length<2||displayName.length>12)){msg.textContent='닉네임은 2~12자로 입력해 주세요.';return}
+  submit.disabled=true;
+  submit.textContent=linkaniAuthMode==='register'?'가입 중...':'로그인 중...';
+  try{
+    const status=linkaniAuthMode==='register'
+      ?await window.lilac.linkaniRegister({username,password,displayName})
+      :await window.lilac.linkaniLogin({username,password});
+    renderLinkaniAccount(status);
+    $('#linkaniPassword').value='';
+    $('#linkaniAuthDialog').close();
+    toast(`${status.displayName||status.username} 계정으로 로그인했습니다.`);
+  }catch(err){
+    msg.textContent=ipcMessage(err);
+  }finally{
+    submit.disabled=false;
+    submit.textContent=linkaniAuthMode==='register'?'회원가입':'로그인';
+  }
+});
+$('#linkaniLogout').onclick=async()=>{
+  const btn=$('#linkaniLogout');
+  btn.disabled=true;
+  try{
+    renderLinkaniAccount(await window.lilac.linkaniLogout());
+    toast('링크애니에서 로그아웃했습니다.');
+  }catch(err){
+    toast(`로그아웃 실패: ${ipcMessage(err)}`);
+  }finally{
+    btn.disabled=false;
+  }
+};
 $('#sourceNotice [data-notice="source"]').onclick=()=>{switchView('settings');window.showSettingsPane?.('playback');requestAnimationFrame(()=>{const choices=$('#sourceChoices');choices.scrollIntoView({block:'center'});(choices.querySelector('button:not(.selected)')||choices.querySelector('button'))?.focus()})};
 
 $$('.nav').forEach(b=>b.onclick=()=>switchView(b.dataset.view,{fromTab:true}));$$('[data-goto]').forEach(b=>b.onclick=()=>switchView(b.dataset.goto));

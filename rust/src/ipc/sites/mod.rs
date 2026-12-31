@@ -64,6 +64,9 @@ pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answe
     if channel.starts_with("linkkf:") {
         return linkkf::call(app, channel, args).await;
     }
+    if channel.starts_with("linkani:") {
+        return linkani::call(app, channel, args).await;
+    }
     if let Some(answer) = ohli24::call(app, channel, args).await {
         return Some(answer);
     }
@@ -202,12 +205,23 @@ pub async fn provider_fetch(app: &App, url: &str, json: bool, referer: Option<&s
 
 /// A Korean site's page (30 s): `label` names it in its errors ("링크애니 HTTP 503").
 pub async fn korean_fetch(app: &App, url: &str, referer: &str, label: &str) -> Result<String, String> {
-    let headers = [
+    let mut headers = vec![
         ("User-Agent", UA.to_string()),
         ("Accept", "text/html,application/xhtml+xml".to_string()),
         ("Accept-Language", "ko-KR,ko;q=0.9".to_string()),
         ("Referer", referer.to_string()),
     ];
+    if url.starts_with("https://linkani.tv/") {
+        if let Some(cookie) = linkani::cookie_header(app) {
+            headers.push(("Cookie", cookie));
+        } else if test_target(url) == url {
+            if let Some(reply) = app.bridge.call("/cookies", json!({"url": url})).await {
+                if let Some(cookie) = reply.get("cookie").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    headers.push(("Cookie", cookie.to_owned()));
+                }
+            }
+        }
+    }
     let page = net_fetch(app, url, &headers, Duration::from_secs(30)).await?;
     if !page.ok() {
         return Err(format!("{label} HTTP {}", page.status));
@@ -366,6 +380,12 @@ type Work = Shared<BoxFuture<'static, Result<Value, String>>>;
 pub struct Keep {
     map: Mutex<IndexMap<String, (f64, u64, Work)>>,
     next: AtomicU64,
+}
+
+impl Keep {
+    pub fn clear_matching(&self, needle: &str) {
+        self.map.lock().retain(|k, _| !k.contains(needle));
+    }
 }
 
 /// The answer kept under `key` (for `ttl` ms), else `load`'s; past `max` entries the oldest goes.

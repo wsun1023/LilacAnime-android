@@ -440,6 +440,7 @@ pub struct EchResponse {
     pub status: u16,
     pub url: String,
     pub headers: HashMap<String, String>,
+    pub set_cookies: Vec<String>,
     pub body: Vec<u8>,
 }
 
@@ -457,7 +458,7 @@ async fn send_once(
     method: &str,
     headers: &[(&str, String)],
     body: Option<&str>,
-) -> Result<(u16, Option<String>, HashMap<String, String>, Vec<u8>), (bool, String)> {
+) -> Result<(u16, Option<String>, HashMap<String, String>, Vec<String>, Vec<u8>), (bool, String)> {
     let provider = ring_provider();
     let ech_config = EchConfig::new(EchConfigListBytes::from(ech_configs), HPKE_SUITES)
         .map_err(|e| (false, format!("ech config: {e}")))?;
@@ -533,12 +534,16 @@ async fn send_once(
     let location = resp.headers().get("location").and_then(|v| v.to_str().ok()).map(str::to_string);
     let is_gzip = resp.headers().get("content-encoding").and_then(|v| v.to_str().ok()).is_some_and(|v| v.to_ascii_lowercase().contains("gzip"));
     let mut resp_headers: HashMap<String, String> = HashMap::new();
+    let mut set_cookies: Vec<String> = Vec::new();
     for (k, v) in resp.headers() {
         let name = k.as_str().to_ascii_lowercase();
         if name == "content-encoding" || name == "content-length" {
             continue;
         }
         if let Ok(val) = v.to_str() {
+            if name == "set-cookie" {
+                set_cookies.push(val.to_string());
+            }
             resp_headers.entry(name).and_modify(|e| { e.push_str(", "); e.push_str(val); }).or_insert_with(|| val.to_string());
         }
     }
@@ -552,7 +557,7 @@ async fn send_once(
         raw.to_vec()
     };
 
-    Ok((status, location, resp_headers, body))
+    Ok((status, location, resp_headers, set_cookies, body))
 }
 
 /// Performs an HTTPS request with TLS 1.3 ECH if the host publishes an ECH config via DoH.
@@ -603,7 +608,7 @@ pub async fn fetch(
             Err((false, e)) => Err(e),
         };
 
-        let (status, location, resp_headers, resp_body) = match res {
+        let (status, location, resp_headers, set_cookies, resp_body) = match res {
             Ok(v) => v,
             Err(err) => {
                 log::warn!("ECH fetch failed for {host}: {err}");
@@ -618,12 +623,16 @@ pub async fn fetch(
                         current_method = "GET".into();
                         current_body = None;
                     }
+                    // Never forward browser cookies to another origin.
+                    if next.origin() != current_url.origin() && headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("cookie")) {
+                        return Some(EchResponse { status, url: current_url.to_string(), headers: resp_headers, set_cookies, body: resp_body });
+                    }
                     current_url = next;
                     continue;
                 }
             }
         }
-        return Some(EchResponse { status, url: current_url.to_string(), headers: resp_headers, body: resp_body });
+        return Some(EchResponse { status, url: current_url.to_string(), headers: resp_headers, set_cookies, body: resp_body });
     }
     None
 }

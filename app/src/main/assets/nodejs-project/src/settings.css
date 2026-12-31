@@ -118,3 +118,18 @@ body.light .status-badge.ready{color:#1f9e45}
   padding-inline: 3px;
   font-size: clamp(12px, 3.4vw, 14px);
 }
+
+#linkaniAccountSetting[hidden]{display:none !important}
+#linkaniLogout[hidden]{display:none !important}
+#linkaniAuthForm{grid-template-columns:minmax(0,1fr)}
+#linkaniAuthForm .changelog-body{padding-inline:0;overflow-wrap:anywhere}
+#linkaniAuthForm .changelog-body :is(input,button){min-width:0;max-width:100%;box-sizing:border-box}
+#linkaniAuthForm .changelog-body :is(input,button):focus-visible{outline:2px solid var(--lilac);outline-offset:-2px}
+#linkaniAuthForm .linkani-auth-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-bottom:12px}
+.linkani-auth-tabs button{width:100%;justify-content:center}
+.linkani-auth-fields{display:flex;flex-direction:column;gap:8px}
+.linkani-auth-fields input{width:100%;box-sizing:border-box;height:40px;padding:0 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--text);font:inherit;font-size:14px}
+.linkani-auth-fields input[hidden]{display:none !important}
+.linkani-auth-msg{min-height:18px;margin:8px 0 0;color:#ff6b6b;font-size:13px;line-height:1.4}
+.linkani-auth-msg:empty{display:none}
+.linkani-auth-note{margin:10px 0 0;color:var(--muted);font-size:12px;line-height:1.45}
