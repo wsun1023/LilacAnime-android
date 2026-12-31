@@ -177,20 +177,19 @@
       pickerDialog = h('dialog', { class: 'media-picker-dialog', ariaLabel: '콘텐츠 전환' },
         h('div', { class: 'media-picker-head' },
           h('h2', {}, '콘텐츠 전환'),
-          h('p', {}, '홈 탭을 길게 눌러 언제든 바꿀 수 있어요.')),
+          h('button', { type: 'button', class: 'media-picker-close', ariaLabel: '닫기', onclick: () => pickerDialog.close() }, icon('M6 6l12 12M18 6 6 18'))),
         h('div', { class: 'media-picker-list', role: 'radiogroup', ariaLabel: '콘텐츠 종류' },
           ...MEDIA_MODES.map(item => h('button', {
             type: 'button',
             role: 'radio',
-            class: 'media-picker-option',
+            class: 'media-picker-option', ariaDescription: item.desc,
             dataset: { media: item.value },
             onclick: () => { pickerDialog.close(); choose(item.value); },
           },
             h('span', { class: 'media-picker-icon', ariaHidden: 'true' }, icon(item.path)),
-            h('span', { class: 'media-picker-copy' }, h('b', {}, item.name), h('small', {}, item.desc)),
+            h('b', {}, item.name),
             h('span', { class: 'media-picker-check', ariaHidden: 'true' }, icon('m5 12 5 5 9-9'))))),
-        h('div', { class: 'media-picker-actions' },
-          h('button', { type: 'button', class: 'ghost', onclick: () => pickerDialog.close() }, '닫기')));
+        h('p', { class: 'media-picker-hint' }, '홈 탭을 길게 눌러 콘텐츠를 전환할 수 있어요.'));
       pickerDialog.addEventListener('click', event => {
         if (event.target === pickerDialog && performance.now() - pickerOpenedAt > 350) pickerDialog.close();
       });
@@ -200,6 +199,7 @@
     if (!pickerDialog.open) {
       pickerOpenedAt = performance.now();
       pickerDialog.showModal();
+      pickerDialog.querySelector('.media-picker-option.selected')?.focus({ preventScroll: true });
     }
   };
   window.addEventListener('lilac-home-longpress', openMediaPicker);

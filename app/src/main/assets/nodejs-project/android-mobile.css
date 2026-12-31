@@ -320,28 +320,74 @@ html.android .rail-arrow {
     right: 16px !important;
   }
 
-  html.android #homeView .hero {
-    height: calc(clamp(340px, 52dvh, 460px) + var(--status-top)) !important;
-    min-height: calc(320px + var(--status-top)) !important;
-    --hero-bottom: 20px !important;
+  html.android body:not(.light) :is(#homeView,#allView,#searchView,#libraryView,#settingsView) {
+    --bg: #050507;
+    --lilac: #d3a9ff;
+    --text: #faf9fd;
+    background: var(--bg);
   }
 
-  html.android #homeView .hero-shade {
+  html.android #homeView .hero {
+    height: clamp(350px, 46dvh, 520px);
+    min-height: calc(312px + var(--status-top));
+    box-shadow: none;
+  }
+
+  html.android #hero .home-brand {
+    position: absolute;
+    z-index: 2;
+    top: calc(var(--status-top) + 12px);
+    left: 16px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 19px;
+    font-weight: 800;
+    color: white;
+    text-shadow: 0 1px 6px #0009;
+  }
+
+  html.android #hero .home-brand svg { width: 21px; color: #d9b3ff; }
+  html.android body.light #hero .home-brand { color: #22182c; text-shadow: none; }
+  html.android body.light #hero .home-brand svg { color: #76449c; }
+  html.android #homeView #hero .hero-shade {
     background:
-      /* Thin scrim under the status bar's icons (dark; light in the light theme, whose icons are dark). */
-      linear-gradient(
-        180deg,
-        var(--status-scrim) 0,
-        color-mix(in srgb, var(--status-scrim) 45%, transparent) var(--status-top),
-        transparent calc(var(--status-top) + 72px)
-      ),
-      linear-gradient(
-        0deg,
-        var(--bg) 0%,
-        color-mix(in srgb, var(--bg) 88%, transparent) 24%,
-        color-mix(in srgb, var(--bg) 45%, transparent) 55%,
-        color-mix(in srgb, var(--bg) 25%, transparent) 100%
-      ) !important;
+      linear-gradient(180deg, var(--status-scrim), transparent calc(var(--status-top) + 100px)),
+      linear-gradient(0deg, var(--bg) 0%, color-mix(in srgb,var(--bg) 88%,transparent) 18%,
+        color-mix(in srgb,var(--bg) 44%,transparent) 41%, transparent 72%);
+  }
+
+  html.android #hero .hero-kicker,
+  html.android #homeView #hero p,
+  html.android #hero .hero-pick-art { display: none; }
+
+  html.android #hero .hero-picks {
+    display: flex;
+    bottom: 19px;
+    right: 12px;
+    gap: 0;
+  }
+  html.android #hero .hero-pick {
+    width: clamp(20px,6vw,32px);
+    height: 42px;
+    background: transparent;
+    box-shadow: none;
+    opacity: 1;
+    border-radius: 0;
+  }
+  @media (max-width: 359px) {
+    html.android #homeView #hero .primary { padding-inline: 10px; }
+    html.android #hero .hero-picks { right: 6px; }
+  }
+  html.android #hero .hero-pick-progress {
+    inset: 50% 3px auto;
+    opacity: 1;
+    border-radius: 3px;
+    background: color-mix(in srgb,var(--text) 30%,transparent);
+  }
+  html.android #hero .hero-pick.active .hero-pick-progress i { background: var(--lilac); }
+  @media (prefers-reduced-motion: reduce) {
+    html.android #hero .hero-pick.active .hero-pick-progress i { animation: none; width: 100%; }
   }
 
   html.android #homeView .hero-copy {
@@ -352,19 +398,14 @@ html.android .rail-arrow {
     max-width: none !important;
   }
 
-  html.android .hero-kicker {
-    margin: 0 0 8px !important;
-    font-size: 12px !important;
-  }
-
   html.android #homeView .hero-logo {
     max-width: 78% !important;
-    max-height: 74px !important;
+    max-height: 90px !important;
     margin: 0 0 6px !important;
   }
 
   html.android #homeView .hero h1 {
-    font-size: clamp(22px, 6.4vw, 30px) !important;
+    font-size: clamp(25px, 7.6vw, 40px) !important;
     line-height: 1.15 !important;
     letter-spacing: -0.02em !important;
     margin: 0 0 8px !important;
@@ -382,24 +423,60 @@ html.android .rail-arrow {
     margin: 0 0 8px !important;
   }
 
-  html.android #homeView .hero p {
-    font-size: 13px !important;
-    line-height: 1.5 !important;
-    margin: 0 0 14px !important;
-    -webkit-line-clamp: 2 !important;
+  html.android #homeView #hero .hero-actions { gap: 10px; align-items: center; }
+  html.android #homeView #hero .hero-actions button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 999px;
+    height: 46px;
+    gap: 9px;
+    padding: 0;
+    font-size: 17px;
+    font-weight: 750;
   }
-
-  html.android #homeView .hero-actions {
-    flex-wrap: wrap !important;
-    gap: 8px !important;
+  html.android #homeView #hero .primary {
+    width: clamp(126px,38vw,160px);
+    background: linear-gradient(105deg,#d3a9fb,#c4a4f2);
+    color: #160d20;
   }
-
-  html.android #homeView .hero-actions button {
-    padding: 10px 16px !important;
-    font-size: 13.5px !important;
-    min-height: 40px !important;
-    white-space: nowrap !important;
+  html.android #hero .primary .play-icon { width: 22px; height: 22px; fill: currentColor; }
+  html.android #homeView #hero .hero-actions .hero-bookmark {
+    position: relative;
+    overflow: visible;
+    min-width: 0;
+    min-height: 0;
+    width: 32px;
+    height: 32px;
+    border: 1px solid #dab9fa;
+    background: #08061175;
+    color: #e4c7ff;
   }
+  /* Keep a 44px touch target around the compact bookmark. */
+  html.android #hero .hero-bookmark::after { content: ""; position: absolute; inset: -7px; }
+  html.android #hero .hero-bookmark svg { width: 17px; height: 17px; }
+  html.android #homeView #hero .hero-bookmark.saved { background: #d3a9ff; color: #1a1026; }
+  html.android :is(#homeView,#allView,#searchView,#libraryView) .anime-card .heart {
+    display: grid;
+    place-items: center;
+    opacity: 1;
+    width: 44px;
+    height: 44px;
+    left: 0;
+    top: 0;
+    padding: 0;
+    background: radial-gradient(circle,#09070ec9 54%,transparent 56%);
+    color: white;
+  }
+  html.android :is(#homeView,#allView,#searchView,#libraryView) .heart .library-heart-icon {
+    width: 26px;
+    height: 26px;
+  }
+  html.android :is(#homeView,#allView,#searchView,#libraryView) .anime-card .heart.saved { color: #d9afff; }
+  html.android :is(#homeView,#allView,#searchView,#libraryView) .poster .score { top:auto; bottom:6px; }
+  html.android #homeView .section-title h2::before { display: none; }
+  html.android #homeView .rail-wrap > :is(.poster-rail,.continue-rail) { padding-block: 4px 6px; }
+  html.android #homeView .continue-card > span { display:block; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 
   html.android #homeView .content-section {
     margin-top: 22px !important;
@@ -454,7 +531,7 @@ html.android .rail-arrow {
   }
 
   html.android #homeView .continue-card {
-    flex: 0 0 218px !important;
+    flex: 0 0 min(260px,calc((100% - 10px)/2)) !important;
   }
 
   html.android #homeView .anime-card:hover .poster,
@@ -472,64 +549,87 @@ html.android .rail-arrow {
     font-size: 11px !important;
   }
 
-  /* Popularity chart */
-  html.android #topRail {
-    grid-template-columns: minmax(0, 1fr) !important;
-    grid-template-rows: none !important;
-    grid-auto-flow: row !important;
-    gap: 4px !important;
+  /* Rank numerals overlay the poster, leaving titles readable below. */
+  html.android #homeView #topRail {
+    grid-template-columns: none;
+    grid-template-rows: auto;
+    grid-auto-flow: column;
+    grid-auto-columns: min(172px,calc((100% - 16px)/3)) !important;
+    gap: 8px !important;
+    overflow-x: auto;
+    scrollbar-width: none;
+    scroll-snap-type: x proximity;
+    padding: 3px 0;
   }
-
-  html.android #topRail .anime-card {
-    grid-template-columns: 28px 48px minmax(0, 1fr) !important;
-    column-gap: 10px !important;
-    padding: 6px 4px !important;
+  html.android #topRail.loading-cards { min-height: 170px; }
+  html.android #topRail .anime-card:nth-child(-n+10) {
+    display: block;
+    padding: 0;
+    scroll-snap-align: start;
   }
-
-  html.android #topRail .anime-card::before {
-    font-size: 17px !important;
+  html.android #topRail .anime-card::before { content: none; }
+  html.android #topRail .anime-card .poster { width: 100%; }
+  html.android #topRail .anime-card .poster::after {
+    display: flex;
+    align-items: flex-end;
+    content: counter(rank);
+    padding: 0 0 5px 5px;
+    color: #080611cc;
+    -webkit-text-stroke: 1.5px white;
+    font: italic 900 clamp(42px,13vw,72px)/1 sans-serif;
+    background: linear-gradient(transparent,#030208ba);
   }
+  html.android #topRail .anime-card p { display:none; }
 
-  html.android #topRail .anime-card .poster {
-    width: 48px !important;
+  /* Weekly premieres */
+  html.android .schedule-heading { flex-wrap:wrap; gap:4px 8px; }
+  html.android #scheduleTabs { gap: 5px; }
+  html.android #scheduleTabs .schedule-day {
+    padding: 0;
+    min-height: 40px;
+    border: none;
+    border-radius: 20px;
+    background: color-mix(in srgb,var(--text) 7%,transparent);
   }
-
-  html.android #topRail .anime-card h3 {
-    font-size: 13.5px !important;
+  html.android #scheduleTabs .selected { background:#d3a9ff; color:#1d1228; }
+  html.android .schedule-day > span { font-size: 14px; font-weight: 700; }
+  html.android .schedule-day :is(b,i) { display:none; }
+  html.android #scheduleRail { grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px 8px; }
+  html.android #scheduleRail .schedule-show {
+    display:flex;
+    flex-direction:column;
+    align-items:stretch;
+    justify-content:flex-start;
+    padding:0;
+    gap:5px;
+    position:relative;
   }
-
-  /* Weekly schedule */
-  html.android .schedule-heading {
-    flex-wrap: wrap !important;
-    gap: 4px 8px !important;
+  html.android .schedule-poster {
+    width:100%;
+    height:auto;
+    aspect-ratio:2/3;
+    font-size:32px;
+    font-weight:800;
   }
-
-  html.android .schedule-grid {
-    grid-template-columns: minmax(0, 1fr) !important;
+  html.android .schedule-show .schedule-time {
+    position:absolute;
+    z-index:1;
+    top:5px;
+    left:5px;
+    width:auto;
+    padding:3px 5px;
+    background:#090711d9;
+    border-radius:4px;
+    color:white;
+    font-size:11px;
   }
-
-  html.android #scheduleTabs {
-    gap: 2px !important;
-  }
-
-  html.android .schedule-day {
-    flex-direction: column !important;
-    gap: 2px !important;
-    padding: 8px 2px !important;
-  }
-
-  html.android .schedule-day b {
-    font-size: 13px !important;
-  }
-
-  html.android .schedule-day > span {
-    font-size: 10.5px !important;
-    gap: 2px !important;
-  }
-
-  html.android .schedule-show {
-    padding: 8px 4px !important;
-    min-height: 54px !important;
+  html.android .schedule-time small { color:#eee; margin-top:1px; }
+  html.android .schedule-time.untimed small,
+  html.android .schedule-time.cancelled small { display:none; }
+  html.android .schedule-show-copy > small { margin:0; overflow-wrap:anywhere; }
+  html.android .schedule-show-copy b { font-weight:700; }
+  @media (min-width:600px) {
+    html.android #scheduleRail { grid-template-columns:repeat(6,minmax(0,1fr)); }
   }
 
   /* ---- POSTER GRIDS (Search / All / Library) ---- */
@@ -546,9 +646,13 @@ html.android .rail-arrow {
     max-width: 100% !important;
     gap: 8px !important;
     padding: 6px 6px 6px 12px !important;
-    border-radius: 12px !important;
+    border-radius: 999px !important;
+    background: var(--panel);
+    border: 1px solid var(--line);
   }
 
+  html.android #searchView .big-search:focus-within { border-color:var(--lilac); }
+  html.android #searchView .big-search .search-icon { color:var(--lilac); }
   html.android #searchView .big-search input {
     flex: 1 1 0 !important;
     width: 0 !important;
@@ -558,8 +662,11 @@ html.android .rail-arrow {
 
   html.android #searchView .big-search button {
     flex: 0 0 auto !important;
-    height: 36px !important;
-    padding: 0 14px !important;
+    height: 40px !important;
+    border-radius: 999px;
+    background: #d3a9ff;
+    color: #170e20;
+    padding: 0 18px !important;
     font-size: 13px !important;
     white-space: nowrap !important;
   }
@@ -607,6 +714,53 @@ html.android .rail-arrow {
     white-space: nowrap !important;
   }
 
+  /* Shared catalogue and search surfaces */
+  html.android :is(#allView,#searchView,#libraryView,#settingsView) {
+    min-height: 100%;
+    background: linear-gradient(165deg,color-mix(in srgb,var(--lilac) 10%,transparent),transparent 220px) no-repeat var(--bg);
+  }
+  html.android :is(#allView,#searchView,#libraryView) .page-head h1 {
+    font-size: 26px !important;
+    letter-spacing: -.045em;
+    line-height: 1.3;
+  }
+  html.android #allStatus, html.android #searchStatus { overflow-wrap:anywhere; }
+  html.android #searchStatus { margin:24px 0 12px; font-size:15px; font-weight:650; color:var(--text); }
+  html.android #allView #allSort:not(.hidden) {
+    display:flex;
+    flex-wrap:wrap;
+    background:transparent;
+    gap:6px;
+    padding:0;
+  }
+  html.android #allSort button {
+    border-radius:999px;
+    height:38px;
+    padding-inline:13px;
+    background:var(--panel2);
+    color:var(--text);
+  }
+  html.android #allSort button.selected, html.android #catalogFilters .primary { background:#d3a9ff; color:#170e20; }
+  html.android #allView #catalogFilters {
+    border-radius:16px;
+    background:color-mix(in srgb,var(--text) 5%,var(--bg));
+    padding:0 !important;
+  }
+  html.android #catalogOptions { padding:0 14px; }
+  html.android #catalogOptions[open] { padding-bottom:14px; }
+  html.android #catalogOptions[open] summary { margin-bottom:8px; }
+  html.android #catalogFilterCount { color:var(--lilac); font-size:12px; }
+  html.android #catalogFilters :is(button,select,input) { border-radius:10px; min-height:42px; }
+  html.android #catalogFilters .hidden { display:none !important; }
+  html.android :is(#searchGrid,#allGrid,#libraryGrid) .poster { border-radius:8px; }
+  html.android :is(#searchGrid,#allGrid,#libraryGrid) .anime-card h3 { font-size:14px !important; font-weight:700; }
+  html.android :is(#searchGrid,#allGrid,#libraryGrid) .anime-card p { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  html.android :is(#searchGrid,#allGrid,#libraryGrid) .anime-card:hover .poster { transform:none; box-shadow:none; }
+  html.android :is(#searchView,#allView) .load-more { border-radius:999px; color:var(--text); }
+  @media(min-width:600px) {
+    html.android :is(#searchGrid,#allGrid,#libraryGrid) { grid-template-columns:repeat(auto-fill,minmax(132px,1fr)) !important; }
+  }
+
   /* ---- HISTORY VIEW ---- */
   html.android .history-head {
     flex-wrap: wrap !important;
@@ -650,17 +804,90 @@ html.android .rail-arrow {
     gap: 10px !important;
   }
 
-  html.android .library-tabs {
-    margin: 0 0 14px !important;
-    gap: 4px !important;
-    overflow-x: auto !important;
-    scrollbar-width: none !important;
+  html.android :is(#libraryView,#settingsView) {
+    --tile: color-mix(in srgb,var(--text) 6%,var(--bg));
+    --edge: color-mix(in srgb,var(--text) 9%,transparent);
+    --tint: color-mix(in srgb,var(--lilac) 14%,transparent);
   }
-
-  html.android .library-tabs button {
-    padding: 10px 12px !important;
-    font-size: 13.5px !important;
-    white-space: nowrap !important;
+  html.android #libraryView .library-tabs {
+    display:grid;
+    grid-template-columns:repeat(3,minmax(0,1fr));
+    gap:6px;
+    margin:0 0 18px;
+    border:0;
+  }
+  html.android #libraryView .library-tabs button {
+    display:flex;
+    flex-direction:column-reverse;
+    align-items:flex-start;
+    gap:4px;
+    margin:0;
+    padding:12px;
+    min-width:0;
+    border:1px solid var(--edge);
+    border-radius:14px;
+    background:var(--tile);
+    color:var(--muted);
+    font-size:13px;
+    font-weight:650;
+    white-space:nowrap;
+  }
+  html.android #libraryView .library-tabs span {
+    display:block;
+    padding:0;
+    margin:0;
+    height:auto;
+    min-width:0;
+    background:none;
+    font-size:22px;
+    line-height:1.15;
+    font-weight:800;
+    font-variant-numeric:tabular-nums;
+    color:var(--text);
+  }
+  html.android #libraryView .library-tabs button.selected {
+    background:linear-gradient(120deg,#dfc1ff,#c6a1f5);
+    color:#281637;
+  }
+  html.android #libraryView .library-tabs .selected span { color:inherit; }
+  html.android #libraryOrder {
+    margin:0;
+    padding:0;
+    gap:6px;
+    background:none;
+    flex-wrap:wrap;
+  }
+  html.android #libraryOrder button { background:var(--tile); border-radius:20px; min-height:38px; }
+  html.android #libraryOrder .selected { background:var(--tint); color:var(--lilac); }
+  html.android #libraryView .empty-state { padding-inline:8px; }
+  html.android #libraryView .empty-state > div {
+    display:grid;
+    place-items:center;
+    margin:auto;
+    width:70px;
+    height:70px;
+    border-radius:50%;
+    background:var(--tint);
+    color:var(--lilac);
+  }
+  html.android #libraryView .empty-state svg { width:34px; height:34px; }
+  html.android #libraryView .empty-state h2 { margin:16px 0 8px; font-size:19px; }
+  html.android #libraryView .empty-state p { font-size:13px; line-height:1.6; word-break:keep-all; }
+  html.android #libraryView .empty-state .primary { border-radius:24px; background:#d3a9ff; color:#190d24; }
+  html.android #libraryView .history-thumb { border-radius:10px; }
+  html.android #libraryView .history-progress i { background:#d3a9ff; }
+  html.android #libraryView .download-card:not(.selected) {
+    border:1px solid var(--edge);
+    border-radius:14px;
+    background:var(--tile);
+  }
+  html.android #libraryView .download-cover { border-radius:8px; }
+  html.android #libraryView .download-toolbar-actions { flex-wrap:wrap; gap:6px; }
+  html.android #libraryView .download-toolbar-actions button {
+    background:var(--tile);
+    border-radius:20px;
+    min-height:36px;
+    padding-inline:12px;
   }
 
   html.android .download-toolbar {
@@ -727,27 +954,55 @@ html.android .rail-arrow {
     border: 1px solid var(--line) !important;
   }
 
-  html.android #detailDialog .detail-hero {
-    height: 190px !important;
+  html.android body:not(.light) #detailDialog {
+    --ott-surface: #0b0a0e;
+    --lilac: #d3a9ff;
+    --panel2: #19171e;
   }
-
+  html.android #detailDialog .detail-hero { height:210px !important; }
   html.android #detailDialog .detail-body {
-    display: flex !important;
-    flex-direction: column !important;
-    grid-template-columns: minmax(0, 1fr) !important;
-    margin-top: -78px !important;
-    padding: 0 16px 28px !important;
-    gap: 12px !important;
+    position:relative;
+    display:block !important;
+    margin-top:-88px !important;
+    padding:0 14px 24px !important;
+    --poster-width:clamp(70px,21vw,98px);
   }
-
   html.android #detailDialog .detail-body > img:not(.detail-logo) {
-    width: 112px !important;
-    max-width: 112px !important;
-    height: auto !important;
-    aspect-ratio: 2 / 3;
-    object-fit: cover;
-    border-radius: 10px !important;
-    box-shadow: 0 10px 26px #000a !important;
+    position:absolute;
+    top:14px;
+    left:28px;
+    z-index:2;
+    width:var(--poster-width) !important;
+    height:auto !important;
+    aspect-ratio:2/3;
+    object-fit:cover;
+    border-radius:10px !important;
+    box-shadow:0 5px 16px #0005;
+    background:var(--panel2);
+  }
+  html.android #detailDialog .detail-summary {
+    padding:14px;
+    background:var(--panel2);
+    border-radius:18px;
+  }
+  html.android #detailDialog .detail-heading {
+    padding-left:calc(var(--poster-width) + 14px);
+    min-height:calc(var(--poster-width) * 1.5);
+    display:flex;
+    flex-direction:column;
+    align-items:flex-start;
+    justify-content:center;
+    overflow-wrap:anywhere;
+  }
+  html.android #detailDialog .detail-heading > * { max-width:100%; }
+  html.android #detailDialog .detail-heading .eyebrow {
+    display:block; color:var(--lilac); font-size:11px; letter-spacing:.04em; margin-bottom:4px;
+  }
+  html.android #detailDialog .tags { margin:12px 0 0; gap:5px; }
+  html.android #detailDialog .tags:empty { display:none; }
+  html.android #detailDialog .tags span {
+    background:color-mix(in srgb,var(--lilac) 11%,transparent);
+    border:0; font-size:11px; color:var(--text); padding:5px 9px;
   }
 
   html.android #detailDialog .detail-info {
@@ -781,27 +1036,72 @@ html.android .rail-arrow {
   }
 
   html.android #detailDialog .detail-actions {
-    display: flex !important;
-    flex-wrap: wrap !important;
-    gap: 8px !important;
-    margin-top: 14px !important;
+    display:grid !important;
+    grid-template-columns:minmax(0,1fr) auto;
+    gap:8px;
+    margin:14px 0 4px;
   }
-
   html.android #detailDialog .detail-actions button {
-    padding: 10px 15px !important;
-    font-size: 13.5px !important;
-    min-height: 40px !important;
-    white-space: nowrap !important;
-    justify-content: center !important;
+    display:inline-flex;
+    align-items:center;
+    justify-content:center;
+    border-radius:24px;
+    min-width:0;
+    padding:10px 16px;
+    min-height:46px;
+    font-size:14px;
+    white-space:normal;
+    overflow-wrap:anywhere;
   }
-
   html.android #detailDialog .detail-actions .detail-play {
-    flex: 1 1 100% !important;
+    background:linear-gradient(115deg,#dfbdff,#c5a2f5);
+    color:#190c25;
+    font-weight:750;
   }
-
-  html.android #detailDialog .detail-actions > button:not(.detail-play) {
-    flex: 1 1 auto !important;
+  html.android #detailDialog .detail-save {
+    background:color-mix(in srgb,var(--lilac) 12%,transparent);
+    border:1px solid color-mix(in srgb,var(--lilac) 42%,transparent);
+    color:var(--lilac);
   }
+  html.android #detailDialog .detail-save .library-heart-icon { width:22px; height:22px; }
+  html.android #detailDialog .detail-overview { border-bottom:1px solid var(--line); }
+  html.android #detailDialog .detail-overview summary {
+    display:flex; align-items:center; justify-content:space-between; min-height:46px;
+    font-weight:650; font-size:14px; cursor:pointer; list-style:none;
+  }
+  html.android #detailDialog .detail-overview summary::-webkit-details-marker { display:none; }
+  html.android #detailDialog .detail-overview summary::after {
+    content:''; width:7px; height:7px; margin-right:8px; border:solid var(--muted);
+    border-width:0 1.6px 1.6px 0; transform:rotate(45deg);
+  }
+  html.android #detailDialog .detail-overview[open] summary::after { transform:rotate(225deg); }
+  html.android #detailDialog .detail-tools { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:14px; }
+  html.android #detailDialog .detail-tools button {
+    display:inline-flex; align-items:center; gap:6px; border-radius:20px;
+    color:var(--text); background:var(--panel2); font-size:13px; min-height:40px;
+  }
+  html.android #detailDialog .detail-tools svg { width:16px; height:16px; fill:none; stroke:currentColor; }
+  html.android #detailDialog .detail-tabs.hidden { display:none !important; }
+  html.android #detailDialog .detail-tabs:not(.hidden) { border:0; gap:6px !important; }
+  html.android #detailDialog .detail-tabs button:not(.hidden) {
+    margin:0; border:0; border-radius:22px; background:var(--panel2); color:var(--muted);
+  }
+  html.android #detailDialog .detail-tabs button.selected:not(.hidden) { background:#d3a9ff; color:#190c25; }
+  html.android #detailDialog .episode-row.rich {
+    border-radius:14px;
+    border-color:color-mix(in srgb,var(--text) 8%,transparent);
+  }
+  html.android #detailDialog .episode-row.rich.watching {
+    background:color-mix(in srgb,var(--lilac) 10%,var(--panel2));
+    border-color:color-mix(in srgb,var(--lilac) 44%,transparent);
+  }
+  html.android #detailDialog .episode-row.rich .episode-btn { min-height:60px; }
+  html.android #detailDialog .episode-row.rich .episode-number {
+    background:color-mix(in srgb,var(--lilac) 10%,transparent);
+    border-radius:9px; padding:7px 2px; overflow-wrap:anywhere;
+  }
+  html.android #detailDialog .episode-row.rich .episode-copy b { font-size:14px; }
+  html.android #detailDialog :is(.episode-sort,.batch-download) { border-radius:18px; }
 
   html.android #detailDialog .detail-tabs {
     display: flex !important;
@@ -899,15 +1199,15 @@ html.android .rail-arrow {
   }
 
   html.android #settingsView .settings-nav h1 {
-    margin: 4px 0 14px !important;
+    margin: 8px 0 16px !important;
     padding: 0 2px !important;
-    font-size: 28px !important;
+    font-size: 26px !important;
   }
 
   html.android .settings-nav-label {
     display: block !important;
     margin: 18px 4px 8px !important;
-    color: var(--muted) !important;
+    color: var(--lilac) !important;
     font-size: 12.5px !important;
     font-weight: 600 !important;
   }
@@ -916,7 +1216,8 @@ html.android .rail-arrow {
     display: block !important;
     overflow: hidden !important;
     border-radius: 16px !important;
-    background: var(--panel) !important;
+    background: var(--tile) !important;
+    border: 1px solid var(--edge);
   }
 
   html.android #settingsView .settings-nav-card button {
@@ -925,7 +1226,7 @@ html.android .rail-arrow {
     gap: 12px !important;
     width: 100% !important;
     height: auto !important;
-    min-height: 52px !important;
+    min-height: 60px !important;
     margin: 0 !important;
     padding: 10px 14px !important;
     border: 0 !important;
@@ -942,8 +1243,8 @@ html.android .rail-arrow {
   html.android #settingsView .settings-nav-card button + button::after {
     content: "" !important;
     position: absolute !important;
-    left: 50px !important;
-    right: 0 !important;
+    left: 62px !important;
+    right: 14px !important;
     top: 0 !important;
     height: 1px !important;
     background: color-mix(in srgb, var(--text) 8%, transparent) !important;
@@ -968,8 +1269,10 @@ html.android .rail-arrow {
     display: grid !important;
     place-items: center !important;
     flex: none !important;
-    width: 24px !important;
-    height: 24px !important;
+    width: 36px !important;
+    height: 36px !important;
+    background: var(--tint);
+    border-radius: 12px;
     color: var(--lilac) !important;
   }
 
@@ -994,7 +1297,7 @@ html.android .rail-arrow {
   }
 
   html.android .settings-nav-text b {
-    font-weight: 500 !important;
+    font-weight: 650 !important;
   }
 
   html.android .settings-nav-text small:not(:empty) {
@@ -1113,6 +1416,43 @@ html.android .rail-arrow {
     padding: 14px !important;
     max-width: 100% !important;
     min-width: 0 !important;
+  }
+
+  html.android #settingsView .android-settings .settings-group { gap:10px; }
+  html.android #settingsView .settings-group > :is(.setting-block,.setting-switch,.settings-about) {
+    border:1px solid var(--edge);
+    background:var(--tile);
+    border-radius:16px;
+  }
+  html.android #settingsView .settings-group :is(.setting-block,.setting-switch) b { font-weight:650; }
+  html.android #settingsView .setting-switch input:checked::after { background:#2b1739; }
+  html.android #settingsView .setting-block .choice-row:not(.accel-cards) button {
+    min-height:38px;
+    height:auto;
+    max-width:100%;
+    padding:8px 13px;
+    white-space:normal;
+    border-radius:22px;
+  }
+  html.android #settingsView .setting-block .choice-row button.selected {
+    background:#d3a9ff;
+    color:#1b0e24;
+    border-color:transparent;
+  }
+  html.android #settingsView #sourceChoices {
+    display:grid;
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    gap:7px;
+    width:100%;
+  }
+  html.android #settingsView #sourceChoices button { justify-content:center; }
+  html.android #settingsView #linkaniAccount {
+    background:var(--tint);
+    color:var(--lilac);
+    border:1px solid var(--edge);
+    border-radius:22px;
+    min-height:40px;
+    padding:8px 16px;
   }
 
   html.android .android-settings .setting-block {
@@ -1794,3 +2134,20 @@ html.android body.native-player-active .anime4k-canvas {
 }
 
 
+
+.hero-bookmark svg { width:24px; height:24px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
+.hero-bookmark.saved .bookmark-shape { fill:currentColor; }
+.hero-bookmark.saved .bookmark-plus { display:none; }
+#catalogOptions summary { display:flex; align-items:center; justify-content:flex-start; gap:9px; min-height:48px; cursor:pointer; list-style:none; font-weight:650; font-size:14px; margin:0; }
+#catalogOptions summary::-webkit-details-marker { display:none; }
+#catalogOptions summary svg { fill:none; stroke:var(--lilac); stroke-width:1.7; stroke-linecap:round; }
+#catalogOptions summary::after { content:''; width:7px; height:7px; margin-left:auto; margin-right:4px; border:solid var(--muted); border-width:0 1.6px 1.6px 0; transform:rotate(45deg); }
+#catalogOptions[open] summary::after { transform:rotate(225deg); }
+
+@media (min-width:861px) {
+  html.android #detailDialog .detail-overview { margin-top:18px; }
+  html.android #detailDialog .detail-overview summary { cursor:pointer; font-weight:650; }
+  html.android #detailDialog .detail-tools { display:flex; flex-wrap:wrap; gap:8px; }
+  html.android #detailDialog .detail-tools button { display:inline-flex; align-items:center; gap:6px; color:var(--text); }
+  html.android #detailDialog .detail-tools svg { width:16px; height:16px; fill:none; stroke:currentColor; }
+}

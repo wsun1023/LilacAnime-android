@@ -150,6 +150,11 @@ function toggleLibrary(a, button) {
   if(saved(a.mal_id)){state.library=state.library.filter(x=>x.mal_id!==a.mal_id);updateLibraryButton(button,false,!button?.classList.contains('heart'));toast('찜 목록에서 삭제했어요.');}
   else{state.library.unshift({...normalize(a),savedAt:Date.now()});updateLibraryButton(button,true,!button?.classList.contains('heart'));toast('찜 목록에 추가했어요.');}
   store.set('library',state.library); renderLibrary();
+  const isSaved=saved(a.mal_id);
+  if(String(heroPicks[heroIndex]?.mal_id)===String(a.mal_id)) updateLibraryButton($('#hero .hero-bookmark'),isSaved);
+  for(const card of $$('.anime-card[data-id]')){
+    if(card.dataset.id===String(a.mal_id)) updateLibraryButton(card.querySelector('.heart'),isSaved,false);
+  }
   // AniList 계정이 연결돼 있으면 즐겨찾기도 따라갑니다 (community.js).
   window.LilacCommunity?.onLibraryChange(a,saved(a.mal_id));
 }
@@ -479,7 +484,10 @@ function heroSelection(){
   return picks;
 }
 function renderHero(picks){const hero=$('#hero');heroPicks=picks.map(([a])=>a);heroLabels=picks.map(([,label])=>label);heroPicks.forEach(readyArtwork);hero.classList.remove('skeleton');hero.querySelector('.hero-picks').replaceChildren(...heroPicks.map((a,i)=>{const pick=document.createElement('button');pick.type='button';pick.className='hero-pick';pick.setAttribute('aria-label',titleOf(a));pick.innerHTML='<span class="hero-pick-art"></span><span class="hero-pick-progress"><i></i></span>';setBackgroundImage(pick.querySelector('.hero-pick-art'),imageOf(a));pick.onclick=()=>i===heroIndex?openDetail(a.mal_id):showHero(i);pick.querySelector('.hero-pick-progress i').addEventListener('animationend',()=>{if(heroPicks.length>1&&!matchMedia('(prefers-reduced-motion: reduce)').matches)showHero((heroIndex+1)%heroPicks.length)});return pick}));showHero(0)}
-function showHero(index){const a=heroPicks[index];if(!a)return;heroIndex=index;const hero=$('#hero'),libraryButton=hero.querySelector('.library-toggle');hero.querySelector('.hero-label').textContent=heroLabels[index]||'';setBackgroundImage(hero.querySelector('.hero-backdrop'),imageOf(a));hero.querySelector('.hero-count').textContent=heroPicks.length>1?`${String(index+1).padStart(2,'0')} / ${String(heroPicks.length).padStart(2,'0')}`:'';$$('#hero .hero-pick').forEach((pick,i)=>{pick.classList.toggle('active',i===index);pick.setAttribute('aria-current',String(i===index))});const copy=hero.querySelector('.hero-copy');copy.classList.remove('swap');void copy.offsetWidth;copy.classList.add('swap');hero.querySelector('h1').textContent=titleOf(a);titleAnime.set(animeTitleKey(a),a);hero.querySelector('h1').dataset.titleFor=animeTitleKey(a);hero.querySelector('.hero-meta').innerHTML=[a.score?`<span class="hero-score">★ ${escapeHtml(String(a.score))}</span>`:'',a.year?`<span>${escapeHtml(String(a.year))}</span>`:'',a.type?`<span class="hero-badge">${escapeHtml(a.type)}</span>`:'',LilacAnimeMeta.episodeLabel(a)?`<span>${escapeHtml(LilacAnimeMeta.episodeLabel(a))}</span>`:''].join('');const heroCopy=hero.querySelector('p'),heroKey=animeTitleKey(a),showHeroCopy=text=>{text=cleanSynopsis(text);if(!text||hero.querySelector('h1').dataset.titleFor!==heroKey)return false;heroCopy.textContent=text;return true};let heroKorean=/[가-힣]/.test(a.synopsis||'');heroCopy.textContent='';showHeroCopy(a.synopsis);koreanOverview(a).then(text=>{if(showHeroCopy(text))heroKorean=true});if(!a.synopsis)heroDetail(a).then(detail=>{if(!heroKorean)showHeroCopy(detail?.synopsis)}).catch(()=>{});hero.querySelector('.primary').onclick=()=>openDetail(a.mal_id);updateLibraryButton(libraryButton,saved(a.mal_id));libraryButton.onclick=e=>toggleLibrary(a,e.currentTarget);showHeroArtwork(hero,a,heroKey);}
+function showHero(index){const a=heroPicks[index];if(!a)return;heroIndex=index;const hero=$('#hero'),libraryButton=hero.querySelector('.library-toggle');hero.querySelector('.hero-label').textContent=heroLabels[index]||'';setBackgroundImage(hero.querySelector('.hero-backdrop'),imageOf(a));hero.querySelector('.hero-count').textContent=heroPicks.length>1?`${String(index+1).padStart(2,'0')} / ${String(heroPicks.length).padStart(2,'0')}`:'';$$('#hero .hero-pick').forEach((pick,i)=>{pick.classList.toggle('active',i===index);pick.setAttribute('aria-current',String(i===index))});const copy=hero.querySelector('.hero-copy');copy.classList.remove('swap');void copy.offsetWidth;copy.classList.add('swap');hero.querySelector('h1').textContent=titleOf(a);titleAnime.set(animeTitleKey(a),a);hero.querySelector('h1').dataset.titleFor=animeTitleKey(a);const genres=(Array.isArray(a.genres)?a.genres:[]).map(g=>typeof g==='string'?g:g?.name).filter(Boolean).slice(0,2);
+  const format=a.type==='TV'?'TV 애니메이션':a.type;
+  hero.querySelector('.hero-meta').textContent=[format,genres.join(' · ')||a.year,LilacAnimeMeta.episodeLabel(a)].filter(Boolean).join('  |  ');
+  const heroCopy=hero.querySelector('p'),heroKey=animeTitleKey(a),showHeroCopy=text=>{text=cleanSynopsis(text);if(!text||hero.querySelector('h1').dataset.titleFor!==heroKey)return false;heroCopy.textContent=text;return true};let heroKorean=/[가-힣]/.test(a.synopsis||'');heroCopy.textContent='';showHeroCopy(a.synopsis);koreanOverview(a).then(text=>{if(showHeroCopy(text))heroKorean=true});if(!a.synopsis)heroDetail(a).then(detail=>{if(!heroKorean)showHeroCopy(detail?.synopsis)}).catch(()=>{});hero.querySelector('.primary').onclick=()=>openDetail(a.mal_id);updateLibraryButton(libraryButton,saved(a.mal_id));libraryButton.onclick=e=>toggleLibrary(a,e.currentTarget);showHeroArtwork(hero,a,heroKey);}
 // The spotlight's artwork: its wide picture, sharp, in place of the blurred poster (.has-banner), and its Korean title
 // logo, with the text title kept small under it (it says the season). Asked ahead in renderHero, so a pick switched to
 // shows them at once; without a banner the blurred poster stays.
@@ -601,7 +609,16 @@ async function openDetail(id) {
     openDetail.anime=a;
     const native=a.title_japanese&&a.title_japanese!==titleOf(a)?a.title_japanese:'';
     const meta=[a.type,a.year,a.status,a.aired,(a.studios||[]).slice(0,2).map(x=>x.name).join(', ')].filter(Boolean).map(x=>escapeHtml(String(x))).join(' · ');
-    $('#detailContent').innerHTML=`<div class="detail-hero"></div><div class="detail-body"><img alt=""><div class="detail-info"><span class="eyebrow">${escapeHtml(a.type||'ANIME')} · ${a.score?`★ ${escapeHtml(String(a.score))}`:isLinkkf?'LINKKF':'평점 없음'}</span>${art?.logo?logoMarkup(art.logo):''}<h1 ${art?.logo?'class="under-logo" ':''}${titleAttr(a)}>${escapeHtml(titleOf(a))}</h1>${native?`<p class="detail-native">${escapeHtml(native)}</p>`:''}${meta?`<p class="detail-meta">${meta}</p>`:''}<p class="detail-stats hidden"></p><p class="detail-airing hidden"></p><div class="tags">${(a.genres||[]).slice(0,5).map(g=>`<span>${escapeHtml(g.name)}</span>`).join('')}</div><p class="detail-synopsis"${overview?' title="줄거리: TMDB"':''}>${escapeHtml(overview||a.synopsis||'등록된 줄거리가 없습니다.')}</p><div class="detail-actions"><button class="primary detail-play" ${providerResult?.unavailable?'disabled':''}>${providerResult?.unavailable?'현재 재생 불가':isLinkkf?'회차 불러오기':playLabel('플레이어 열기')}</button><button class="ghost detail-save library-toggle ${isSaved?'saved':''}">${heartIcon()}<span>찜</span></button><button class="ghost detail-reset-title" type="button" title="원문/영문 제목으로 되돌린 뒤 한국어 제목을 다시 찾습니다"><span>제목 초기화</span></button>${a.url?'<button class="ghost detail-web"><svg class="external-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg><span>작품 정보</span></button>':''}</div><div class="detail-tabs hidden" role="tablist"><button type="button" role="tab" data-detail-tab="episodes" class="selected" aria-selected="true">회차</button><button type="button" role="tab" data-detail-tab="related" aria-selected="false">관련 작품</button><button type="button" role="tab" data-detail-tab="info" class="hidden" aria-selected="false">캐릭터·정보</button><button type="button" role="tab" data-detail-tab="reviews" class="hidden" aria-selected="false">리뷰 · 평점</button></div><div id="episodeBlock" class="episode-block">${providerResult?.unavailable?'<p class="episode-loading">현재 제공처에 영상이 없는 작품입니다. 설정에서 다른 콘텐츠 소스를 선택해 주세요.</p>':''}</div><div id="detailDiscover" class="related-block detail-discover hidden"></div><div id="relatedBlock" class="related-block hidden"></div><div id="extraRelatedBlock" class="related-block hidden"></div><div id="infoBlock" class="info-block hidden"></div><div id="reviewBlock" class="review-block hidden"></div></div></div>`;
+    $('#detailContent').innerHTML=`<div class="detail-hero"></div><div class="detail-body"><img alt=""><div class="detail-info"><div class="detail-summary">
+      <div class="detail-heading"><span class="eyebrow">${escapeHtml(a.type||'ANIME')} · ${a.score?`★ ${escapeHtml(String(a.score))}`:isLinkkf?'LINKKF':'평점 없음'}</span>${art?.logo?logoMarkup(art.logo):''}<h1 ${art?.logo?'class="under-logo" ':''}${titleAttr(a)}>${escapeHtml(titleOf(a))}</h1>${native?`<p class="detail-native">${escapeHtml(native)}</p>`:''}${meta?`<p class="detail-meta">${meta}</p>`:''}</div>
+      <div class="tags">${(a.genres||[]).slice(0,5).map(g=>`<span>${escapeHtml(g.name)}</span>`).join('')}</div>
+    </div>
+    <div class="detail-actions"><button class="primary detail-play" ${providerResult?.unavailable?'disabled':''}>${providerResult?.unavailable?'현재 재생 불가':isLinkkf?'회차 불러오기':playLabel('플레이어 열기')}</button><button class="ghost detail-save library-toggle ${isSaved?'saved':''}">${heartIcon()}<span>찜</span></button></div>
+    <details class="detail-overview">
+      <summary>줄거리 및 작품 정보</summary>
+      <p class="detail-stats hidden"></p><p class="detail-airing hidden"></p><p class="detail-synopsis"${overview?' title="줄거리: TMDB"':''}>${escapeHtml(overview||a.synopsis||'등록된 줄거리가 없습니다.')}</p>
+      <div class="detail-tools"><button class="ghost detail-reset-title" type="button" title="원문/영문 제목으로 되돌린 뒤 한국어 제목을 다시 찾습니다"><span>제목 초기화</span></button>${a.url?'<button class="ghost detail-web"><svg class="external-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg><span>작품 정보</span></button>':''}</div>
+    </details><div class="detail-tabs hidden" role="tablist"><button type="button" role="tab" data-detail-tab="episodes" class="selected" aria-selected="true">회차</button><button type="button" role="tab" data-detail-tab="related" aria-selected="false">관련 작품</button><button type="button" role="tab" data-detail-tab="info" class="hidden" aria-selected="false">캐릭터·정보</button><button type="button" role="tab" data-detail-tab="reviews" class="hidden" aria-selected="false">리뷰 · 평점</button></div><div id="episodeBlock" class="episode-block">${providerResult?.unavailable?'<p class="episode-loading">현재 제공처에 영상이 없는 작품입니다. 설정에서 다른 콘텐츠 소스를 선택해 주세요.</p>':''}</div><div id="detailDiscover" class="related-block detail-discover hidden"></div><div id="relatedBlock" class="related-block hidden"></div><div id="extraRelatedBlock" class="related-block hidden"></div><div id="infoBlock" class="info-block hidden"></div><div id="reviewBlock" class="review-block hidden"></div></div></div>`;
     if(art?.banner)applyDetailArtwork({banner:art.banner,logo:null},token);else setBackgroundImage($('#detailContent .detail-hero'),imageOf(a));if(!art)artReady.then(ready=>applyDetailArtwork(ready,token));if(overview==null)overviewReady.then(text=>{const p=$('#detailContent .detail-synopsis');if(text&&p&&openDetail.token===token){p.textContent=text;p.title='줄거리: TMDB'}});setImageSource($('#detailContent .detail-body img'),imageOf(a));
     $$('#detailContent [data-detail-tab]').forEach(button=>button.onclick=()=>selectDetailTab(button.dataset.detailTab));
     const playProvider=ep=>{closeDetailForPlayer();return resolveIntoPlayer(()=>window.lilac.providerResolve(ep),`${titleOf(a)} · ${episodeTitle(ep)}`,{episode:ep,subtitleTitle:titleOf(a),image:imageOf(a),comparisonEpisodes:nearbyEpisodes(providerResult.episodes,ep),seriesEpisodes:providerResult.episodes,anime:normalize(a)},titleOf(a),ep.number||1)};
@@ -657,9 +674,8 @@ async function openDetail(id) {
 }
 
 async function doSearch(query) {
-  query=query.trim(); if(!query)return; switchView('search'); $('#pageSearch').value=query;
-  // The page's title says what was searched (the header's search box, not one on the page, is where it was typed).
-  $('#searchView .page-head h1').textContent=`“${query}”`;$('#searchView .page-head p').textContent=''; $('#searchStatus').textContent='검색 중...'; $('#searchGrid').replaceChildren();
+  query=query.trim(); if(!query)return;  switchView('search'); $('#pageSearch').value=query;
+  $('#searchStatus').textContent='검색 중...'; $('#searchGrid').replaceChildren();
   $('#filterMore').classList.add('hidden');if(state.source==='linkkf')$('#searchStatus').textContent='Linkkf 전체 목록에서 검색 중... (처음 검색은 목록을 받느라 조금 걸립니다)';
   const searchToken=(doSearch.token||0)+1;
   const search=text=>PROVIDER_SOURCES.includes(state.source)?window.lilac.providerCatalog(state.source,text):state.source==='linkkf'?window.lilac.linkkfSearch(text):window.lilac.search(text);
@@ -1109,8 +1125,15 @@ $('#subtitleSyncCheck').onchange=event=>localStorage.setItem('subtitleSyncCheck'
 function otherSiteTracksOn(){try{return localStorage.getItem('otherSiteTracks')!=='false'}catch{return true}}
 $('#otherSiteTracks').checked=otherSiteTracksOn();
 $('#otherSiteTracks').onchange=event=>{try{localStorage.setItem('otherSiteTracks',String(event.target.checked))}catch{}crossSiteRequests.clear();koreanSiteRequests.clear()};
-// 설정 > 테마 > 리퀴드 글래스 (off until turned on; theme-boot.js sets the class before paint).
-{const glass=$('#liquidGlass');if(glass){glass.checked=localStorage.getItem('liquidGlass')==='true';glass.onchange=event=>{localStorage.setItem('liquidGlass',String(event.target.checked));document.body.classList.toggle('glass',event.target.checked)}}}
+// Reflect the preference applied before first paint by theme-boot.js.
+{
+  const glass = $('#liquidGlass');
+  glass.checked = document.body.classList.contains('glass');
+  glass.onchange = () => {
+    document.body.classList.toggle('glass', glass.checked);
+    localStorage.setItem('liquidGlass', String(glass.checked));
+  };
+}
 // 설정 > 재생 > 다음 화 미리 준비 (each on until turned off).
 for(const id of ['prepareNextVideo','prepareNextSubtitle','prepareNextTranslation','prepareNextWhisper']){$(`#${id}`).checked=localStorage.getItem(id)!=='false';$(`#${id}`).onchange=event=>localStorage.setItem(id,String(event.target.checked))}
 async function ensureSubtitle(stream,title,episode,{skipSaved=false}={}){
@@ -1614,14 +1637,16 @@ async function toggleFilterPanel(){
 function filterCount(){return ['format','genre','year'].filter(key=>filterState[key]!=null).length}
 async function runLinkkfFilter(append=false){
   if(!filterCount()){toast('필터를 하나 이상 선택하세요.');return}
+  const token=doSearch.token=(doSearch.token||0)+1;
   filterState.page=append?filterState.page+1:1;switchView('search');$('#searchStatus').textContent='필터 결과를 불러오는 중...';$('#filterMore').classList.add('hidden');
   if(!append)$('#searchGrid').replaceChildren();
   try{
     const result=await window.lilac.linkkfFilter({page:filterState.page,limit:40,seasonTypeIds:filterState.format?[filterState.format]:[],genreIds:filterState.genre?[filterState.genre]:[],yearIds:filterState.year?[filterState.year]:[]});
+    if(token!==doSearch.token)return;
     filterState.totalPages=result.totalPages||1;$('#searchGrid').append(...result.data.map(card));$('#searchGrid').classList.remove('loading-cards');
     $('#searchStatus').textContent=`필터 ${filterCount()}개 · ${result.total||$('#searchGrid').children.length}개 작품`;
     $('#filterMore').classList.toggle('hidden',filterState.page>=filterState.totalPages);$('#filterToggle').textContent=`태그 필터 · ${filterCount()}`;
-  }catch(e){$('#searchStatus').textContent=`필터 검색 실패: ${e.message}`}
+  }catch(e){if(token===doSearch.token)$('#searchStatus').textContent=`필터 검색 실패: ${e.message}`}
 }
 
 // Android WatchHistoryScreen: select several entries and delete them together.
@@ -1784,7 +1809,14 @@ $('#sourceNotice [data-notice="source"]').onclick=()=>{switchView('settings');wi
 
 $$('.nav').forEach(b=>b.onclick=()=>switchView(b.dataset.view,{fromTab:true}));$$('[data-goto]').forEach(b=>b.onclick=()=>switchView(b.dataset.goto));
 // 홈 > "2026 가을 신작" / "방영 중" > 전체 보기: the whole list in the search view.
-function showHomeList(list,label){switchView('search');if(!list?.length)return;$('#pageSearch').value='';$('#filterMore')?.classList.add('hidden');renderCards('#searchGrid',list);$('#searchStatus').textContent=`${label} ${list.length}개 · 인기순`}
+$('#pageSearch').addEventListener('input', event => {
+  if (event.target.value.trim()) return;
+  doSearch.token = (doSearch.token || 0) + 1;
+  $('#filterMore').classList.add('hidden');
+  $('#searchGrid').replaceChildren();
+  $('#searchStatus').textContent = '작품 제목을 입력해 보세요.';
+});
+function showHomeList(list,label){if(!list?.length)return;doSearch.token=(doSearch.token||0)+1;switchView('search');$('#pageSearch').value='';$('#filterMore')?.classList.add('hidden');renderCards('#searchGrid',list);$('#searchStatus').textContent=`${label} · ${list.length}개`}
 $('#seeAllSeason').onclick=()=>showHomeList(state.current,'이번 시즌 신작');
 $('#seeAllAiring').onclick=()=>showHomeList(state.airing,'방영 중');
 $('#seeAllTop').onclick=()=>showHomeList(state.top,'인기 애니메이션');

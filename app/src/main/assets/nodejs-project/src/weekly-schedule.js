@@ -24,13 +24,18 @@
       const badge = cancelled ? '결방' : item.startDate > date ? `${item.startDate.slice(5).replace('-', '.')} 첫 방송` : item.startDate === date ? '첫 방송' : '';
       const meta = [item.episode ? `${item.episode}화` : '', item.track === 'dub' ? '영어 더빙' : item.dub ? '영어 더빙도 있음' : '', ...item.genres.slice(0, 2)].filter(Boolean).join(' · ');
       const airingLabel = cancelled ? '결방' : !timed ? '방영 목록' : item.airingStatus === 'aired' ? '방영됨' : item.airingStatus === 'delayed' ? '방영 지연' : '방영 예정';
-      button.innerHTML = `<span class="schedule-time${cancelled ? ' cancelled' : ''}">${escapeHtml(item.time || (timed ? '미정' : `${names[selected]}요일`))}<small>${airingLabel}</small></span><span class="schedule-show-copy"><b>${escapeHtml(item.anime ? titleOf(item.anime) : item.title)}</b><small>${escapeHtml(meta || '애니메이션')}${badge ? ` <em>${escapeHtml(badge)}</em>` : ''}</small></span>`;
+      button.innerHTML = `<span class="schedule-time${cancelled ? ' cancelled' : !timed ? ' untimed' : ''}">${escapeHtml(cancelled ? '결방' : item.time || (timed ? '미정' : `${names[selected]}요일`))}<small>${airingLabel}</small></span><span class="schedule-show-copy"><b>${escapeHtml(item.anime ? titleOf(item.anime) : item.title)}</b><small>${escapeHtml(meta || '애니메이션')}${badge ? ` <em>${escapeHtml(badge)}</em>` : ''}</small></span>`;
       button.setAttribute('aria-label', `${item.time || '시간 미정'} ${item.title}${cancelled ? ' 결방' : ''}`);
       const cover = imageOf(item.anime || match(item) || {});
+      const poster = document.createElement('span');
+      poster.className = 'schedule-poster';
+      poster.setAttribute('aria-hidden', 'true');
+      poster.textContent = Array.from(item.title || '✦')[0];
+      button.insertBefore(poster, button.querySelector('.schedule-show-copy'));
       if (cover) {
         const image = document.createElement('img'); image.className = 'schedule-cover'; image.alt = ''; image.loading = 'lazy'; image.decoding = 'async';
         image.onerror = () => image.remove();
-        button.insertBefore(image, button.querySelector('.schedule-show-copy'));
+        poster.append(image);
         setImageSource(image, cover);
       }
       if (item.anime) { titleAnime.set(animeTitleKey(item.anime), item.anime); button.querySelector('b').setAttribute('data-title-for', animeTitleKey(item.anime)); }
@@ -49,7 +54,6 @@
       const result = await window.lilac.providerSchedule(state.source, dates[index].getUTCDay());
       if (token !== request) return;
       items = result.items; timed = result.timed;
-      section.querySelector('h2').textContent = result.native && !timed ? (result.provider === 'linkani' ? '요일별 애니 목록' : '요일별 방영표') : '이번 주 방영표';
       section.querySelector('#scheduleWeek').classList.toggle('hidden', result.native && result.provider === 'linkani');
       section.querySelector('.schedule-credit').textContent = result.note;
       status.textContent = items.length ? `${names[index]}요일 · ${items.length}개 일정 · ${timed ? '방영 시간순' : '작품명순'}` : '이 요일에 등록된 방영 일정이 없습니다.';
@@ -63,6 +67,7 @@
     const button = document.createElement('button'); button.type = 'button'; button.setAttribute('role', 'tab');
     const isToday = date.getTime() === today.getTime(); button.className = isToday ? 'schedule-day today' : 'schedule-day';
     button.innerHTML = `<span>${names[index]}${isToday ? '<i>오늘</i>' : ''}</span><b>${label(date)}</b>`;
+    button.setAttribute('aria-label', `${label(date)} ${names[index]}요일${isToday ? ' 오늘' : ''}`);
     button.onclick = () => select(index);
     button.onkeydown = event => { if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return; event.preventDefault(); const next = event.key === 'Home' ? 0 : event.key === 'End' ? 6 : (selected + (event.key === 'ArrowRight' ? 1 : 6)) % 7; tabs.children[next].focus(); select(next); };
     return button;

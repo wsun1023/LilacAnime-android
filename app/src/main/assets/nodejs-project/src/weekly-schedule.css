@@ -17,3 +17,6 @@
 body.light .schedule-actions button{border-color:#0000001a}
 @media(max-width:1100px){.schedule-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:650px){.schedule-heading{gap:8px;flex-wrap:wrap}.schedule-heading>span{font-size:11px}.schedule-grid{grid-template-columns:minmax(0,1fr)}#scheduleTabs{gap:4px}.schedule-day{flex-direction:column;gap:4px;padding:8px 2px}.schedule-day b{font-size:13px}.schedule-day>span{font-size:11px;gap:2px}.schedule-day i{font-size:8px;padding:1px 2px}.schedule-actions{gap:4px}.schedule-actions button{padding:7px 9px}}
+
+.schedule-poster{position:relative;display:grid;place-items:center;flex:none;width:32px;height:44px;border-radius:4px;overflow:hidden;background:linear-gradient(145deg,#514168,#211d31);color:#e9d7ff}
+.schedule-poster .schedule-cover{position:absolute;inset:0;width:100%;height:100%;background:var(--panel)}

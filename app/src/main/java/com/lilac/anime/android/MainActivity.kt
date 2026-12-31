@@ -78,7 +78,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var hiddenWebViews: HiddenWebViewManager
     private lateinit var bridgeServer: NativeBridgeServer
     private lateinit var bridgeDelegate: NativeBridgeServer.Delegate
-    private val castManagerLazy = lazy { CastManager(this) { hiddenWebViews.appPort } }
+    private val castManagerLazy = lazy { CastManager(this, { themeBackground == LIGHT_BACKGROUND }) { hiddenWebViews.appPort } }
     private val castManager by castManagerLazy
     private lateinit var nativePlayer: NativePlayerController
     private var nativeOverlayActive = false

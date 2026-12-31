@@ -60,7 +60,11 @@ class CastOptionsProvider : OptionsProvider {
  * the receiver's playback and its progress go to the app server as /__lilac_cast_event, which the page gets as
  * `cast:event`. The media URL is the LAN gateway's (rust/src/cast_gateway.rs).
  */
-class CastManager(private val activity: AppCompatActivity, private val appPort: () -> Int) {
+class CastManager(
+    private val activity: AppCompatActivity,
+    private val lightTheme: () -> Boolean,
+    private val appPort: () -> Int
+) {
     companion object {
         private const val TAG = "LilacCast"
         private const val PROGRESS_MS = 1000L
@@ -230,7 +234,10 @@ class CastManager(private val activity: AppCompatActivity, private val appPort: 
     private fun choose(cast: CastContext) {
         DebugLog.d(TAG) { "device dialog (connected=${session() != null})" }
         if (session() != null) MediaRouteControllerDialog(activity).show()
-        else MediaRouteChooserDialog(activity).apply { routeSelector = cast.mergedSelector!! }.show()
+        else MediaRouteChooserDialog(activity).apply {
+            routeSelector = cast.mergedSelector!!
+            setOnShowListener { styleCastChooser(lightTheme()) }
+        }.show()
     }
 
     private fun load(cast: CastContext, body: JSONObject): JSONObject {

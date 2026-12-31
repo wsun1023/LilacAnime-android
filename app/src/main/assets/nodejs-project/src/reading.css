@@ -1,22 +1,61 @@
 /* 만화·소설: 홈 탭 길게 누르기 콘텐츠 전환 창, #readView, #readDetail, 설정 > 확장 (reading.js) and the two readers. */
-dialog.media-picker-dialog{width:min(360px,calc(100vw - 32px));max-width:none;padding:20px;border:1px solid var(--line);border-radius:18px;background:var(--panel);color:var(--text);box-shadow:0 20px 50px #0006}
-dialog.media-picker-dialog::backdrop{background:#0008;backdrop-filter:blur(6px)}
-.media-picker-head{margin:0 0 14px}
-.media-picker-head h2{margin:0 0 4px;font-size:18px;font-weight:700}
-.media-picker-head p{margin:0;color:var(--muted);font-size:13px;line-height:1.45}
-.media-picker-list{display:grid;gap:8px}
-.media-picker-option{display:flex;align-items:center;gap:12px;width:100%;min-height:60px;padding:10px 14px;border:1px solid var(--line);border-radius:14px;background:var(--panel2);color:var(--text);font:inherit;text-align:left;cursor:pointer;transition:border-color .15s,background-color .15s}
-.media-picker-option.selected{border-color:var(--lilac);background:color-mix(in srgb,var(--lilac) 18%,var(--panel2))}
-.media-picker-icon{display:grid;flex:none;place-items:center;width:40px;height:40px;border-radius:11px;background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--text)}
-.media-picker-option.selected .media-picker-icon{background:var(--lilac);color:#1c1b1f}
-body.light .media-picker-option.selected .media-picker-icon{color:#fff}
-.media-picker-copy{display:grid;flex:1;gap:2px;min-width:0}
-.media-picker-copy b{font-size:15px;font-weight:700}
-.media-picker-copy small{color:var(--muted);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.media-picker-check{display:grid;flex:none;place-items:center;width:24px;height:24px;color:var(--lilac);opacity:0}
-.media-picker-option.selected .media-picker-check{opacity:1}
-.media-picker-actions{display:flex;justify-content:flex-end;margin-top:14px}
-.media-picker-actions button{min-height:40px;padding:0 18px}
+dialog.media-picker-dialog {
+  --picker-accent:#d6adff;
+  width:min(420px,calc(100vw - 24px)); max-width:none;
+  max-height:calc(100dvh - var(--status-top,0px) - env(safe-area-inset-bottom,0px) - 32px);
+  overflow:auto; padding:14px clamp(14px,4vw,22px) 18px;
+  border:1px solid color-mix(in srgb,var(--text) 12%,transparent); border-radius:26px;
+  background:radial-gradient(ellipse at 10% 0%,#bc8aff1a,transparent 65%),#151419;
+  color:var(--text); box-shadow:0 18px 54px #0007;
+}
+body.light dialog.media-picker-dialog { --picker-accent:#7542ae; background-color:#fff; }
+body.glass dialog.media-picker-dialog { background-color:var(--glass-fill-strong); }
+dialog.media-picker-dialog::backdrop { background:#05040a99; }
+@media(max-width:860px) {
+  html.android dialog.media-picker-dialog[open] {
+    top:auto !important; bottom:calc(12px + env(safe-area-inset-bottom,0px)); margin:0 auto;
+  }
+}
+@media(prefers-reduced-motion:no-preference) {
+  .media-picker-option:active { transform:scale(.96); }
+}
+.media-picker-head { display:flex; align-items:center; justify-content:space-between; margin:0 0 12px 3px; }
+.media-picker-head h2 { margin:0; font-size:19px; font-weight:750; letter-spacing:-.035em; }
+.media-picker-close {
+  display:grid; place-items:center; width:42px; height:42px; padding:0; border:0; border-radius:50%;
+  color:var(--text); background:radial-gradient(circle,color-mix(in srgb,var(--text) 9%,transparent) 52%,transparent 55%); cursor:pointer;
+}
+.media-picker-close .read-icon svg { width:17px; height:17px; }
+.media-picker-list { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:clamp(6px,2vw,10px); }
+.media-picker-option {
+  --ink:#d6adff;
+  display:flex; flex-direction:column; align-items:center; justify-content:center;
+  position:relative; min-width:0; min-height:clamp(110px,30vw,132px); gap:12px; padding:22px 2px 13px;
+  border:1px solid color-mix(in srgb,var(--text) 10%,transparent); border-radius:18px;
+  background:color-mix(in srgb,var(--text) 5%,transparent);
+  color:var(--text); font:inherit; font-size:15px; cursor:pointer; transition:transform .15s;
+}
+.media-picker-option[data-media=manga] { --ink:#83e3d6; }
+.media-picker-option[data-media=novel] { --ink:#ffc694; }
+.media-picker-option.selected {
+  border-color:var(--picker-accent);
+  background:linear-gradient(150deg,color-mix(in srgb,var(--picker-accent) 24%,transparent),color-mix(in srgb,var(--picker-accent) 8%,transparent));
+  color:var(--picker-accent);
+}
+.media-picker-option:focus-visible,.media-picker-close:focus-visible { outline:2px solid var(--picker-accent); outline-offset:2px; }
+.media-picker-icon {
+  display:grid; place-items:center; width:46px; height:46px; border-radius:15px; color:#191521;
+  background:linear-gradient(145deg,color-mix(in srgb,var(--ink) 62%,white),var(--ink));
+  box-shadow:inset 0 1px 1px #fff9,0 5px 18px color-mix(in srgb,var(--ink) 14%,transparent);
+}
+.media-picker-icon .read-icon svg { width:27px; height:27px; stroke-width:1.65; }
+.media-picker-check {
+  display:none; position:absolute; top:6px; right:6px; width:17px; height:17px;
+  place-items:center; border-radius:50%; background:var(--picker-accent); color:var(--bg);
+}
+.media-picker-option.selected .media-picker-check { display:grid; }
+.media-picker-check .read-icon svg { width:13px; height:13px; stroke-width:3; }
+.media-picker-hint { margin:16px 0 0; color:var(--muted); font-size:12px; line-height:1.5; text-align:center; word-break:keep-all; }
 
 .read-icon{display:inline-grid;place-items:center}
 .read-icon svg,.reader svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}

@@ -77,11 +77,14 @@ const catalogBrowser = (() => {
     }
     if (next.year && (taxonomy.yearOptions.length ? !taxonomy.yearOptions.some(item => item.value === next.year) : !/^\d+$/.test(next.year))) { $('#catalogYear').reportValidity(); return; }
     for (const [key, control] of extraControls) next[key] = control.value.trim();
+    const count = Object.values(next).filter(Boolean).length;
+    $('#catalogFilterCount').textContent = count ? count + '개 적용' : '';
+    $('#catalogOptions').open = false;
     filters = next; page = null; $('#allGrid').replaceChildren(); $('#catalogEmpty').classList.add('hidden'); $('#catalogMore').classList.add('hidden');
     document.querySelector('main').scrollTo({ top: 0 }); await loadFullCatalog();
   }
   $('#catalogFilters').onsubmit = event => { event.preventDefault(); apply(); };
-  $('#catalogFilterReset').onclick = () => { filters = {}; page = null; $('#catalogFilters').reset(); $('#catalogEmpty').classList.add('hidden'); $('#catalogMore').classList.add('hidden'); $('#allGrid').replaceChildren(); loadFullCatalog(); };
+  $('#catalogFilterReset').onclick = () => { filters = {}; page = null; $('#catalogFilters').reset(); $('#catalogFilterCount').textContent = ''; $('#catalogOptions').open = false; $('#catalogEmpty').classList.add('hidden'); $('#catalogMore').classList.add('hidden'); $('#allGrid').replaceChildren(); loadFullCatalog(); };
   $('#catalogMore').onclick = load;
   $('#catalogFilters').addEventListener('keydown', event => { if (event.target.matches('input, select') && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(event.key)) event.stopPropagation(); });
   return { initialize, active, render, load,
