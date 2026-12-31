@@ -23,6 +23,7 @@
 
   const state = {
     probe: null,
+    moeni: false,
     active: false,
     overlayOn: false,
     src: '',
@@ -548,7 +549,7 @@
         if (s === 'buffering') {
           state.readyState = 2;
           video.dispatchEvent(new Event('waiting'));
-          if (dl) dl.textContent = '네이티브 플레이어 버퍼링 중...';
+          if (dl) dl.textContent = '버퍼링 중...';
         } else if (s === 'playing') {
           state.readyState = 4;
           state.paused = false;
@@ -558,7 +559,7 @@
           startSubtitleLoop();
           video.dispatchEvent(new Event('canplay'));
           video.dispatchEvent(new Event('playing'));
-          if (dl) dl.textContent = '네이티브 ExoPlayer · GLES 재생 중';
+          if (dl) dl.textContent = state.moeni ? '모에니 · WebView 재생 중' : '네이티브 ExoPlayer · GLES 재생 중';
         } else if (s === 'paused') {
           state.readyState = 4;
           state.paused = true;
@@ -611,7 +612,7 @@
         stop();
         const reason = msg.message ? ` (${msg.message})` : '';
         if (typeof window.toast === 'function') {
-          window.toast(`네이티브 플레이어 오류로 기본 플레이어로 전환합니다${reason}`);
+          window.toast(state.moeni ? msg.message : `네이티브 플레이어 오류로 기본 플레이어로 전환합니다${reason}`);
         }
         if (msg.fallback && typeof fallback === 'function') {
           fallback(resumeAt);
@@ -622,6 +623,7 @@
   }
 
   function shouldUse(src, context) {
+    if (context?.moeniWeb) return true;
     if (!enabled() || !src) return false;
     if (context?.forceWebView) return false;
     if (state.probe && state.probe.available === false) return false;
@@ -677,6 +679,7 @@
   function load(src, opts = {}) {
     stop();
     state.active = true;
+    state.moeni = Boolean(opts.context?.moeniWeb);
     state.src = src;
     state.currentTime = opts.startSec > 0 ? opts.startSec : 0;
     state.duration = 0;
@@ -698,7 +701,7 @@
     state.lastTimeSyncMs = performance.now();
 
     send({
-      type: 'load',
+      type: 'load', moeni: state.moeni,
       url: src,
       isHls: Boolean(opts.isHls),
       headers: opts.context?.streamHeaders || {},
@@ -709,8 +712,10 @@
       aspect: opts.aspect || 'original',
       autoplay: true,
     });
-    sendOptions();
-    sendAiOptions();
+    if (!state.moeni) {
+      sendOptions();
+      sendAiOptions();
+    }
     uploadedMaskRef = null;
     window.LilacAnime4K?.reset?.();
     window.LilacCleanup?.syncNative?.();
@@ -890,7 +895,10 @@
     let statusText = '다음 영상 재생 시 ExoPlayer + 네이티브 GLES로 열립니다.';
     let badgeText = '';
     let badgeReady = false;
-    if (state.statsText) {
+    if (state.active && state.moeni) {
+      statusText = '모에니 영상은 앱의 WebView로 재생합니다. 네이티브 영상 보정은 적용되지 않습니다.';
+      badgeText = 'WebView';
+    } else if (state.statsText) {
       statusText = state.statsText;
       badgeText = '실행 중';
       badgeReady = true;
@@ -922,7 +930,7 @@
     });
 
     const fallbackBtn = document.querySelector('#psNativeFallbackBtn');
-    if (fallbackBtn) fallbackBtn.classList.toggle('hidden', !state.active);
+    if (fallbackBtn) fallbackBtn.classList.toggle('hidden', !state.active || state.moeni);
   }
 
   function wireNativeControls(root) {

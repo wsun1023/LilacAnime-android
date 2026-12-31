@@ -84,6 +84,7 @@ pub async fn resolve_provider(app: &Arc<App>, episode: &Value) -> Answer {
     match episode.get("provider").and_then(Value::as_str).unwrap_or("") {
         "miruro" => return resolve_miruro(app, episode).await,
         "ohli24" => return resolve_ohli(app, episode).await,
+        "moeni" => return crate::ipc::sites::moeni::resolve(app, episode).await,
         "linkani" => return resolve_linkani(app, episode).await,
         "reanime" => {
             let ordered = reanime_servers(app, episode).await?;

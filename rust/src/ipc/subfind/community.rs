@@ -3015,6 +3015,7 @@ pub async fn find_download_subtitle(app: &Arc<App>, job: &Value, stream: Option<
                 let origin_label = match track.get("origin").and_then(Value::as_str) {
                     Some("miruro") => "Miruro",
                     Some("ohli24") => "애니24",
+                    Some("moeni") => "모에니",
                     Some("linkani") => "링크애니",
                     Some("linkkf") => "Linkkf",
                     _ => "Re:Anime",

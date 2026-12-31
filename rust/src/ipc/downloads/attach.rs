@@ -95,7 +95,7 @@ pub async fn subtitle(app: &Arc<App>, id: &str, stream: &Value) {
         return;
     }
     // Korean subtitles are final. Without one, a Japanese site track takes priority over Jimaku.
-    let site_korean = ftruthy(stream, "subtitleUrl") && (ftext(&job, "resolveKind") == "linkkf" || ["reanime", "miruro", "linkani", "ohli24"].contains(&provider.as_str()));
+    let site_korean = ftruthy(stream, "subtitleUrl") && (ftext(&job, "resolveKind") == "linkkf" || ["reanime", "miruro", "linkani", "ohli24", "moeni"].contains(&provider.as_str()));
     let korean = site_korean || (truthy(&found) && !ftruthy(&found, "stream") && (ftruthy(&found, "korean") || field(&found, "source").and_then(Value::as_str).is_some_and(|s| KOREAN_SOURCES.contains(&s))));
     manager.update(app, id, false, |job| {
         job.insert("subtitleChecked".into(), json!(true));

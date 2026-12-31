@@ -13,6 +13,7 @@ pub mod dom;
 pub mod linkani;
 pub mod linkkf;
 pub mod miruro;
+pub mod moeni;
 pub mod ohli24;
 pub mod reanime;
 
@@ -49,6 +50,7 @@ pub struct Sites {
 
 pub async fn call(app: &Arc<App>, channel: &str, args: &[Value]) -> Option<Answer> {
     match channel {
+        "provider:moeni-episodes" => return Some(moeni::episodes(app, args.first()).await),
         "linkkf:search" => return Some(index::linkkf_search(app, args.first()).await),
         "catalog:search-korean" => {
             let text = |i: usize| args.get(i).filter(|v| truthy(v)).map(|v| js_string(Some(v))).unwrap_or_default();
@@ -405,7 +407,7 @@ where
 
 // ---------------------------------------------------------------------------------------------------- 방영표
 
-const LABELS: [(&str, &str); 6] = [("reanime", "RE:Anime"), ("miruro", "Miruro"), ("animenosub", "Animenosub"), ("ohli24", "애니24"), ("linkani", "링크애니"), ("linkkf", "Linkkf")];
+const LABELS: [(&str, &str); 7] = [("moeni", "모에니"), ("reanime", "RE:Anime"), ("miruro", "Miruro"), ("animenosub", "Animenosub"), ("ohli24", "애니24"), ("linkani", "링크애니"), ("linkkf", "Linkkf")];
 
 /// A schedule row of a work.
 pub fn schedule_entry(anime: Value) -> Value {
@@ -504,6 +506,7 @@ async fn schedule(app: &Arc<App>, provider: &str, day: Option<&Value>) -> Answer
     let result = kept(app, |a| &a.ipc.sites.schedule, format!("{provider}:{date}"), 300_000.0, usize::MAX, move |app| async move {
         let provider = provider_owned.as_str();
         let mut items = match provider {
+            "moeni" => moeni::schedule_items(&app, day).await?,
             "ohli24" => ohli24::schedule_items(&app, day).await?,
             "linkkf" => linkkf::schedule_items(&app, day).await?,
             "reanime" => reanime::schedule_items(&app, &date, &monday).await?,

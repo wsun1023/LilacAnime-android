@@ -7,6 +7,7 @@ const catalogBrowser = (() => {
   const currentPage = () => { if (!page || page.key !== key()) page = { key: key(), items: [], offset: 0, done: false, loading: false, total: null }; return page; };
   const setOptions = (select, options, label) => { select.replaceChildren(new Option(label, ''), ...options.map(item => new Option(item.name, item.value))); };
   async function initialize(retry = false) {
+    if (state.source === 'moeni') { $('#catalogFilters').classList.add('hidden'); return; }
     if (taxonomy || (failed && !retry)) return;
     if (initializing) return initializing;
     initializing = (async () => {

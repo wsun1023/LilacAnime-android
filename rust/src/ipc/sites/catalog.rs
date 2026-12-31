@@ -2,7 +2,7 @@
 //! catalog-browser.cjs; catalog-updates.cjs), for RE:Anime, Miruro, Animenosub, 링크애니 and Linkkf. 애니24 answers its
 //! own (ohli24.rs). RE:Anime's and Linkkf's sorted lists read the catalog index (index.rs).
 
-use super::{animenosub, js_max, kept, linkani, linkkf, local_now, miruro, number_or, reanime};
+use super::{animenosub, js_max, kept, linkani, linkkf, local_now, miruro, moeni, number_or, reanime};
 use crate::ipc::{js_number, js_number_format, js_string, json_number, text, truthy, Answer};
 use crate::server::App;
 use serde_json::{json, Map, Value};
@@ -55,6 +55,7 @@ async fn home(app: &Arc<App>, provider: &str, season: bool) -> Answer {
             "reanime" => reanime::home(&app, season).await,
             "miruro" => miruro::home(&app, season).await,
             "animenosub" => animenosub::home(&app, season).await,
+            "moeni" => moeni::home(&app, season).await,
             "linkani" => linkani::home(&app, season).await,
             _ => Err("지원하지 않는 콘텐츠 소스입니다.".into()),
         }
@@ -74,6 +75,7 @@ async fn catalog(app: &Arc<App>, provider: &str, query: Option<&Value>, offset: 
     Some(match provider {
         "reanime" => reanime::catalog(app, query.as_deref(), &offset).await,
         "animenosub" => animenosub::catalog(app, query.as_deref(), &offset).await,
+        "moeni" => moeni::catalog(app, query.as_deref(), &offset).await,
         "linkani" => linkani::catalog(app, query.as_deref(), &offset).await,
         "miruro" => miruro::catalog(app, query.as_deref(), &offset).await,
         _ => Err("지원하지 않는 콘텐츠 소스입니다.".into()),
@@ -87,6 +89,7 @@ async fn sorted(app: &Arc<App>, provider: &str, sort: &str, offset: &Value) -> O
     Some(match provider {
         "reanime" | "linkkf" => super::index::sorted_page(app, provider, sort, offset),
         "miruro" => miruro::sorted(app, sort, offset).await,
+        "moeni" if sort == "popular" => moeni::popular(app).await,
         "linkani" if sort == "popular" => linkani::popular(app, offset).await,
         "animenosub" => animenosub::sorted(app, sort, offset).await,
         _ => Err("이 소스는 정렬을 지원하지 않습니다.".into()),
@@ -107,6 +110,7 @@ async fn detail(app: &Arc<App>, anime: Map<String, Value>) -> Answer {
     kept(app, |a| &a.ipc.sites.detail, key, 300_000.0, 200, move |app| async move {
         match anime.get("provider").and_then(Value::as_str) {
             Some("miruro") => miruro::detail(&app, anime).await,
+            Some("moeni") => moeni::detail(&app, anime).await,
             Some("linkani") => linkani::detail(&app, anime).await,
             Some("reanime") => reanime::detail(&app, anime).await,
             _ => animenosub::detail(&app, anime).await,
@@ -117,7 +121,7 @@ async fn detail(app: &Arc<App>, anime: Map<String, Value>) -> Answer {
 
 // ---------------------------------------------------------------------------------------------------- 내 목록
 
-const LIBRARY_SOURCES: [&str; 5] = ["reanime", "miruro", "animenosub", "ohli24", "linkani"];
+const LIBRARY_SOURCES: [&str; 6] = ["moeni", "reanime", "miruro", "animenosub", "ohli24", "linkani"];
 
 /// library:refresh: what saved works have now, read from their pages, three at a time, 40 a call, in the order they
 /// come; a work that cannot be read is left out.

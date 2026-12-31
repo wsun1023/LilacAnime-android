@@ -5,7 +5,7 @@
 use crate::ipc::meta::titles::{has_hangul, js_len, js_trim, nfkc, work_key};
 use crate::ipc::meta::{anilist, read_cache, write_cache};
 use crate::ipc::play::{self, page::StreamOptions};
-use crate::ipc::sites::{enc, index as site_index, js_text, linkani, linkkf, miruro, now_ms, ohli24, provider_fetch, reanime};
+use crate::ipc::sites::{enc, index as site_index, js_text, linkani, linkkf, miruro, moeni, now_ms, ohli24, provider_fetch, reanime};
 use crate::ipc::subfile::{self, LINKKF_UA};
 use crate::ipc::{js_number, js_number_format, js_string, json_number, truthy, Answer};
 use crate::server::App;
@@ -19,7 +19,7 @@ use std::time::Duration;
 
 const DAY: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
 const TRUSTED_IDS: [&str; 3] = ["reanime", "miruro", "linkkf"];
-const KOREAN_SITES: [&str; 3] = ["ohli24", "linkani", "linkkf"];
+const KOREAN_SITES: [&str; 4] = ["ohli24", "linkani", "linkkf", "moeni"];
 const CROSS_SITE_FILE: &str = "cross-site-anilist.json";
 const KOREAN_SITE_FILE: &str = "korean-site-subtitles.json";
 
@@ -741,6 +741,14 @@ async fn korean_site_show(app: &Arc<App>, site: &str, work_anilist: i64, work_na
                     }
                     uniq.truncate(3);
                     let mut raw_hits: Vec<(String, String)> = Vec::new();
+                    if site_s == "moeni" {
+                        // Moeni has no external anime ID. Never accept a fuzzy title or another season.
+                        let season = korean_season(&s(anime_c.get("title")));
+                        if season > 1 {
+                            uniq.retain(|candidate| korean_season(candidate) == season);
+                        }
+                        return Ok(moeni::matching_id(&app_c, &uniq).await.map(|id| json!(id.to_string())));
+                    }
                     if site_s == "ohli24" {
                         let lists = futures_util::future::join_all(uniq.iter().map(|t| ohli24::search(&app_c, t))).await;
                         for item in lists.into_iter().flatten() {
@@ -787,9 +795,12 @@ async fn korean_site_show(app: &Arc<App>, site: &str, work_anilist: i64, work_na
 
 async fn korean_site_track(app: &Arc<App>, site: &str, work_anilist: i64, work_native: &str, anime: &Map<String, Value>, number: f64) -> Option<Value> {
     let ref_id = korean_site_show(app, site, work_anilist, work_native, anime).await?;
-    let det = korean_site_detail(app, site, &ref_id).await.ok()?;
-    let episodes = det.get("episodes").and_then(Value::as_array)?;
-    let ep = episode_of(episodes, number)?;
+    let ep = if site == "moeni" {
+        json!({"id": ref_id.parse::<u64>().ok()?, "number": number as u64})
+    } else {
+        let det = korean_site_detail(app, site, &ref_id).await.ok()?;
+        episode_of(det.get("episodes").and_then(Value::as_array)?, number)?
+    };
     let key = format!("{site}:{ref_id}:{}", js_number_format(number));
     let future = {
         let mut files = state(app).korean_files.lock();
@@ -818,6 +829,7 @@ async fn korean_site_track(app: &Arc<App>, site: &str, work_anilist: i64, work_n
 fn spawn_korean_subtitle(app: Arc<App>, site: String, ep: Value) -> SharedVal {
     async move {
         let saved: Option<Map<String, Value>> = match site.as_str() {
+            "moeni" => moeni::subtitle(&app, ep["id"].as_u64().ok_or("모에니 작품 번호 오류")?, ep["number"].as_u64().ok_or("모에니 회차 번호 오류")?).await,
             "ohli24" => ohli_episode_subtitle(&app, &ep).await,
             "linkani" => linkani_episode_subtitle(&app, &ep).await,
             "linkkf" => {
@@ -864,16 +876,25 @@ fn spawn_korean_subtitle(app: Arc<App>, site: String, ep: Value) -> SharedVal {
     .shared()
 }
 
-/// provider:korean-site-tracks: 애니24, 링크애니, Linkkf Korean subtitle files for an episode played elsewhere.
+/// provider:korean-site-tracks: 애니24, 링크애니, 모에니, Linkkf Korean subtitle files for an episode played elsewhere.
 pub async fn korean_site_tracks(app: &Arc<App>, anime_in: &Map<String, Value>, episode: &Map<String, Value>) -> Answer {
     let mut anime = anime_in.clone();
     let provider = s(anime.get("provider").filter(|v| truthy(v)).or(episode.get("provider")));
     anime.insert("provider".into(), json!(provider));
+    let number = js_number(episode.get("number"));
     let Some(entry) = episode_entry(app, &anime, episode).await? else {
+        // Some Korean catalogs have no AniList mapping. Allow only the exact
+        // Moeni title + episode lookup, never a fuzzy cross-catalog guess.
+        if provider != "moeni" && number.is_finite() && number > 0.0 && number.fract() == 0.0
+            && !episode.get("special").is_some_and(truthy) && !episode.get("dub").is_some_and(truthy)
+            && has_hangul(&s(anime.get("title"))) && anime.get("id").is_some_and(truthy)
+        {
+            let track = tokio::time::timeout(Duration::from_secs(16), korean_site_track(app, "moeni", 0, "", &anime, number)).await.ok().flatten();
+            return Ok(Value::Array(track.into_iter().collect()));
+        }
         return Ok(json!([]));
     };
     let entry_id = js_number(entry.get("id"));
-    let number = js_number(episode.get("number"));
     if entry_id == 0.0 || !entry_id.is_finite() || episode.get("special").is_some_and(truthy) || episode.get("dub").is_some_and(truthy) || !number.is_finite() || number.fract() != 0.0 || number <= 0.0 {
         return Ok(json!([]));
     }

@@ -102,6 +102,7 @@
     catalogUpdates: (provider, offset = 0) => invoke('catalog:updates', provider, offset),
     providerSeason: (provider) => invoke('provider:season', provider),
     providerAiring: (provider) => invoke('provider:airing', provider),
+    moeniEpisodes: id => invoke('provider:moeni-episodes', id),
     providerDetail: (anime) => invoke('provider:detail', anime),
     libraryRefresh: (list) => invoke('library:refresh', list),
     animeExtras: (anime) => invoke('anime:extras', anime),

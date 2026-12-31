@@ -70,6 +70,9 @@ class NativePlayerController(
         val bitrate: Int
     )
 
+    val webSurface = android.widget.FrameLayout(activity)
+    private var moeni: MoeniPlayer? = null
+
     val surfaceView: SurfaceView = SurfaceView(activity).apply {
         layoutParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -459,7 +462,21 @@ class NativePlayerController(
 
     private fun handleJsMessage(raw: String) {
         val msg = try { JSONObject(raw) } catch (_: Exception) { return }
-        when (msg.optString("type")) {
+        val type = msg.optString("type")
+        if (type == "load" && msg.optBoolean("moeni")) {
+            stopPlayback(clearSurface = true)
+            val player = MoeniPlayer(webSurface, ::pushEvent, { setOverlayActive(true) }) {
+                failWithFallback("moeni", "모에니 영상을 불러오지 못했습니다.")
+            }
+            moeni = player
+            player.load(msg)
+            return
+        }
+        if (moeni != null && type in setOf("play", "pause", "seek", "rate", "volume")) {
+            moeni?.command(msg)
+            return
+        }
+        when (type) {
             "probe" -> handleProbe()
             "load" -> handleLoad(msg)
             "play" -> {
@@ -1149,6 +1166,8 @@ class NativePlayerController(
     }
 
     private fun stopPlayback(clearSurface: Boolean) {
+        moeni?.release()
+        moeni = null
         active = false
         isPlayingState = false
         mainHandler.removeCallbacks(timeTicker)
@@ -1191,6 +1210,7 @@ class NativePlayerController(
     }
 
     fun onActivityPause() {
+        moeni?.command(JSONObject().put("type", "pause"))
         val player = exoPlayer
         if (active && player != null && player.isPlaying) {
             pausedByLifecycle = true

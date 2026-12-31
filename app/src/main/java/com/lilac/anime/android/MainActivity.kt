@@ -170,6 +170,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread { applyNativeOverlay(overlayOn) }
         }
         rootLayout.addView(nativePlayer.surfaceView)
+        rootLayout.addView(nativePlayer.webSurface)
 
         // Main foreground WebView
         mainWebView = WebView(this).apply {
