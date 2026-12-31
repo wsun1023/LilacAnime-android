@@ -244,7 +244,7 @@ function historyImage(h){if(h.image)return h.image;if(h.anime){const direct=imag
 function renderHistory(){const list=$('#historyList');list.replaceChildren(...settleShown(list,state.history.map(h=>{const row=document.createElement('article');row.className='history-card';row.tabIndex=0;row.setAttribute('role','button');const image=historyImage(h),episode=h.episode?.number||h.name.match(/(?:·|EP\.?)[^\d]*(\d+)/i)?.[1]||1;row.innerHTML=`<div class="history-thumb"${image?` style="background-image:url('${cssUrl(image)}')"`:''}><span class="history-card-play" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m9 6 9 6-9 6Z"/></svg></span><div class="history-progress"><i style="width:${Math.max(0,Math.min(100,h.progress||0))}%"></i></div></div><b ${h.anime?titleAttr(h.anime):''}>${escapeHtml(storedTitle(h))}</b><span>EP.${escapeHtml(String(episode))}</span>`;const key=historyKeyOf(h),activate=()=>{if(historyHold.swallow||performance.now()<historyHold.until)return;if(!historySelection.active){playHistoryItem(h);return}historySelection.keys.has(key)?historySelection.keys.delete(key):historySelection.keys.add(key);row.classList.toggle('selected',historySelection.keys.has(key));row.setAttribute('aria-pressed',String(historySelection.keys.has(key)));updateHistorySelectionBar()};row.classList.toggle('selecting',historySelection.active);if(historySelection.active){row.classList.toggle('selected',historySelection.keys.has(key));row.setAttribute('aria-pressed',String(historySelection.keys.has(key)));row.querySelector('.history-thumb').insertAdjacentHTML('beforeend','<span class="history-check" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m6 12 4 4 8-8"/></svg></span>')}row.onclick=activate;row.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();activate()}};holdHistoryCard(row,key);row.dataset.historyKey=key;return row;}),row=>row.dataset.historyKey));updateHistorySelectionBar();$('#historyCount').textContent=`${state.history.length}개`;$('#historyTabCount').textContent=String(state.history.length);$('#emptyHistory').classList.toggle('hidden',state.history.length>0);list.classList.toggle('hidden',!state.history.length);}
 // The work and its episodes for a history item: a finished download's own series, else the source's list (Linkkf: the
 // server the episode came from).
-async function historySeries(item){let anime=item.anime||[...state.season,...state.top,...state.library].find(a=>[titleOf(a),a.title,a.title_english,displayTitles.get(animeTitleKey(a))?.ko,displayTitles.get(animeTitleKey(a))?.en].includes(item.subtitleTitle||item.name.split(' · ')[0])),episodes=[],localJob=item.episode?jobByRef(episodeRef(item.episode)):null;if(localJob?.status==='completed'){anime=localJob.anime||anime;episodes=downloadedSeries(localJob)}else try{if(anime?.provider==='linkkf'){const servers=await window.lilac.linkkfEpisodes(anime.id);episodes=servers.find(server=>server.episodes.some(ep=>ep.token===item.episode?.token))?.episodes||servers[0]?.episodes||[]}else if(anime?.provider==='moeni'){episodes=await moeniEpisodes(anime)}else if(anime&&PROVIDER_SOURCES.includes(anime.provider)){const detail=await window.lilac.providerDetail(anime);anime=detail.data;episodes=detail.episodes||[]}}catch{}if(!episodes.length&&item.episode?.provider==='reanime'&&URL.canParse?.(item.episode.url)){const current=Number(item.episode.number)||1,parsed=new URL(item.episode.url),next={...item.episode,name:String(current+1),number:current+1,url:`${parsed.origin}/watch/${parsed.pathname.split('/').filter(Boolean).pop()}?ep=${current+1}`};episodes=[item.episode,next]}return {anime,episodes}}
+async function historySeries(item){let anime=item.anime||[...state.season,...state.top,...state.library].find(a=>[titleOf(a),a.title,a.title_english,displayTitles.get(animeTitleKey(a))?.ko,displayTitles.get(animeTitleKey(a))?.en].includes(item.subtitleTitle||item.name.split(' · ')[0])),episodes=[],localJob=item.episode?jobByRef(episodeRef(item.episode)):null;if(localJob?.status==='completed'){anime=localJob.anime||anime;episodes=downloadedSeries(localJob)}else try{if(anime?.provider==='linkkf'){const servers=await window.lilac.linkkfEpisodes(anime.id);episodes=servers.find(server=>server.episodes.some(ep=>ep.token===item.episode?.token))?.episodes||servers[0]?.episodes||[]}else if(anime?.provider==='moeni'){episodes=await moeniEpisodes(anime).catch(()=>moeniNumberedEpisodes(anime))}else if(anime&&PROVIDER_SOURCES.includes(anime.provider)){const detail=await window.lilac.providerDetail(anime);anime=detail.data;episodes=detail.episodes||[]}}catch{}if(!episodes.length&&item.episode?.provider==='reanime'&&URL.canParse?.(item.episode.url)){const current=Number(item.episode.number)||1,parsed=new URL(item.episode.url),next={...item.episode,name:String(current+1),number:current+1,url:`${parsed.origin}/watch/${parsed.pathname.split('/').filter(Boolean).pop()}?ep=${current+1}`};episodes=[item.episode,next]}return {anime,episodes}}
 // An entry from the Android app whose episode address it could not tell (Animenosub, 애니24, 링크애니; see device-sync.js)
 // plays the episode of that number from the work's list, and that episode's entry takes its place. One whose address it
 // could tell (Re:Anime, Miruro) also plays the work's own listed episode: the phone's carries no AniList id and none of
@@ -522,6 +522,16 @@ function applyDetailArtwork(art,token){
   if(art.logo&&title&&!title.previousElementSibling?.classList.contains('detail-logo')){title.insertAdjacentHTML('beforebegin',logoMarkup(art.logo));title.classList.add('under-logo')}
 }
 // The site's rendered episode links arrive after its public metadata.
+function moeniNumberedEpisodes(anime){
+  const count=Number(anime.availableEpisodes||anime.episodes);
+  if(!Number.isSafeInteger(count)||count<1||count>3000)return [];
+  // Local references only. The player must match a unique numbered link
+  // on the actual work page before starting the episode.
+  return Array.from({length:count},(_,i)=>({
+    provider:'moeni',number:i+1,name:String(i+1),title:(i+1)+'화',
+    url:anime.url+'#lilac-episode-'+(i+1)
+  }));
+}
 async function moeniEpisodes(anime){
   const hashes=await window.lilac.moeniEpisodes(anime.id);
   return hashes.filter(hash=>/^#[^#\s]+$/.test(hash)).map((hash,index)=>{
@@ -535,26 +545,40 @@ async function mountMoeniEpisodes(anime,token,result,playEpisode){
   button.disabled=true;
   button.textContent='회차 불러오는 중';
   block.textContent='모에니 회차 목록을 불러오는 중...';
-  try{
-    const episodes=await moeniEpisodes(anime);
-    if(openDetail.token!==token)return;
-    if(!episodes.length){
-      block.textContent='현재 모에니에서 시청 가능한 영상이 없습니다.';
-      button.textContent='현재 재생 불가';
-      return;
-    }
+  const render=(episodes,heading)=>{
     result.episodes=episodes;
     block.replaceChildren();
-    mountEpisodeList(block,{heading:'회차',episodes,anime,onPlay:playEpisode});
+    mountEpisodeList(block,{heading,episodes,anime,onPlay:playEpisode});
     button.disabled=false;
     openDetail.refresh=()=>{
       const target=resumeEpisode(anime,episodes);
       button.innerHTML=playLabel(target.resume?'이어보기':'재생');
     };
     openDetail.refresh();
-  }catch{
+  };
+  const numbered=moeniNumberedEpisodes(anime);
+  try{
+    if(numbered.length)render(numbered,'회차 · 작품 정보 기준');
+    const episodes=await moeniEpisodes(anime);
     if(openDetail.token!==token)return;
-    block.textContent='모에니 회차 목록을 불러오지 못했습니다.';
+    if(!episodes.length){
+      result.episodes=[];
+      openDetail.refresh=null;
+      button.disabled=true;
+      block.textContent='현재 모에니에서 시청 가능한 영상이 없습니다.';
+      button.textContent='현재 재생 불가';
+      return;
+    }
+    render(episodes,'회차');
+  }catch(error){
+    if(openDetail.token!==token)return;
+    if(numbered.length&&block.querySelector('.episode-btn')){
+      const note=document.createElement('p');
+      note.textContent='작품 정보에 등록된 회차 수입니다. 재생할 때 실제 회차를 확인합니다.';
+      block.prepend(note);
+      return;
+    }
+    block.textContent='모에니 회차 목록을 불러오지 못했습니다. '+ipcMessage(error);
     button.textContent='다시 시도';
     button.disabled=false;
     button.onclick=()=>openDetail(anime.mal_id);
@@ -582,8 +606,8 @@ async function openDetail(id) {
     $$('#detailContent [data-detail-tab]').forEach(button=>button.onclick=()=>selectDetailTab(button.dataset.detailTab));
     const playProvider=ep=>{closeDetailForPlayer();return resolveIntoPlayer(()=>window.lilac.providerResolve(ep),`${titleOf(a)} · ${episodeTitle(ep)}`,{episode:ep,subtitleTitle:titleOf(a),image:imageOf(a),comparisonEpisodes:nearbyEpisodes(providerResult.episodes,ep),seriesEpisodes:providerResult.episodes,anime:normalize(a)},titleOf(a),ep.number||1)};
     if(a.provider==='moeni')mountMoeniEpisodes(a,token,providerResult,playProvider);
-    if(isExternal&&providerResult.episodes?.length&&!providerResult.unavailable){openDetail.refresh=()=>{const target=resumeEpisode(a,providerResult.episodes);if(target.episode)$('.detail-play').innerHTML=playLabel(`${episodeTitle(target.episode)} ${target.resume?'이어보기':'재생'}`)};openDetail.refresh()}
-    if(isExternal&&providerResult.episodes?.length)mountEpisodeList($('#episodeBlock'),{heading:'회차',episodes:providerResult.episodes,anime:a,onPlay:playProvider});
+    if(isExternal&&a.provider!=='moeni'&&providerResult.episodes?.length&&!providerResult.unavailable){openDetail.refresh=()=>{const target=resumeEpisode(a,providerResult.episodes);if(target.episode)$('.detail-play').innerHTML=playLabel(`${episodeTitle(target.episode)} ${target.resume?'이어보기':'재생'}`)};openDetail.refresh()}
+    if(isExternal&&a.provider!=='moeni'&&providerResult.episodes?.length)mountEpisodeList($('#episodeBlock'),{heading:'회차',episodes:providerResult.episodes,anime:a,onPlay:playProvider});
     if((isReAnime||a.provider==='miruro')&&a.related?.length){const groups=new Map();a.related.forEach(item=>{const name=relationLabel(item.relationType)||'관련 작품';if(!groups.has(name))groups.set(name,[]);groups.get(name).push(item)});renderRelated([...groups].map(([name,items])=>({name,items})))}
     mountDetailExtras(a,token);
     const showStats=stats=>{if(!stats||openDetail.token!==token)return;const el=$('#detailContent .detail-stats');el.textContent=`조회수 오늘 ${stats.day.toLocaleString()} · 주간 ${stats.week.toLocaleString()} · 월간 ${stats.month.toLocaleString()} · 전체 ${stats.total.toLocaleString()}`;el.classList.remove('hidden')};

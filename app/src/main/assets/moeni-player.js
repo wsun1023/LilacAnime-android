@@ -16,8 +16,22 @@
   let selected = false, started = false;
   const prefs = { ...initial, paused:false };
   const choose = setInterval(() => {
-    const link = Array.from(document.querySelectorAll('.list-group-item a[href^="#"]'))
-      .find(a => a.hash === hash);
+    const anchors = Array.from(document.querySelectorAll('.playlist a[href*="#"],[id$="-tabpane-ep"] a[href*="#"],.list-group-item a[href^="#"]'));
+    let link = anchors.find(a => a.hash === hash);
+    const fallback = /^#lilac-episode-(\d+)$/.exec(hash);
+    if (fallback) {
+      const matches = new Map();
+      for (const a of anchors) {
+        let title;
+        try { title = decodeURIComponent(a.hash.slice(1)).replace(/-/g,' ').trim(); }
+        catch { continue; }
+        if (/(?:더빙|특별편|OVA|OAD|SP\d*|극장판)/i.test(title)) continue;
+        const m = title.match(/(?:^|\s)(?:제\s*|ep\.?\s*)?(\d+)\s*(?:화|회)?(?:\s*\(완\))?$/i);
+        if (m && Number(m[1]) === Number(fallback[1])) matches.set(a.hash,a);
+      }
+      if (matches.size !== 1) return;
+      link = matches.values().next().value;
+    }
     if (!link) return;
     clearInterval(choose);
     // Wait for the site's initial three-second play countdown.

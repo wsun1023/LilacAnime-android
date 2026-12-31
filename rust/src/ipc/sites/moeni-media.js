@@ -1,13 +1,15 @@
 // Evaluated in a fresh hidden WebView. Use only standard media and caption
 // properties exposed by the page, never the site's private player state.
 async ({hash, number, captionsOnly, id}) => {
-  if (location.origin !== 'https://moeni.net' || location.pathname !== '/' + id) return null;
+  if (location.origin !== 'https://moeni.net' || location.pathname.replace(/\/$/, '') !== '/' + id) return null;
   const links = new Map();
-  for (const a of document.querySelectorAll('.list-group-item a[href^="#"]')) {
+  for (const a of document.querySelectorAll('.playlist a[href*="#"],[id$="-tabpane-ep"] a[href*="#"],.list-group-item a[href^="#"]')) {
     if (a.hash && !links.has(a.hash)) links.set(a.hash, a);
   }
   if (!links.size) return null;
-  if (!hash) {
+  const fallback = /^#lilac-episode-(\d+)$/.exec(hash || '');
+  if (fallback) number = Number(fallback[1]);
+  if (!hash || fallback) {
     const matches = [...links.keys()].filter(key => {
       let title;
       try { title = decodeURIComponent(key.slice(1)).replace(/-/g,' ').trim(); }

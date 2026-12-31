@@ -94,8 +94,9 @@ pub async fn detail(app: &App, anime: Map<String, Value>) -> Answer {
 // Thumbnails may repeat the same anchors on the current page.
 const LINKS: &str = r##"(()=>{
  if(location.origin!=='https://moeni.net')return null;
- const links=[...new Set(Array.from(document.querySelectorAll('.list-group-item a[href^="#"]'),a=>a.hash).filter(h=>h.length>1))];
+ const links=[...new Set(Array.from(document.querySelectorAll('.playlist a[href*="#"],[id$="-tabpane-ep"] a[href*="#"],.list-group-item a[href^="#"]'),a=>a.hash).filter(h=>h.length>1))];
  if(links.length)return links;
+ if(document.querySelector('.playlist,[id$="-tabpane-ep"]'))return null;
  return document.body?.innerText.includes('시청 가능한 영상이 없습니다')?[]:null;
 })()"##;
 
@@ -105,16 +106,18 @@ pub async fn episodes(app: &Arc<App>, id: Option<&Value>) -> Answer {
         return Err("Android WebView가 필요합니다.".into());
     }
     kept(app, |a| &a.ipc.sites.detail, format!("moeni-episodes|{id}"), 300_000.0, 200, move |app| async move {
-        let page = Page::open(&app, "persist:lilac-moeni", 960, 640, ANDROID_WEBVIEW_UA).await;
-        page.load(&format!("{WEB}{id}"), WEB, ANDROID_WEBVIEW_UA, "");
+        let page = Page::open(&app, "persist:lilac-moeni", 960, 640, "").await;
+        page.load(&format!("{WEB}{id}"), WEB, "", "");
         tokio::time::timeout(Duration::from_secs(16), async {
             loop {
                 tokio::time::sleep(Duration::from_millis(450)).await;
-                if let Ok(links @ Value::Array(_)) = page.eval_in("", LINKS).await {
-                    return links;
+                match page.eval_in("", LINKS).await {
+                    Ok(links @ Value::Array(_)) => return Ok(links),
+                    Err(error) if error.contains("destroyed") => return Err(error),
+                    _ => {}
                 }
             }
-        }).await.map_err(|_| "모에니 회차 목록 로딩 시간 초과".to_string())
+        }).await.map_err(|_| "모에니 회차 목록 로딩 시간 초과".to_string())?
     }).await
 }
 
@@ -163,8 +166,8 @@ async fn inspect(app: &Arc<App>, id: u64, hash: Option<String>, number: Option<u
     let args = json!({"id": id, "captionsOnly": hash.is_none(), "hash": hash, "number": number});
     let script = format!("({})({args})", include_str!("moeni-media.js"));
     tokio::time::timeout(Duration::from_secs(20), async {
-        let page = Page::open(app, "persist:lilac-moeni", 960, 640, ANDROID_WEBVIEW_UA).await;
-        page.load(&format!("{WEB}{id}"), WEB, ANDROID_WEBVIEW_UA, "");
+        let page = Page::open(app, "persist:lilac-moeni", 960, 640, "").await;
+        page.load(&format!("{WEB}{id}"), WEB, "", "");
         loop {
             tokio::time::sleep(Duration::from_millis(350)).await;
             if let Ok(result @ Value::Object(_)) = page.eval_in("", &script).await {
